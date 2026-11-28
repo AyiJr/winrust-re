@@ -15,10 +15,10 @@ use winapi::{
         windef::{HICON, HWND, POINT},
     },
     um::{
-        libloaderapi::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
+        libloaderapi::{FreeLibrary, GetModuleHandleW, GetProcAddress, LoadLibraryW},
         shellapi::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW},
         winuser::{
-            AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, GetWindowLongPtrW, IMAGE_ICON, LoadImageW,
+            AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, GetWindowLongPtrW, IMAGE_ICON, LoadImageW,
             MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterHotKey, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
             TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, UnregisterHotKey, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
             GWLP_USERDATA,
@@ -152,6 +152,7 @@ unsafe fn add_icon(hwnd: HWND) {
         nid.hIcon = icon;
         fill(&mut nid.szTip, t!("Диспетчер задач (Rust)", "Task Manager (Rust)", ja: "タスク マネージャー (Rust)", pt: "Gerenciador de Tarefas (Rust)", zh: "任务管理器（Rust）"));
         Shell_NotifyIconW(NIM_ADD, &mut nid);
+        DestroyIcon(icon); // the shell keeps its own copy; this runs again at every TaskbarCreated
     }
 }
 
@@ -173,6 +174,7 @@ fn set_menu_theme(dark: bool) {
             let f: extern "system" fn() = std::mem::transmute(flush);
             f();
         }
+        FreeLibrary(lib); // every call took a reference
     }
 }
 
