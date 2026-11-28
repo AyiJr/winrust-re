@@ -41,6 +41,10 @@ mod filemenu_demo;
 mod recent;
 mod ui;
 mod vdesk;
+#[allow(dead_code)]
+mod desks;
+#[cfg(test)]
+mod desks_probe;
 mod wins;
 mod wmi;
 mod render;
