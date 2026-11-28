@@ -52,6 +52,12 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
 /// Leftovers of earlier swaps whose program has exited since.
 fn sweep() {
     let names = PAYLOAD.iter().map(|(n, _)| *n).chain(["WinRust.exe"]);
+    // first: an exe that a cut-short swap left missing comes back, before the loop below deletes the copy kept aside
+    for t in names.clone().flat_map(targets) {
+        if swap::restore_missing(&t) {
+            log(&format!("autoupdate: {} was missing after an interrupted update, the previous copy is back", t.display()));
+        }
+    }
     let dirs: Vec<PathBuf> = names.flat_map(targets).filter_map(|t| t.parent().map(Path::to_path_buf)).collect();
     for d in dirs {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -61,6 +67,21 @@ fn sweep() {
             }
         }
     }
+}
+
+/// The installed copies of `name` whose bytes differ from `sha`, and the ones that are there but cannot be read: those must not
+/// count as "up to date" (the version would be recorded over a file nobody looked at). A missing copy is not installed.
+fn stale_targets(name: &str, sha: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut stale, mut unreadable) = (vec![], vec![]);
+    for t in targets(name) {
+        match fs::read(&t) {
+            Ok(b) if sha256_hex(&b) != sha => stale.push(t),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => unreadable.push(format!("{}: {e}", t.display())),
+        }
+    }
+    (stale, unreadable)
 }
 
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
@@ -99,7 +120,8 @@ fn from_self(work: &Path) -> Result<String, String> {
     let (mut done, mut errs) = (vec![], vec![]);
     for (name, bytes) in PAYLOAD.iter() {
         let sha = sha256_hex(bytes);
-        let stale: Vec<PathBuf> = targets(name).into_iter().filter(|t| fs::read(t).is_ok_and(|b| sha256_hex(&b) != sha)).collect();
+        let (stale, unreadable) = stale_targets(name, &sha);
+        errs.extend(unreadable);
         if stale.is_empty() {
             continue;
         }
@@ -175,7 +197,8 @@ fn check(work: &Path) -> Result<String, String> {
     }
     let (mut done, mut errs) = (vec![], vec![]);
     for (sha, name) in &m.files {
-        let stale: Vec<PathBuf> = targets(name).into_iter().filter(|t| fs::read(t).is_ok_and(|b| sha256_hex(&b) != *sha)).collect();
+        let (stale, unreadable) = stale_targets(name, sha);
+        errs.extend(unreadable);
         if stale.is_empty() {
             continue; // not installed, or already this version
         }
