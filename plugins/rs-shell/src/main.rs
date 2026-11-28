@@ -400,7 +400,7 @@ fn overlay() {
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, 0, false);
-    let began = Instant::now();
+    let (began, mut started_at) = (Instant::now(), Instant::now());
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
     let (expected, untracked) = if replace { expected_autostart(&autostart()) } else { (vec![], 0) };
     if replace { log(&format!("autostart to wait for: {} exe(s) {:?}, {} other entr(ies)", expected.len(), expected, untracked)); }
@@ -427,10 +427,16 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
         dmiss = if desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
-        if bar_up() { misses = 0; continue; }
+        if bar_up() {
+            misses = 0;
+            // a bar that stayed up for a while was not "dying": failures days apart must not add up to giving the shell back
+            if starts > 0 && started_at.elapsed() >= Duration::from_secs(600) { starts = 0; }
+            continue;
+        }
         misses += 1;
         if misses < 2 { continue; }
         starts += 1;
+        started_at = Instant::now();
         if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
             // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
             let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
