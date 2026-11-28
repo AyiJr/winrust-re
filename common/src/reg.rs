@@ -98,7 +98,7 @@ fn raw(path: &str, name: Option<&str>) -> Option<(u32, Vec<u8>)> {
 /// The value as a number when it is a REG_DWORD; None when missing or of another type.
 pub fn dword(out: &str) -> Option<u32> {
     match value(out)? {
-        ("REG_DWORD", d) => u32::from_str_radix(d.trim_start_matches("0x"), 16).ok(),
+        ("REG_DWORD", d) => u32::from_str_radix(d.strip_prefix("0x").or_else(|| d.strip_prefix("0X")).unwrap_or(d), 16).ok(),
         _ => None,
     }
 }
