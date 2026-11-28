@@ -162,6 +162,10 @@ pub struct Live {
     pub jump: Option<i32>,
     /// The bar is slid away (auto-hide, a fullscreen window).
     pub hidden: bool,
+    /// A pinned app button is being dragged to another place: the key of the slot it holds now (the list is reordered as it
+    /// goes) and where its middle is along the bar, in window-local DIPs. It is drawn there, lifted, the slot is marked
+    /// and the rest of the bar steps back.
+    pub drag: Option<(i32, f32)>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -505,6 +509,11 @@ const BADGE: u8 = 10;
 const SHD_HOV: u8 = 11;
 const SHD_ON: u8 = 12;
 const SHD_PILL: u8 = 13;
+/// A dragged app button: how far (DIPs along the bar) a button is drawn from its slot, how far it is lifted as the carried
+/// one, and how marked its slot is as the place the carried one will land in.
+const SLIDE: u8 = 14;
+const CARRY: u8 = 15;
+const MARK: u8 = 16;
 /// What the badge takes: 18 wide and 6 of air (the padding goes from 10 to 34).
 const BADGE_ROOM: f32 = 24.0;
 // bar-level properties
@@ -517,6 +526,10 @@ const OP: u8 = 5;
 const EDGE: u8 = 6;
 const RING: u8 = 7;
 const SHADOW: u8 = 8;
+/// How far the bar has stepped back behind a dragged app button (0 at rest, 1 dimmed).
+const DIM: u8 = 9;
+/// What is left of the brightness of everything but the dragged button.
+const DIMMED: f32 = 0.5;
 
 /// The transitions of every element, by (key, property).
 #[derive(Default)]
@@ -547,6 +560,24 @@ impl Motion {
     /// The theme is changing the bar's own shape (thickness, gap, corner, edge, ring): its click region would lag behind it.
     fn morphing(&self, now: u64) -> bool {
         [THICK, INSET, RADIUS, EDGE, RING].into_iter().any(|p| self.t.get(&(BAR_KEY, p)).is_some_and(|t| t.running(now)))
+    }
+}
+
+/// The middle of a rectangle along the bar.
+fn along(r: Rect, vert: bool) -> f32 {
+    if vert { r.cy() } else { r.cx() }
+}
+
+/// How far from its slot an app button is drawn, along the bar: the carried one is where the pointer has it (never beyond
+/// the first and the last app button: the rest of the bar is no place for it), the others where their glide has got to.
+fn app_shift(lay: &Layout, m: &Motion, live: &Live, it: &Item, vert: bool) -> f32 {
+    match live.drag {
+        Some((key, pos)) if key == it.key => {
+            let mids = lay.items.iter().filter(|i| i.kind == Kind::App).map(|i| along(i.rect, vert));
+            let (lo, hi) = mids.fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c), hi.max(c)));
+            pos.clamp(lo, hi.max(lo)) - along(it.rect, vert)
+        }
+        _ => m.val(it.key, SLIDE, live.now),
     }
 }
 
@@ -630,6 +661,8 @@ pub struct Bar {
     seen: Option<bool>,
     lang_seen: Option<String>,
     dead: Vec<HICON>,
+    /// The slot the dragged app button held at the last frame, and how far from it the button was drawn.
+    carry: Option<(i32, f32)>,
 }
 
 impl Bar {
@@ -652,6 +685,7 @@ impl Bar {
             seen: None,
             lang_seen: None,
             dead: Vec::new(),
+            carry: None,
         })
     }
 
@@ -780,6 +814,7 @@ impl Bar {
         lay.bar = Rect::new(ox, oy, bw_d, bh_d);
         let (win_w, win_h) = (bw, bh + head);
 
+        self.carry(live, &lay, sh.vert);
         self.drive(v, live, &lay);
         let motion = &self.motion;
         let colors = Palette::now();
@@ -795,7 +830,15 @@ impl Bar {
         self.shape = if self.motion.morphing(now) {
             None
         } else {
-            let lifted: Vec<(i32, i32)> = if vert { Vec::new() } else { lifted_columns(&lay, &self.motion, now).into_iter().map(|(x0, x1)| (px(x0), px(x1))).collect() };
+            let mut lifted: Vec<(i32, i32)> = if vert { Vec::new() } else { lifted_columns(&lay, &self.motion, now).into_iter().map(|(x0, x1)| (px(x0), px(x1))).collect() };
+            if !vert {
+                // a carried button is bigger than its slot and casts a shadow: the strip shows it wherever it is
+                let carried = lay.items.iter().filter(|it| it.kind == Kind::App && self.motion.val(it.key, CARRY, now) > 0.01);
+                lifted.extend(carried.map(|it| {
+                    let dx = app_shift(&lay, &self.motion, live, it, false);
+                    (px(it.rect.x + dx - 14.0), px(it.rect.x + it.rect.w + dx + 14.0))
+                }));
+            }
             Some(bar_region((0, head, bw, bh), px(look.radius), head, &lifted))
         };
         self.lay = lay;
@@ -868,14 +911,47 @@ impl Bar {
         self.dead.push(icon);
     }
 
+    /// Follows a dragged app button from frame to frame. The list is reordered under it as it goes, so a slot shows another
+    /// app from one frame to the next: each app that changed its slot starts from where it stood and glides into the new
+    /// one, and the button that was let go glides into its slot from where the pointer left it.
+    fn carry(&mut self, live: &Live, lay: &Layout, vert: bool) {
+        let m = &mut self.motion;
+        let mid = |key: i32| lay.rect_of(key).map(|r| along(r, vert));
+        match (self.carry, live.drag) {
+            (Some((a, _)), Some((b, _))) if a != b => {
+                // the slots from the one it left towards the one it took: each shows what its neighbour showed
+                let step = if b > a { 1 } else { -1 };
+                let moved: Vec<(i32, f32)> = (0..(b - a).abs())
+                    .map(|n| a + n * step)
+                    .filter_map(|k| Some((k, mid(k + step)? + m.val(k + step, SLIDE, live.now) - mid(k)?)))
+                    .collect();
+                for (k, from) in moved {
+                    m.snap(k, SLIDE, from);
+                }
+                // the lift and the mark go with the button, they do not start again in every slot
+                let (lift, mark) = (m.val(a, CARRY, live.now), m.val(a, MARK, live.now));
+                m.snap(b, CARRY, lift);
+                m.snap(a, CARRY, 0.0);
+                m.snap(b, MARK, mark);
+                m.snap(a, MARK, 0.0);
+            }
+            (Some((key, off)), None) => m.snap(key, SLIDE, off),
+            _ => {}
+        }
+        self.carry = live.drag.map(|(key, _)| (key, lay.items.iter().find(|it| it.key == key).map_or(0.0, |it| app_shift(lay, m, live, it, vert))));
+    }
+
     /// Moves every element toward the state `live` asks for.
     fn drive(&mut self, v: &View, live: &Live, lay: &Layout) {
         let (now, m) = (live.now, &mut self.motion);
         let hot_qs = matches!(live.hot, WIFI_I | VOL_I | BAT_I);
         let vert = lay.bar.h > lay.bar.w;
+        let carried = live.drag.map(|d| d.0);
+        // while a button is carried the bar steps back behind it, and nothing lights up under the pointer
+        m.go(BAR_KEY, DIM, f32::from(carried.is_some()), now, 120, EASE);
         for it in &lay.items {
             let key = it.key;
-            let hover = if it.kind == Kind::Qs { hot_qs } else { live.hot == key };
+            let hover = carried.is_none() && if it.kind == Kind::Qs { hot_qs } else { live.hot == key };
             let (open, open_a) = match it.kind {
                 Kind::Gear => (live.gear, 0.11),
                 Kind::Start => (live.start, 0.11),
@@ -917,6 +993,9 @@ impl Bar {
                     m.go(key, DROP, f32::from(hover && !vert), now, 450, EASE);
                     m.go(key, PLATE, f32::from(hover), now, 300, EASE);
                     m.go(key, PLATE_K, if hover { 1.0 } else if vert { 0.85 } else { 0.7 }, now, 450, SPRING);
+                    m.go(key, SLIDE, 0.0, now, 280, SPRING);
+                    m.go(key, CARRY, f32::from(carried == Some(key)), now, 200, SPRING);
+                    m.go(key, MARK, f32::from(carried == Some(key)), now, 120, EASE);
                 }
                 _ => {
                     let a = if hover { if it.kind == Kind::Power { 0.16 } else { 0.1 } } else if open { open_a } else { 0.0 };
@@ -997,12 +1076,45 @@ fn paint(c: &mut Canvas<'_>, lay: &Layout, v: &View, live: &Live, m: &Motion, lo
             c.fill(l.rect, 0.0, col);
         }
     }
-    for it in &lay.items {
-        match it.kind {
-            Kind::ShowDesk => shd(c, it, bar, v, m, now, look, pal, vert),
-            Kind::App => app(c, it, &v.apps[it.idx], m, now, pal, dock, vert, v.side == Side::Left),
-            _ => button(c, it, lay, v, live, m, pal, dock, vert),
+    // A drag has to be seen at once: everything but the carried button steps back (half as bright), and the slot the button
+    // would land in is marked, so the eye has the button and its place and nothing else.
+    let dim = m.val(BAR_KEY, DIM, now);
+    let is_carried = |it: &Item| it.kind == Kind::App && m.val(it.key, CARRY, now) > 0.01;
+    let left = v.side == Side::Left;
+    // an app button stands where its glide has got to, not always in its slot
+    let placed = |it: &Item| {
+        let d = app_shift(lay, m, live, it, vert);
+        Item { rect: if vert { it.rect.shift(0.0, d) } else { it.rect.shift(d, 0.0) }, ..*it }
+    };
+    let rest = |c: &mut Canvas<'_>| {
+        for it in lay.items.iter().filter(|it| !is_carried(it)) {
+            match it.kind {
+                Kind::ShowDesk => shd(c, it, bar, v, m, now, look, pal, vert),
+                Kind::App => app(c, &placed(it), &v.apps[it.idx], m, now, pal, dock, vert, left),
+                _ => button(c, it, lay, v, live, m, pal, dock, vert),
+            }
         }
+    };
+    if dim > 0.001 { c.faded(1.0 - (1.0 - DIMMED) * dim, rest) } else { rest(c) }
+    for it in lay.items.iter().filter(|it| it.kind == Kind::App) {
+        let mark = m.val(it.key, MARK, now);
+        if mark > 0.01 {
+            let slot = it.rect.inset(1.0);
+            c.fill(slot, 10.0, pal.accent.alpha(0.14 * mark));
+            c.ring(slot, 10.0, 1.5, pal.accent.alpha(0.8 * mark));
+        }
+    }
+    // the carried button last, over everything: bigger, on a plate of the bar's own colour with a shadow under it
+    for it in lay.items.iter().filter(|it| is_carried(it)) {
+        let (lift, at) = (m.val(it.key, CARRY, now), placed(it));
+        let r = at.rect;
+        c.transformed(r.cx(), r.cy(), 1.0 + 0.1 * lift, 0.0, 0.0, |c| {
+            c.shadow(r, 12.0, 4.0, 16.0, Rgba::css(0, 0, 0, 0.5 * lift));
+            c.fill(r, 12.0, pal.bg.alpha(0.96 * lift));
+            c.fill(r, 12.0, Rgba::white(0.1 * lift));
+            c.ring(r, 12.0, 1.0, pal.line.fade(lift));
+            app(c, &at, &v.apps[it.idx], m, now, pal, dock, vert, left);
+        });
     }
 }
 
@@ -1480,6 +1592,52 @@ mod tests {
         assert_eq!(b.shape(), None, "the theme is changing: the whole window until it has settled");
         b.frame(&f, &live(13_000));
         assert_eq!(b.shape().map(|s| s[0].r), Some(16));
+    }
+
+    #[test]
+    fn a_dragged_app_button_follows_the_pointer_and_the_rest_of_the_bar_steps_back() {
+        let mut b = bar();
+        let v = view(8);
+        b.frame(&v, &live(0));
+        b.frame(&v, &live(10_000));
+        let mid = |b: &Bar, key: i32| b.layout().rect_of(key).expect("an app button").cx();
+        let (m2, m3, m8) = (mid(&b, 2), mid(&b, 3), mid(&b, 8));
+        let shift = |b: &Bar, l: &Live, key: i32| app_shift(&b.lay, &b.motion, l, b.lay.items.iter().find(|it| it.key == key).unwrap(), false);
+        let near = |a: f32, to: f32| (a - to).abs() < 1e-3;
+        assert!(near(b.motion.val(BAR_KEY, DIM, 10_000), 0.0) && near(shift(&b, &live(10_000), 2), 0.0), "at rest nothing is dimmed or moved");
+
+        // app 2 is picked up and carried 10 to the right, with the pointer still over it
+        let d = Live { hot: 2, drag: Some((2, m2 + 10.0)), ..live(10_000) };
+        b.frame(&v, &d);
+        b.frame(&v, &Live { now: 10_500, ..d });
+        assert!(near(b.motion.val(BAR_KEY, DIM, 10_500), 1.0), "the rest of the bar has stepped back");
+        assert!(near(b.motion.val(2, CARRY, 10_500), 1.0) && near(b.motion.val(2, MARK, 10_500), 1.0), "the button is lifted and its slot marked");
+        assert!(near(b.motion.val(3, CARRY, 10_500), 0.0) && near(b.motion.val(3, MARK, 10_500), 0.0));
+        assert!(near(b.motion.val(2, LIFT, 10_500), 0.0) && near(b.motion.val(2, PLATE, 10_500), 0.0), "nothing lights up under the pointer while it carries");
+        assert!(near(shift(&b, &Live { now: 10_500, ..d }, 2), 10.0), "it is where the pointer has it");
+
+        // it passes app 3: the list is reordered, so slot 3 is its own now and slot 2 shows the app that stood in 3, which
+        // starts from where it stood and glides over
+        let d = Live { drag: Some((3, m3 - 5.0)), ..live(10_500) };
+        b.frame(&v, &d);
+        assert!(near(b.motion.val(2, SLIDE, 10_500), m3 - m2), "{}", b.motion.val(2, SLIDE, 10_500));
+        assert!(near(b.motion.val(3, CARRY, 10_500), 1.0) && near(b.motion.val(2, CARRY, 10_500), 0.0), "the lift went with the button");
+        assert!(near(b.motion.val(3, MARK, 10_500), 1.0) && near(b.motion.val(2, MARK, 10_500), 0.0), "and so did the mark");
+        let d = Live { now: 11_500, ..d };
+        b.frame(&v, &d);
+        assert!(near(b.motion.val(2, SLIDE, 11_500), 0.0), "the neighbour has arrived");
+        assert!(near(shift(&b, &d, 3), -5.0));
+        // the rest of the bar is no place for an app button: it stops at the last one
+        assert!(near(shift(&b, &Live { drag: Some((3, 5000.0)), ..d }, 3), m8 - m3));
+        assert!(near(shift(&b, &Live { drag: Some((3, -5000.0)), ..d }, 3), mid(&b, 1) - m3));
+
+        // let go: it glides into its slot from where the pointer left it, and the bar comes back
+        b.frame(&v, &live(11_500));
+        assert!(near(b.motion.val(3, SLIDE, 11_500), -5.0));
+        b.frame(&v, &live(13_000));
+        assert!(near(b.motion.val(3, SLIDE, 13_000), 0.0) && near(b.motion.val(3, CARRY, 13_000), 0.0) && near(b.motion.val(3, MARK, 13_000), 0.0));
+        assert!(near(b.motion.val(BAR_KEY, DIM, 13_000), 0.0));
+        assert!(!b.frame(&v, &live(13_000)).busy, "nothing moves any more");
     }
 
     #[test]

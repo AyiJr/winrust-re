@@ -1,10 +1,11 @@
 //! `topbar --render <file.png> [classic|floating|dock] [bottom|left|right] [0|1|2] [hover=<element>] [press=<element>]
-//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [tray=2] [apps=8]`
+//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [tray=2] [apps=8] [drag=<app>,<app>,<t>]`
 //!
 //! Draws one frame of the bar through the same renderer as the real one, with the mockup's fake buttons (8 apps, the focused
 //! one lit), onto a plain backdrop, and writes the strip around it to a PNG. It never touches the system taskbar and creates
 //! no window, so it is safe to run next to the user's desktop. `<element>` is a name (gear, search, taskview, start, chevron,
 //! lang, wifi, volume, battery, restart, power, clock) or the number of an app button (1..).
+//! `drag=<app>,<app>,<t>` shows an app button (0..) picked up and carried `t` (0..1) of the way to another's place.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -162,6 +163,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let mut rec_time = None::<String>;
     let mut desk_on = false; // `deskon`: the windows are away, the show-desktop button is lit
     let (mut second, mut same) = (false, false); // a bar on another monitor (1920x1080): the lighter one, or with `same` the whole one
+    let mut drag = None::<(usize, usize, f32)>; // `drag=<app>,<app>,<t>`: an app button carried `t` (0..1) of the way to another's place
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
@@ -174,6 +176,10 @@ pub(crate) unsafe fn render(args: &[String]) {
             Some(("apps", v)) => n_apps = v.parse().unwrap_or(8),
             Some(("unread", v)) => unread = v.parse().unwrap_or(0),
             Some(("rec", v)) => rec_time = Some(v.to_string()),
+            Some(("drag", v)) => {
+                let n: Vec<f32> = v.split(',').filter_map(|n| n.parse().ok()).collect();
+                drag = (n.len() == 3).then(|| (n[0] as usize, n[1] as usize, n[2]));
+            }
             _ => match a.as_str() {
                 "dnd" => dnd = true,
                 "deskon" => desk_on = true,
@@ -202,7 +208,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();
     let screen = if second { (1920.0, 1080.0) } else { (1440.0, 900.0) };
     let (sw, sh) = ((screen.0 * scale).round() as i32, (screen.1 * scale).round() as i32);
-    let view = barui::View {
+    let mut view = barui::View {
         style,
         side,
         size,
@@ -239,8 +245,21 @@ pub(crate) unsafe fn render(args: &[String]) {
         task: open == "taskview",
         jump: None,
         hidden: false,
+        drag: None,
     };
     bar.frame(&view, &still);
+    // a drag under way: the button is where the pointer has carried it, and the list is already in the order a drop would
+    // leave (the bar reorders it as the button passes the others)
+    let carried = drag.filter(|d| d.0 < view.apps.len() && d.1 < view.apps.len()).and_then(|(from, to, t)| {
+        let mid = |i: usize| bar.layout().center_of(i as i32 + 1).map(|c| if side == Side::Bottom { c.0 } else { c.1 });
+        let (a, b) = (mid(from)?, mid(to)?);
+        let pos = a + (b - a) * t;
+        let slot = (0..view.apps.len()).min_by(|&i, &j| (mid(i).unwrap_or(a) - pos).abs().total_cmp(&(mid(j).unwrap_or(a) - pos).abs()))?;
+        let app = view.apps.remove(from);
+        view.apps.insert(slot, app);
+        Some((slot as i32 + 1, pos))
+    });
+    let shown = barui::Live { drag: carried, ..shown };
     bar.frame(&view, &shown); // the targets are set here...
     let p = bar.frame(&view, &barui::Live { now: 110_000, ..shown }); // ...and reached here
 
@@ -301,6 +320,10 @@ struct Demo {
     battery: Option<(i32, bool)>,
     media: bool,
     wifi_on: bool,
+    /// `order=<tiles by place>`: the order the user is supposed to have made.
+    order: ui::qs_order::Order,
+    /// `hide=<tiles>`: tiles this pretended machine has nothing for.
+    hidden: Vec<usize>,
 }
 
 impl Demo {
@@ -314,6 +337,9 @@ impl Demo {
             battery: if get("batt") == Some("none") { None } else { Some((num("batt").unwrap_or(98), args.iter().any(|a| a == "charging"))) },
             media: args.iter().any(|a| a == "media"),
             wifi_on: !args.iter().any(|a| a == "wifioff"),
+            // the tiles named come first, in that order; the rest follow as the design has them (what a saved file means)
+            order: get("order").map_or(ui::qs_order::DEFAULT, |v| ui::qs_order::parse(&v.split(',').filter_map(|n| ui::qs_order::IDS.get(n.parse::<usize>().ok()?).copied()).collect::<Vec<_>>().join("\n"))),
+            hidden: get("hide").map_or(Vec::new(), |v| v.split(',').filter_map(|n| n.parse().ok()).collect()),
         }
     }
 }
@@ -326,7 +352,7 @@ impl qp::Host for Demo {
         let on_text = ["Home network", "On", "On", "On", "On", "On", "On", "On", "Win+P"];
         // Dark style is on while the mode is dark, whatever `on=` says
         let on = |i: usize| if i == 5 { !i18n::style::light() } else { self.on.contains(&i) };
-        let tiles = (0..9).map(|i| qp::Tile { on: on(i), status: (if on(i) { on_text[i] } else { status[i] }).into() }).collect();
+        let tiles = (0..9).map(|i| qp::Tile { on: on(i), status: (if on(i) { on_text[i] } else { status[i] }).into(), hidden: self.hidden.contains(&i) }).collect();
         qp::State {
             tiles,
             vol: self.vol,
@@ -337,6 +363,9 @@ impl qp::Host for Demo {
         }
     }
 
+    fn order(&mut self) -> ui::qs_order::Order {
+        self.order
+    }
     fn tile(&mut self, _i: usize, _cx: &mut ui::panel::Cx) {}
     fn volume(&mut self, _percent: i32) {}
     fn mute(&mut self) {}
@@ -398,14 +427,16 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 
 /// `topbar --render-panel <file.png> tray|lang|tip|quick|wifi|calendar|start|search|settings[:<page>]|toast|jumplist|preview|taskview|
 /// switcher|menu|power-restart|power-shutdown|power-busy [classic|floating|dock] [bottom|left|right] [scale=1.25] [t=<ms>] [hover=<n>] [n=<icons>] [real] [at=<n>]
-/// [q=<text>] [page=<n>] [pins=<n>] [builtins] [wins=<n>] [recent] [kind=ctx|clock|winx] [desks=<n>]`
+/// [q=<text>] [state=<name>] [builtins] [wins=<n>] [recent] [kind=ctx|clock|winx] [desks=<n>]`
 ///
 /// `quick` shows the list of sound devices after a click on the Sound card's button: `click=23 after=800`. `switcher` takes
 /// `permon` (the list is one monitor's), `menu kind=winx` shows the sign-out submenu with `hover=23`.
 ///
 /// `quick` and `wifi` also take the state of the mockup's fake machine: `on=<tiles, 0..8>` `vol=<n>` `muted` `bright=<n>`
 /// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt) or `menu=<ssid>` (the context
-/// menu); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
+/// menu); `quick` also takes the order of the tiles: `order=<tiles by place>` (the rest follow as the design has them),
+/// `hide=<tiles>` (tiles the machine has nothing for) and `drag=<tile>,<slot>,<t>` (that tile picked up and carried `t`,
+/// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
 ///
 /// `settings` takes a page (main, colors, templates, lang, bar, reset, adv, upd, rollback) and, besides the above, `lang=<en|ru|ja|pt|zh>`,
 /// `open=<colour row>`, `upd=busy|done`, `tpl=<n>` sample templates, `tiled`, `del`, `size=<0|1|2>`, `op=<percent>`, `hide`,
@@ -415,26 +446,29 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 /// Draws a popup panel through the same frame as the live one, next to the bar, on a backdrop with something to blur, and
 /// writes the area around it to a PNG. `t` is the time since the panel opened (default: at rest), `hover` the hovered item,
 /// `n` the number of tray icons, `real` the machine's own keyboard layouts instead of the three of the mockup, and for `tip`
-/// the element it hints at is `at` (an app button number, default 3). For `start` and `search`: `q` is what is typed, `page` the
-/// page of pinned apps, `pins` how many of the machine's apps stand for the pinned ones (the machine's own pins are whatever they
-/// are); the apps, the recent files and the account are the machine's. `jumplist` and `preview` belong to app button `at`
+/// the element it hints at is `at` (an app button number, default 3). `start` shows the launcher's own made-up machine (the design's
+/// apps, tabs, files and account): `state=<default|tab|picker|newtab|rename|drag-tab|drag-app|welcome|empty|folder|folder-new|
+/// menu-app|menu-folder|menu-tab|recent|recent-img|norecent|kb|many|notabs|toast>`, `q` what is typed, `desks` how many desktops;
+/// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
+/// files are the machine's. `jumplist` and `preview` belong to app button `at`
 /// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
 /// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
 pub(crate) unsafe fn render_panel(args: &[String]) {
     use ui::panel::{Anchor, Popup};
+    ui::qs_order::headless(); // a picture is not the user's panel: the order they saved is neither read nor changed
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let Some(file) = args.first() else { return };
     let what = args.get(1).map_or("tray", String::as_str).to_string();
     let benchmarking = args.iter().any(|a| a == "bench");
     let (mut style, mut side, mut scale, mut t, mut hover, mut n_icons, mut real, mut at) = (Style::Classic, Side::Bottom, 1.0f32, 5000u64, None, 6usize, false, 3i32);
-    let (mut query, mut page, mut pins) = (String::new(), 0usize, 24usize);
+    let mut query = String::new();
     let (mut screen_w, mut screen_h) = (1440.0f32, 900.0f32);
     let (mut t_given, mut lang_arg, mut open_row, mut upd, mut tpl, mut text) = (false, "en", None, "", 0usize, "Alt+Tab lists windows from this monitor only");
     let (mut tiled, mut del, mut hide, mut alignl, mut bar_size, mut opacity, mut accent) = (false, false, false, false, 1u8, 85u8, "blue");
     let (mut dir_arg, mut mode_arg) = ("", "auto"); // `mode=light|dark|auto`: what the Appearance row shows (the picture itself is `light` or not)
     // the desktop's menu (`desk`): where the pointer is (DIPs) and what the desktop says its state is
     let (mut desk_at, mut desk_sort, mut desk_size, mut desk_auto, mut desk_shown) = ((400.0f32, 300.0f32), "name", "medium", true, true);
-    let (mut desk_rec, mut desk_disk) = (false, true);
+    let (mut desk_rec, mut desk_disk, mut desk_term) = (false, true, false); // `term`: WinRust's terminal is installed
     // the menu for files (`filemenu`): which state of the mockup's board, and where the pointer is when it is not that state's own
     let (mut fm_state, mut fm_at) = ("text", None::<(f32, f32)>);
     let (mut apps_on, mut other_bars, mut one_display) = (String::new(), String::new(), false); // the bar page's monitor rows
@@ -448,8 +482,6 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             Some(("width", v)) => screen_w = v.parse().unwrap_or(1440.0),
             Some(("height", v)) => screen_h = v.parse().unwrap_or(900.0),
             Some(("q", v)) => query = v.to_string(),
-            Some(("page", v)) => page = v.parse().unwrap_or(0),
-            Some(("pins", v)) => pins = v.parse().unwrap_or(24),
             Some(("scale", v)) => scale = v.parse().unwrap_or(1.0),
             Some(("t", v)) => {
                 t = v.parse().unwrap_or(5000);
@@ -498,6 +530,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "real" => real = true,
                 "rec" if what == "desk" => desk_rec = true,
                 "nodisk" => desk_disk = false,
+                "term" => desk_term = true,
                 "busy" => busy = true,
                 "permon" => per_monitor = true,
                 "onedisplay" => one_display = true,
@@ -696,9 +729,12 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         let content: Box<dyn ui::panel::Content> = if what == "quick" || what == "wifi" {
             let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k).and_then(|v| v.strip_prefix('=')));
             let panel = qp::QuickPanel::new(Box::new(Demo::from(args)), side, what == "wifi");
-            Box::new(match (get("ask"), get("menu")) {
-                (Some(ssid), _) => panel.asking(ssid),
-                (_, Some(ssid)) => panel.with_menu(ssid),
+            // `drag=<tile>,<slot>,<t>`: tile picked up and carried `t` (0..1) of the way to that slot
+            let drag = get("drag").map(|v| v.split(',').filter_map(|n| n.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 3);
+            Box::new(match (get("ask"), get("menu"), drag) {
+                (Some(ssid), ..) => panel.asking(ssid),
+                (_, Some(ssid), _) => panel.with_menu(ssid),
+                (_, _, Some(d)) => panel.dragging(d[0] as usize, d[1] as usize, d[2]),
                 _ => panel,
             })
         } else if what == "popups" {
@@ -711,34 +747,33 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             // the whole column: the mockup's room is the screen less 12 at the top and the bar's 12 and height at the bottom
             let room = if side == Side::Bottom { (p.rest.1 as f32 / scale) - 24.0 } else { screen_h - 24.0 };
             Box::new(ui::cal_popup::CalPanel::new(demo_now, side, room).pick(view, get("sel").and_then(parse_date).unwrap_or(today)))
+        } else if what == "start" && !real {
+            // The design's own machine: its apps, tabs, files, desktops and account, and nothing of this one. `state=<name>` is a
+            // state of the design (see `StartPanel::in_state` and `start_demo::tabs`), `q` what is typed, `desks` how many desktops.
+            let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+            let state = get("state=").unwrap_or("default");
+            let desks = get("desks=").and_then(|v| v.parse().ok()).unwrap_or(3);
+            apps::set_demo(crate::start_demo::apps().into_iter().map(|a| (a.name, a.path)).collect()); // what typing finds
+            ui::search_panel::set_files(&query, crate::start_demo::files_for(&query));
+            let room = ui::start_panel::StartPanel::bar_room(&anchor, scale);
+            Box::new(ui::start_panel::StartPanel::with_data(crate::start_demo::data(state, desks), side, room).in_state(state).typed(&query))
         } else if what == "start" || what == "search" {
             apps::load(); // the machine's apps, synchronously, with the icons of what is pinned
             if args.iter().any(|a| a == "builtins") {
                 apps::add_demo_builtins(); // the machine may have none of the built-in apps the design draws as glyphs
             }
-            let recent = if what == "start" && args.iter().any(|a| a == "recent") {
-                let names = ["Project proposal.docx", "Meeting notes.pdf", "Budget.xlsx", "Design brief.docx", "Roadmap.pdf", "Readme.md", "Notes.txt", "Landscape.jpg", "Dashboard.png", "Photo.jpg", "Sketch.png", "Projects", "Documents"];
-                names.iter().enumerate().map(|(i, name)| apps::Recent {
-                    name: (*name).into(),
-                    path: if i >= 11 { if i == 11 { ".".into() } else { "plugins".into() } } else if i >= 7 { std::env::current_dir().unwrap_or_default().join("assets\\th.jpg").to_string_lossy().into_owned() } else { format!("C:\\Users\\Alex\\Documents\\{name}") },
-                    when: if i < 5 { "10:24" } else if i < 9 { "18:20" } else { "Monday" }.into(),
-                    day: if i < 5 { 0 } else if i < 9 { 1 } else { 2 },
-                    dir: i >= 11,
-                }).collect()
-            } else { apps::recent(if what == "start" { usize::MAX } else { 3 }) };
             if what == "start" {
-                let items: Vec<apps::App> = if query.is_empty() { apps::all().into_iter().take(pins).collect() } else { apps::search(&query).into_iter().take(12).collect() };
-                items.iter().for_each(|a| { apps::icon(&a.path); }); // one frame is drawn: the icons the live panel loads behind it must be in
-                let panel = ui::start_panel::StartPanel::with_state(&query, page, items, recent, apps::user());
-                let filter = args.iter().find_map(|a| a.strip_prefix("filter=")).and_then(|v| v.parse().ok()).unwrap_or(0);
-                Box::new(if args.iter().any(|a| a == "recent") { panel.with_recent_view(filter) } else { panel })
+                // `real`: this machine's apps, tabs and account, for a look at home (never for a published picture)
+                let room = ui::start_panel::StartPanel::bar_room(&anchor, scale);
+                let panel = ui::start_panel::StartPanel::new(side, room, crate::start_demo::desks(1), false, |_| {}).typed(&query);
+                Box::new(if args.iter().any(|a| a == "recent") { panel.in_state("recent") } else { panel })
             } else {
                 let files = if query.chars().count() < 2 {
                     Vec::new()
                 } else {
                     winrust_common::search::ask_all(&query).into_iter().take(3).map(|p| (std::fs::metadata(&p).is_ok_and(|m| m.is_dir()), p)).map(|(d, p)| (p, d)).collect()
                 };
-                Box::new(ui::search_panel::SearchPanel::with_query(900.0, &query, files, recent))
+                Box::new(ui::search_panel::SearchPanel::with_query(900.0, &query, files, apps::recent(3)))
             }
         } else if what.starts_with("settings") {
             use ui::settings_panel::{Info, Page, SettingsPanel, System, Upd};
@@ -779,8 +814,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             use ui::desk_menu::{DeskPanel, Disk, State, place};
             use winrust_common::deskmenu::{IconSize, Sort};
             // the machine's own state is never read: the mockup's numbers (604 of 953 GB), its defaults unless the arguments say
-            let st = State { sort: Sort::parse(desk_sort).unwrap_or_default(), size: IconSize::parse(desk_size).unwrap_or_default(), auto: desk_auto, shown: desk_shown, recording: desk_rec, disk: desk_disk.then_some(Disk { used: 604, total: 953 }) };
-            let (bw, bh) = DeskPanel::size_for(desk_disk);
+            let st = State { sort: Sort::parse(desk_sort).unwrap_or_default(), size: IconSize::parse(desk_size).unwrap_or_default(), auto: desk_auto, shown: desk_shown, recording: desk_rec, disk: desk_disk.then_some(Disk { used: 604, total: 953 }), term: desk_term };
+            let (bw, bh) = DeskPanel::size_for(desk_disk, desk_term);
             let px = |v: f32| (v * scale).round() as i32;
             let (at, corner) = place((px(desk_at.0), px(desk_at.1)), (px(bw), px(bh)), (0, 0, sw, if side == Side::Bottom { p.rest.1 } else { sh }), px(12.0), scale);
             Box::new(DeskPanel::new(st, at, corner, |_| {}))

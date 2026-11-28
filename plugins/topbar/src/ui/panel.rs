@@ -46,6 +46,7 @@ pub use winrust_ui::frame::{Inset, Origin, Pose, Entry, Exit, Rise, Cx, Mods, Fr
 
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 const WM_MOUSEACTIVATE: u32 = 0x0021;
+const WM_SYSKEYDOWN: u32 = 0x0104;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_RETURN: u32 = 0x0D;
 const VK_SPACE: u32 = 0x20;
@@ -302,11 +303,26 @@ pub trait Content {
     /// The item under a point; its number is whatever the content chooses.
     fn hit(&self, x: f32, y: f32) -> Option<i32>;
     fn click(&mut self, _id: i32, _b: Button, _cx: &mut Cx) {}
+    /// The left button went down on item `id` at `(x, y)`: true = the item can be dragged elsewhere, so it is not clicked
+    /// now; it gets `drag` while the button is held and decides in `released` whether the press was a click after all.
+    fn grab(&mut self, _id: i32, _x: f32, _y: f32) -> bool {
+        false
+    }
     /// The pointer moved to `(x, y)` with the button still down on item `id` (a slider's knob): the pointer is captured, so
     /// the point can be outside the box.
     fn drag(&mut self, _id: i32, _x: f32, _y: f32) {}
     /// The button that went down on item `id` came up.
     fn release(&mut self, _id: i32) {}
+    /// The same, for an item that acts when the button comes up and not when it goes down (a tile that can also be dragged
+    /// is not clicked until the press has proved not to be a drag): it may close the panel, as a click may.
+    fn released(&mut self, id: i32, _cx: &mut Cx) {
+        self.release(id);
+    }
+    /// An arrow key with Alt held (the keyboard's way to move an item that the pointer drags), on the hovered item: true =
+    /// taken.
+    fn alt_arrow(&mut self, _hover: Option<i32>, _dir: Dir, _cx: &mut Cx) -> bool {
+        false
+    }
     /// A key before the frame handles it (Esc closes, arrows move the hover, Enter and Space click): true = taken. A panel
     /// with a text field takes its editing keys here.
     fn key(&mut self, _vk: u32, _cx: &mut Cx) -> bool {
@@ -733,9 +749,14 @@ impl Popup {
         }
         self.ptr = Some((x, y));
         let (lx, ly) = self.local(x, y);
+        cx.pointer = Some((lx, ly)); // a content that opens a menu of its own at the pointer needs the point, not only the item
         self.hover = self.content.hit(lx, ly);
         if let Some(id) = self.hover {
             self.press = Some(id);
+            // an item that can be picked up waits for the button to come up before it counts the press as a click
+            if b == Button::Left && self.content.grab(id, lx, ly) {
+                return cx;
+            }
             self.content.click(id, b, &mut cx);
             if b == Button::Left {
                 self.content.drag(id, lx, ly); // a slider takes the value under the pointer at once
@@ -745,10 +766,33 @@ impl Popup {
     }
 
     /// The button went up.
-    pub fn release(&mut self) {
+    pub fn release(&mut self) -> Cx {
+        let mut cx = Cx { at: self.at, scale: self.scale, ..Cx::default() };
         if let Some(id) = self.press.take() {
-            self.content.release(id);
+            self.content.released(id, &mut cx);
+            // what was dropped may have changed what lies under the pointer
+            if let Some((x, y)) = self.ptr {
+                let (lx, ly) = self.local(x, y);
+                self.hover = self.content.hit(lx, ly);
+            }
         }
+        cx
+    }
+
+    /// An arrow key went down with Alt held: the content may move the hovered item with it; the hover stays on the item.
+    pub fn alt_arrow(&mut self, vk: u32) -> Cx {
+        let mut cx = Cx { at: self.at, scale: self.scale, alt: true, ..Cx::default() };
+        let dir = match vk {
+            VK_UP => Dir::Up,
+            VK_DOWN => Dir::Down,
+            VK_LEFT => Dir::Left,
+            VK_RIGHT => Dir::Right,
+            _ => return cx,
+        };
+        if self.closing.is_none() {
+            self.content.alt_arrow(self.hover, dir, &mut cx);
+        }
+        cx
     }
 
     /// A button is held on an item (the host keeps the pointer captured).
@@ -759,7 +803,7 @@ impl Popup {
 
     /// A key went down; Esc closes, arrows move the hover, Enter and Space click it.
     pub fn key(&mut self, vk: u32, mods: Mods) -> Cx {
-        let mut cx = Cx { at: self.at, scale: self.scale, ..Cx::default() };
+        let mut cx = Cx { at: self.at, scale: self.scale, mods, ..Cx::default() };
         if self.closing.is_some() || self.content.key(vk, &mut cx) {
             return cx;
         }
@@ -1621,10 +1665,25 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // WM_xBUTTONUP
             // SAFETY: releases the capture taken above (a no-op without one).
             unsafe { ReleaseCapture() };
-            with(|h| {
-                h.popup.as_mut().map(Popup::release);
+            let cx = with(|h| {
+                let cx = h.popup.as_mut().map(Popup::release);
                 h.frame(now());
-            });
+                cx
+            })
+            .flatten();
+            // an item that acts on the way up (a quick settings tile) may ask what a click asks
+            if let Some(cx) = cx {
+                apply(cx);
+            }
+        }
+        // Alt makes an arrow a system key: Alt and an arrow move the focused item (a quick settings tile). Every other system
+        // key (Alt+F4, Alt+Space) stays Windows' own.
+        WM_SYSKEYDOWN if matches!(wp as u32, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN) => {
+            let cx = with(|h| h.popup.as_mut().map(|p| p.alt_arrow(wp as u32))).flatten();
+            if let Some(cx) = cx {
+                with(|h| h.frame(now()));
+                apply(cx);
+            }
         }
         WM_KEYDOWN => {
             // SAFETY: reading the keyboard state.
@@ -1836,9 +1895,9 @@ mod tests {
             grabbed.borrow_mut().push((x, y, w, h));
             Some(vec![0xff10_1010u32; (w * h) as usize])
         };
-        let start = Popup::new(&mut g, Box::new(StartPanel::with_state("", 0, Vec::new(), Vec::new(), ("A".into(), String::new()))), anchor, 0, &mut grab);
-        // centred on that monitor, 12 above its bar: the same as on the primary one, moved by the monitor's corner
-        assert_eq!(start.rect(), (ox + (1920 - 648) / 2, 1026 - 12 - 569, 648, 569));
+        let start = Popup::new(&mut g, Box::new(StartPanel::with_data(crate::start_demo::data("default", 1), Side::Bottom, 54.0)), anchor, 0, &mut grab);
+        // the launcher covers that monitor, whatever the button's place
+        assert_eq!(start.rect(), (ox, oy, 1920, 1080));
         assert_eq!(start.monitor(), (ox, oy, 1920, 1080));
         assert!(grabbed.borrow().iter().all(|&(x, y, w, h)| x >= ox && y >= oy && x + w <= ox + 1920 && y + h <= oy + 1080), "what the glass blurs is on that monitor: {:?}", grabbed.borrow());
         assert!(!grabbed.borrow().is_empty());
@@ -1867,8 +1926,8 @@ mod tests {
         let anchor = Anchor { side: Side::Bottom, button: (552, 852, 594, 894), bar: (0, 846, 1440, 900), screen: (1440, 900), origin: (0, 0) };
         let mut grab = |_x, _y, w: i32, h: i32| Some(vec![0xff10_1010u32; (w * h) as usize]);
 
-        let mut start = Popup::new(&mut g, Box::new(StartPanel::with_state("", 0, Vec::new(), Vec::new(), ("A".into(), String::new()))), anchor, 0, &mut grab);
-        assert_eq!(start.rect(), (396, 846 - 12 - 569, 648, 569)); // centred on the screen, 12 above the bar, whatever the button's place
+        let mut start = Popup::new(&mut g, Box::new(StartPanel::with_data(crate::start_demo::data("default", 1), Side::Bottom, 54.0)), anchor, 0, &mut grab);
+        assert_eq!(start.rect(), (0, 0, 1440, 900)); // the whole screen, whatever the button's place
         let shown = start.frame(&mut g, 5000);
         assert!(shown.scrim.is_none() && !shown.busy, "Start dims nothing and has settled");
 

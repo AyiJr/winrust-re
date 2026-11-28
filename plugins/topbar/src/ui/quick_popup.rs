@@ -9,6 +9,10 @@
 //! once, a saved one connects, a new one asks for its password right on the page), a way into Windows' network settings, and
 //! a context menu on a right click (connect or disconnect, forget). The page slides in like `pgF` and back like `pgB`.
 //!
+//! The tiles stand in the order the user gave them: a tile that is pressed and dragged lifts, follows the pointer and lands
+//! in the slot the others have opened for it, and Alt with an arrow moves the focused tile by the keys. The order itself is
+//! `qs_order`'s.
+//!
 //! The panel owns the look and the input; what is on and what a click does belongs to a [`Host`].
 
 use std::borrow::Cow;
@@ -19,6 +23,7 @@ use super::anim::{self, CubicBezier, EASE, SNAP, SPRING, Transition};
 use super::gfx::{Align, Canvas, Font, Gfx, Rect, Rgba};
 use super::icons;
 use super::panel::{Along, Button, Content, Cx, Dir, Entry, Frame, Id, Look, Origin, Place, Shadow};
+use super::qs_order::{self, Order};
 use winrust_common::style::{self, Side, pal};
 
 const W: f32 = 380.0;
@@ -35,6 +40,8 @@ const BRIGHT: i32 = 22;
 const DEVICE: i32 = 23;
 const MEDIA: i32 = 24; // 24 previous, 25 play / pause, 26 next
 const GEAR: i32 = 27;
+/// Not an item: the key of the tweens that belong to a drag as a whole (the dimming of everything but the dragged tile).
+const DRAG_FX: i32 = 60;
 // The devices and networks come in any number, so each has a range of its own (a row's id is its place in the list): the outputs from
 // DEV, the inputs from DEV + IN_AT, the networks from NET; 1000 each, clear of the fixed ids and of MENU.
 const DEV: i32 = 2000;
@@ -133,6 +140,8 @@ fn label(i: usize) -> &'static str {
 pub struct Tile {
     pub status: String,
     pub on: bool,
+    /// This machine has nothing for the tile to switch: it is not shown, and keeps its place in the order for the day it is.
+    pub hidden: bool,
 }
 
 /// What plays now.
@@ -253,6 +262,12 @@ pub trait Host {
     fn state(&mut self) -> State;
     /// A click on tile `i`.
     fn tile(&mut self, i: usize, cx: &mut Cx);
+    /// The tiles by place, as the user left them.
+    fn order(&mut self) -> Order {
+        qs_order::DEFAULT
+    }
+    /// The user put the tiles in a new order: remember it.
+    fn reorder(&mut self, _order: &Order) {}
     fn volume(&mut self, percent: i32);
     fn mute(&mut self);
     /// Makes device `id` the one Windows plays through (`input` false) or records with.
@@ -277,17 +292,37 @@ pub trait Host {
 // geometry
 
 /// How far the panel's two states have got into each other: `grid` is the strip the tiles stand in (0 the 3x3 grid, 1 the row
-/// of icons), `tiles` each tile on its own clock, `list` the sound card's list of devices (0 hidden, 1 shown).
+/// of icons), `tiles` each tile on its own clock, `list` the sound card's list of devices (0 hidden, 1 shown). `at` is where
+/// each tile stands in the grid, as a column and a row: whole numbers at rest, anything between while a tile glides to
+/// another slot or is carried by the pointer.
 #[derive(Clone, Copy)]
 struct Sheet {
     grid: f32,
     tiles: [f32; 9],
     list: f32,
+    at: [(f32, f32); 9],
 }
 
+/// Every tile in the slot the design gives it.
+const HOME: [(f32, f32); 9] = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (0.0, 2.0), (1.0, 2.0), (2.0, 2.0)];
+
 impl Sheet {
-    const CLOSED: Self = Self { grid: 0.0, tiles: [0.0; 9], list: 0.0 };
-    const OPEN: Self = Self { grid: 1.0, tiles: [1.0; 9], list: 1.0 };
+    const CLOSED: Self = Self { grid: 0.0, tiles: [0.0; 9], list: 0.0, at: HOME };
+    const OPEN: Self = Self { grid: 1.0, tiles: [1.0; 9], list: 1.0, at: HOME };
+}
+
+/// A tile's width, and how far it is from one tile of the grid to the next, across and down.
+const TILE_W: f32 = (INNER - 2.0 * GAP) / 3.0;
+const PITCH: (f32, f32) = (TILE_W + GAP, TILE_H + GAP);
+
+/// The column and the row of slot `s`.
+fn cell(s: usize) -> (f32, f32) {
+    ((s % 3) as f32, (s / 3) as f32)
+}
+
+/// A tile that stands at column `col` and row `row` of the grid (not whole while it moves).
+fn grid_rect((col, row): (f32, f32)) -> Rect {
+    Rect::new(PAD + col * PITCH.0, PAD + row * PITCH.1, TILE_W, TILE_H)
 }
 
 /// The rectangles of the first page.
@@ -315,9 +350,9 @@ struct Geo {
 
 /// `list_h` is the height of the list when it is all shown (`Lines::height`).
 fn geo(sh: Sheet, has_bright: bool, device_w: f32, list_h: f32) -> Geo {
-    let tw = (INNER - 2.0 * GAP) / 3.0;
     let tiles = std::array::from_fn(|i| {
-        let (grid, row) = (Rect::new(PAD + (i % 3) as f32 * (tw + GAP), PAD + (i / 3) as f32 * (TILE_H + GAP), tw, TILE_H), Rect::new(PAD + i as f32 * 40.0, PAD, 36.0, 36.0));
+        // in the row a tile stands at its slot's number, which is what its column and row add up to
+        let (grid, row) = (grid_rect(sh.at[i]), Rect::new(PAD + (sh.at[i].0 + 3.0 * sh.at[i].1) * 40.0, PAD, 36.0, 36.0));
         let t = sh.tiles[i];
         Rect::new(anim::lerp(grid.x, row.x, t), anim::lerp(grid.y, row.y, t), anim::lerp(grid.w, row.w, t), anim::lerp(grid.h, row.h, t))
     });
@@ -418,6 +453,8 @@ struct Slide {
     fade: Transition,
     items: Transition,
     shift: Transition,
+    /// The slot each tile stands in: they set off one after another by where they are, not by which they are.
+    rank: [u32; 9],
 }
 
 impl Slide {
@@ -431,6 +468,7 @@ impl Slide {
             fade: Transition::new(0.0),
             items: Transition::new(0.0),
             shift: Transition::new(0.0),
+            rank: [0, 1, 2, 3, 4, 5, 6, 7, 8],
         }
     }
 
@@ -449,7 +487,7 @@ impl Slide {
         go(&mut self.grid, to, 500, 0, SHEET);
         for i in 0..9 {
             // `--dl`: the row's icons set off one after another from the left, the grid's tiles from the bottom right
-            let dl = if open { 16 * i as u32 } else { 12 * (8 - i as u32) };
+            let dl = if open { 16 * self.rank[i] } else { 12 * (8 - self.rank[i]) };
             go(&mut self.tiles[i], to, 500, dl, SHEET);
             // the labels leave at once and come back last
             if open { go(&mut self.labels[i], 0.0, 120, 0, EASE) } else { go(&mut self.labels[i], 1.0, 280, dl + 200, EASE) }
@@ -466,7 +504,7 @@ impl Slide {
     }
 
     fn sheet(&self, now: u64) -> Sheet {
-        Sheet { grid: self.grid.value(now), tiles: std::array::from_fn(|i| self.tiles[i].value(now)), list: self.list.value(now) }
+        Sheet { grid: self.grid.value(now), tiles: std::array::from_fn(|i| self.tiles[i].value(now)), list: self.list.value(now), at: HOME }
     }
 
     fn running(&self, now: u64) -> bool {
@@ -493,6 +531,22 @@ pub fn on_wifi_page() -> bool {
 const MENU_W: f32 = 196.0;
 const MENU_ROW: f32 = 34.0;
 
+/// A tile the left button went down on and still holds.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    tile: usize,
+    /// Where the button went down and where the pointer is now.
+    press: (f32, f32),
+    at: (f32, f32),
+    /// The slot it was picked up from and the one it would land in.
+    from: usize,
+    to: usize,
+    /// The pointer has left the spot: the tile is off the grid and follows it.
+    live: bool,
+    /// The drag was called off (Esc, the pointer left the panel): the button is still down but means nothing any more.
+    over: bool,
+}
+
 pub struct QuickPanel {
     host: Box<dyn Host>,
     side: Side,
@@ -518,6 +572,17 @@ pub struct QuickPanel {
     /// The Wi-Fi page: how many of the other networks the wheel has scrolled past, and the most it can (set by `layout`).
     scroll: Cell<usize>,
     max_scroll: Cell<usize>,
+    /// The tiles by place, as saved.
+    order: Order,
+    /// Which tiles this machine shows; when that changes the others close the gap.
+    present: [bool; 9],
+    /// The column and the row each tile is at or on its way to.
+    pos: [(Transition, Transition); 9],
+    held: Option<Held>,
+    /// The tile that was moved last: it is drawn over the others while it glides into its slot.
+    top: Option<usize>,
+    /// The slot marked as the place the dragged tile will land in (it stays marked while the mark fades after the drop).
+    ghost: usize,
 }
 
 impl QuickPanel {
@@ -525,6 +590,7 @@ impl QuickPanel {
     #[must_use]
     pub fn new(mut host: Box<dyn Host>, side: Side, wifi: bool) -> Self {
         let st = host.state();
+        let order = host.order();
         if wifi {
             host.wifi_open();
         }
@@ -549,9 +615,28 @@ impl QuickPanel {
             now: 0,
             scroll: Cell::new(0),
             max_scroll: Cell::new(0),
+            order,
+            present: [true; 9],
+            pos: [(Transition::new(0.0), Transition::new(0.0)); 9],
+            held: None,
+            top: None,
+            ghost: 0,
         };
+        panel.present = panel.shown();
+        panel.arrange(true);
         panel.size.1 = panel.geo().height;
         panel
+    }
+
+    /// A drag already under way (the renderer shows it): tile `tile` picked up and carried `t` (0..1) of the way to slot `to`.
+    #[must_use]
+    pub fn dragging(mut self, tile: usize, to: usize, t: f32) -> Self {
+        let Some(from) = qs_order::slot_of(&self.order, &self.present, tile) else { return self };
+        let (a, b) = (grid_rect(cell(from)), grid_rect(cell(to.min(8))));
+        if self.grab(tile as i32, a.cx(), a.cy()) {
+            self.drag(tile as i32, anim::lerp(a.cx(), b.cx(), t), anim::lerp(a.cy(), b.cy(), t));
+        }
+        self
     }
 
     /// The password prompt for `ssid` already open (the renderer shows it).
@@ -686,7 +771,151 @@ impl QuickPanel {
 
     /// The sheet as it is at the time of the frame being drawn (the Wi-Fi page keeps to the closed one).
     fn sheet(&self) -> Sheet {
-        if self.page == Page::Wifi { Sheet::CLOSED } else { self.slide.sheet(self.now) }
+        if self.page == Page::Wifi {
+            return Sheet::CLOSED;
+        }
+        let mut sh = self.slide.sheet(self.now);
+        sh.at = std::array::from_fn(|i| (self.pos[i].0.value(self.now), self.pos[i].1.value(self.now)));
+        if let Some(h) = self.held.filter(|h| h.live) {
+            sh.at[h.tile] = self.carried(&h);
+        }
+        sh
+    }
+
+    // ---- the order of the tiles ----
+
+    /// Which tiles the machine shows now.
+    fn shown(&self) -> [bool; 9] {
+        std::array::from_fn(|i| self.st.tiles.get(i).is_some_and(|t| !t.hidden))
+    }
+
+    /// How many tiles are shown: the slots a tile can be put into.
+    fn count(&self) -> usize {
+        self.present.iter().filter(|&&p| p).count()
+    }
+
+    /// The order as it is drawn: the saved one, or, while a tile is carried, the one a drop would make now.
+    fn drawn_order(&self) -> Order {
+        match self.held.filter(|h| h.live) {
+            Some(h) => qs_order::moved(&self.order, &self.present, h.tile, h.to),
+            None => self.order,
+        }
+    }
+
+    /// Sends every tile to its slot of the drawn order (but the carried one, which is with the pointer); `snap` puts them
+    /// there at once.
+    fn arrange(&mut self, snap: bool) {
+        let order = self.drawn_order();
+        let carried = self.held.filter(|h| h.live).map(|h| h.tile);
+        let (dur, delay) = anim::timing(style::anim(), 280, 0);
+        for i in 0..9 {
+            // a hidden tile is not drawn; it waits where the list has it
+            let slot = qs_order::slot_of(&order, &self.present, i).unwrap_or_else(|| order.iter().position(|&o| o == i).unwrap_or(i));
+            self.slide.rank[i] = slot.min(8) as u32;
+            if carried == Some(i) {
+                continue;
+            }
+            let (col, row) = cell(slot);
+            if snap {
+                self.pos[i].0.snap(col);
+                self.pos[i].1.snap(row);
+            } else {
+                self.pos[i].0.set(col, self.now, dur, delay, SPRING);
+                self.pos[i].1.set(row, self.now, dur, delay, SPRING);
+            }
+        }
+    }
+
+    /// Where the carried tile is, as a column and a row: as far from its slot as the pointer is from where it took the
+    /// tile, and never outside the grid (the cards below are not a place for a tile).
+    fn carried(&self, h: &Held) -> (f32, f32) {
+        let (col, row) = cell(h.from);
+        let rows = self.count().div_ceil(3).max(1);
+        ((col + (h.at.0 - h.press.0) / PITCH.0).clamp(0.0, 2.0), (row + (h.at.1 - h.press.1) / PITCH.1).clamp(0.0, (rows - 1) as f32))
+    }
+
+    /// The tiles can be picked up: only while they stand in their grid (in the row of icons over the list of devices
+    /// they are too small to carry, and Alt with the arrows still moves them).
+    fn grid_at_rest(&self) -> bool {
+        self.page == Page::Main && !self.slide.open && !self.slide.running(self.now)
+    }
+
+    /// The pointer moved to `(x, y)` with the button down on a tile.
+    fn carry(&mut self, tile: usize, x: f32, y: f32) {
+        let Some(mut h) = self.held.filter(|h| h.tile == tile && !h.over) else { return };
+        h.at = (x, y);
+        if !h.live && qs_order::is_drag(h.press, h.at) && self.grid_at_rest() {
+            // past the threshold: the tile leaves the grid; until here the press could still be a click
+            h.live = true;
+            self.top = Some(tile);
+            self.ghost = h.from;
+        }
+        self.held = Some(h);
+        if !h.live {
+            return;
+        }
+        // the pointer is captured, so it can go beyond the box: that calls the drag off
+        if x < 0.0 || y < 0.0 || x > self.size.0 || y > self.size.1 {
+            self.cancel();
+            return;
+        }
+        let at = grid_rect(self.carried(&h));
+        let to = qs_order::drop_slot((at.cx(), at.cy()), (PAD, PAD), PITCH, 3, self.count());
+        if to != h.to {
+            h.to = to;
+            self.held = Some(h);
+            self.ghost = to;
+            self.arrange(false); // the others make room where it would land
+        }
+    }
+
+    /// Calls the drag off: the tile glides home from where it is and the others close up again. The button may still be
+    /// down; what it does until it comes up is nothing. True if a tile was in the air.
+    fn cancel(&mut self) -> bool {
+        let Some(mut h) = self.held else { return false };
+        let was_live = h.live;
+        if was_live {
+            let (col, row) = self.carried(&h);
+            self.pos[h.tile].0.snap(col);
+            self.pos[h.tile].1.snap(row);
+        }
+        h.live = false;
+        h.over = true;
+        self.held = Some(h);
+        self.arrange(false);
+        was_live
+    }
+
+    /// The button came up on a held tile: a press that stayed on the spot is a click, a drag puts the tile where the others
+    /// made room for it.
+    fn drop_tile(&mut self, cx: &mut Cx) {
+        let Some(h) = self.held else { return };
+        if h.live {
+            // it glides into the slot from where the pointer let it go
+            let (col, row) = self.carried(&h);
+            self.pos[h.tile].0.snap(col);
+            self.pos[h.tile].1.snap(row);
+        }
+        self.held = None;
+        if h.over {
+            return;
+        }
+        if h.live {
+            self.reorder(h.tile, h.to);
+        } else if !qs_order::is_drag(h.press, h.at) {
+            self.host.tile(h.tile, cx);
+        }
+    }
+
+    /// Puts `tile` into slot `to`, saves the order if it is a new one and lets every tile glide to where it now belongs.
+    fn reorder(&mut self, tile: usize, to: usize) {
+        let new = qs_order::moved(&self.order, &self.present, tile, to);
+        if new != self.order {
+            self.order = new;
+            self.host.reorder(&new);
+        }
+        self.top = Some(tile);
+        self.arrange(false);
     }
 
     fn lines(&self) -> Lines {
@@ -708,9 +937,23 @@ impl QuickPanel {
         let g = self.geo();
         let sheet = self.sheet();
 
-        for (i, r) in g.tiles.iter().enumerate() {
-            let Some(tile) = self.st.tiles.get(i) else { continue };
+        // A drag has to be seen at once: everything but the carried tile steps back (half as bright), and the slot the tile
+        // would land in is marked, so the eye has the tile and its place and nothing else.
+        let carried = self.held.filter(|h| h.live).map(|h| h.tile);
+        let dim = f.tween(DRAG_FX, 1, f32::from(carried.is_some()), 120, EASE);
+        let rest = 1.0 - 0.5 * dim;
+        if dim > 0.01 {
+            let slot = grid_rect(cell(self.ghost));
+            c.fill(slot, 16.0, accent.alpha(0.12 * dim));
+            c.ring(slot, 16.0, 1.5, accent.alpha(0.7 * dim));
+        }
+        // the tile that was moved last is drawn last: it passes over the others, carried and on its way into the slot
+        let last = self.top.filter(|&i| i < 9);
+        for i in (0..9).filter(|&i| Some(i) != last).chain(last) {
+            let r = &g.tiles[i];
+            let Some(tile) = self.st.tiles.get(i).filter(|t| !t.hidden) else { continue };
             let id = i as i32;
+            let lift = f.tween(id, 8, f32::from(carried == Some(i)), 200, SPRING);
             let on = f32::from(tile.on);
             let t = sheet.tiles[i];
             let compact = self.slide.open && self.page == Page::Main;
@@ -718,10 +961,17 @@ impl QuickPanel {
             let (reveal, turn) = (f.tween(id, 4, on, 350, SPRING), f.tween(id, 5, on, 300, SPRING));
             let icon_t = f.tween(id, 6, on, 300, EASE);
             let hot = f.hover(id, 250, EASE);
-            let press = f.tween(id, 7, f32::from(f.press == Some(id)), 250, SPRING);
+            // a tile gives under the finger until it is picked up; then it is lifted instead
+            let press = f.tween(id, 7, f32::from(f.press == Some(id) && carried != Some(i)), 250, SPRING);
             let fg = INK.mix(ON_ACCENT, fg_t);
             let radius = g.radius[i];
-            c.transformed(r.cx(), r.cy(), 1.0 - 0.05 * press, 0.0, 0.0, |c| {
+            c.faded(anim::lerp(rest, 1.0, lift), |c| c.transformed(r.cx(), r.cy(), (1.0 - 0.05 * press) * (1.0 + 0.06 * lift), 0.0, 0.0, |c| {
+                if lift > 0.01 {
+                    // lifted: a shadow under it, and a body of the panel's own colour so the tiles it passes over do not
+                    // show through its glass
+                    c.shadow(*r, radius, 10.0, 28.0, Rgba::css(0, 0, 0, 0.5 * lift));
+                    c.fill(*r, radius, Rgba::pair(0x23_2733, 0xee_f0f5).alpha(0.94 * lift));
+                }
                 c.fill(*r, radius, Rgba::white(0.07 + 0.025 * hot));
                 // `.fill`: a circle of the accent that grows from the chip, `clip-path` .35s spring, opacity .4 to 1; in the row
                 // it is `circle(30px at 18px 18px)`, enough to fill the whole 36 px square
@@ -763,13 +1013,17 @@ impl QuickPanel {
                         });
                     });
                 }
-            });
+            }));
         }
+        c.faded(rest, |c| self.draw_cards(c, f, &g, accent));
+    }
 
+    /// What stands under the tiles: the sound card, the player and the footer.
+    fn draw_cards(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, g: &Geo, accent: Rgba) {
         // the sound card
         c.fill(g.sound, 16.0, Rgba::white(0.07));
         let list = self.lines();
-        self.draw_list(c, f, &g, &list, accent);
+        self.draw_list(c, f, g, &list, accent);
         let title_y = g.device.cy() - 13.0;
         c.text(t!("Звук", "Sound", ja: "サウンド", pt: "Som", zh: "声音"), Rect::new(g.sound.x + 12.0, title_y, 120.0, 26.0), Font::new(13.0, 600), INK, Align::Start);
         // the button: the icon of the output in use, its name, a chevron that turns over when the list is shown
@@ -1120,7 +1374,7 @@ impl Content for QuickPanel {
     }
 
     fn animating(&self, now: u64) -> bool {
-        self.pass.is_some() || self.flip.is_some() || self.wifi.joining.is_some() || self.toggle || self.slide.running(now)
+        self.pass.is_some() || self.flip.is_some() || self.wifi.joining.is_some() || self.toggle || self.slide.running(now) || self.pos.iter().any(|p| p.0.running(now) || p.1.running(now))
     }
 
     fn draw(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
@@ -1128,6 +1382,12 @@ impl Content for QuickPanel {
         self.host.tick(self.page == Page::Wifi);
         self.st = self.host.state();
         self.wifi = self.host.wifi();
+        // a tile came or went (a radio was plugged in): the others take their slots at once, there is nothing to glide from
+        let present = self.shown();
+        if present != std::mem::replace(&mut self.present, present) {
+            self.cancel();
+            self.arrange(true);
+        }
         // a page that has just been chosen starts sliding now
         let (dur, _) = anim::timing(style::anim(), 300, 0);
         let (mut op, mut dx) = (1.0, 0.0);
@@ -1154,7 +1414,7 @@ impl Content for QuickPanel {
         match self.page {
             Page::Main => {
                 let g = self.geo();
-                if let Some(i) = g.tiles.iter().position(|r| r.contains(x, y)) {
+                if let Some(i) = (0..9).find(|&i| self.present[i] && g.tiles[i].contains(x, y)) {
                     // the chevron of the Wi-Fi tile is only there while the tile is a tile
                     let more = Rect::new(g.tiles[0].x + g.tiles[0].w - 11.0 - 14.0 - 10.0, g.tiles[0].y + 10.0, 34.0, 32.0);
                     return Some(if i == 0 && self.sheet().tiles[0] < 0.5 && more.contains(x, y) { MORE } else { i as i32 });
@@ -1267,9 +1527,18 @@ impl Content for QuickPanel {
         }
     }
 
-    fn drag(&mut self, id: i32, x: f32, _y: f32) {
+    /// A tile is not clicked when the button goes down on it: it may be on its way to another slot.
+    fn grab(&mut self, id: i32, x: f32, y: f32) -> bool {
+        let Some(tile) = usize::try_from(id).ok().filter(|&i| i < 9 && self.page == Page::Main) else { return false };
+        let Some(from) = qs_order::slot_of(&self.order, &self.present, tile) else { return false };
+        self.held = Some(Held { tile, press: (x, y), at: (x, y), from, to: from, live: false, over: false });
+        true
+    }
+
+    fn drag(&mut self, id: i32, x: f32, y: f32) {
         let g = self.geo();
         match id {
+            0..=8 => self.carry(id as usize, x, y),
             VOL => self.host.volume((slider_value(g.vol, x) * 100.0).round() as i32),
             BRIGHT => {
                 self.bright_v = ((slider_value(g.bright, x) * 100.0).round() as i32).max(1);
@@ -1279,10 +1548,34 @@ impl Content for QuickPanel {
         }
     }
 
-    fn release(&mut self, id: i32) {
+    fn released(&mut self, id: i32, cx: &mut Cx) {
         if id == BRIGHT {
             self.host.brightness(self.bright_v, true);
         }
+        self.drop_tile(cx);
+    }
+
+    /// Alt and an arrow move the focused tile one slot that way: what a drag does, for the keyboard.
+    fn alt_arrow(&mut self, hover: Option<i32>, dir: Dir, _cx: &mut Cx) -> bool {
+        let Some(tile) = hover.and_then(|id| usize::try_from(id).ok()).filter(|&i| i < 9 && self.page == Page::Main) else { return false };
+        let Some(slot) = qs_order::slot_of(&self.order, &self.present, tile) else { return false };
+        if self.held.is_some_and(|h| h.live) {
+            return true; // the pointer has a tile: one hand at a time
+        }
+        let n = self.count();
+        // in the row of icons there is no up and down
+        let grid = !self.slide.open;
+        let to = match dir {
+            Dir::Left => slot.checked_sub(1),
+            Dir::Right => Some(slot + 1).filter(|&s| s < n),
+            Dir::Up if grid => slot.checked_sub(3),
+            Dir::Down if grid => Some(slot + 3).filter(|&s| s < n),
+            _ => None,
+        };
+        if let Some(to) = to {
+            self.reorder(tile, to);
+        }
+        true
     }
 
     fn wheel(&mut self, _x: f32, _y: f32, up: bool) {
@@ -1308,6 +1601,11 @@ impl Content for QuickPanel {
         const ESCAPE: u32 = 0x1B;
         if self.ctx.is_some() && vk == ESCAPE {
             self.ctx = None;
+            return true;
+        }
+        // Esc with a tile in the hand puts it back; the panel stays
+        if vk == ESCAPE && self.held.is_some_and(|h| h.live) {
+            self.cancel();
             return true;
         }
         if self.pass.is_none() {
@@ -1349,7 +1647,8 @@ impl Content for QuickPanel {
         let order: Vec<i32> = match self.page {
             Page::Main => {
                 let devices = self.lines().lines.into_iter().map(|(l, ..)| l.id()).filter(|&id| id >= 0 && self.slide.open);
-                (0..9).chain([MORE, DEVICE]).chain(devices).chain([MUTE, VOL]).chain(self.bright.then_some(BRIGHT)).chain([MEDIA, MEDIA + 1, MEDIA + 2, GEAR]).collect()
+                // the tiles in the order they stand in, so the arrows go where the eye goes
+                qs_order::visible(&self.order, &self.present).into_iter().map(|i| i as i32).chain([MORE, DEVICE]).chain(devices).chain([MUTE, VOL]).chain(self.bright.then_some(BRIGHT)).chain([MEDIA, MEDIA + 1, MEDIA + 2, GEAR]).collect()
             }
             Page::Wifi => {
                 let (card, _, rows) = self.layout();
@@ -1444,5 +1743,231 @@ mod tests {
         assert_eq!(slider_value(t, 62.0 + 244.0 - 14.0), 1.0);
         assert!((slider_value(t, 62.0 + 14.0 + 108.0) - 0.5).abs() < 1e-6);
         assert_eq!(slider_value(t, 1000.0), 1.0);
+    }
+
+    /// A machine that only writes down what the panel asks of it.
+    #[derive(Default)]
+    struct Log {
+        clicks: Vec<usize>,
+        saved: Vec<Order>,
+    }
+
+    struct Fake {
+        log: Rc<std::cell::RefCell<Log>>,
+        order: Order,
+        hidden: Vec<usize>,
+    }
+
+    impl Host for Fake {
+        fn tick(&mut self, _wifi_page: bool) {}
+        fn state(&mut self) -> State {
+            let tiles = (0..9).map(|i| Tile { status: String::new(), on: false, hidden: self.hidden.contains(&i) }).collect();
+            State { tiles, vol: Some((50, false)), bright: None, media: None, battery: None, audio: Rc::new(audio()) }
+        }
+        fn tile(&mut self, i: usize, _cx: &mut Cx) {
+            self.log.borrow_mut().clicks.push(i);
+        }
+        fn order(&mut self) -> Order {
+            self.order
+        }
+        fn reorder(&mut self, order: &Order) {
+            self.log.borrow_mut().saved.push(*order);
+        }
+        fn volume(&mut self, _percent: i32) {}
+        fn mute(&mut self) {}
+        fn audio_set(&mut self, _input: bool, _id: &str) {}
+        fn brightness(&mut self, _percent: i32, _done: bool) {}
+        fn media(&mut self, _cmd: u8) {}
+        fn settings(&mut self, _uri: &'static str, _cx: &mut Cx) {}
+        fn wifi_open(&mut self) {}
+        fn wifi(&mut self) -> Wifi {
+            Wifi { on: true, nets: Vec::new(), link: None, status: None, joining: None, offline: false }
+        }
+        fn wifi_power(&mut self, _on: bool) {}
+        fn wifi_pick(&mut self, _ssid: &str) -> Join {
+            Join::Started
+        }
+        fn wifi_join(&mut self, _ssid: &str, _password: &str) {}
+        fn wifi_leave(&mut self) {}
+        fn wifi_forget(&mut self, _ssid: &str) {}
+    }
+
+    fn panel(order: Order, hidden: &[usize]) -> (QuickPanel, Rc<std::cell::RefCell<Log>>) {
+        let log = Rc::new(std::cell::RefCell::new(Log::default()));
+        (QuickPanel::new(Box::new(Fake { log: Rc::clone(&log), order, hidden: hidden.to_vec() }), Side::Bottom, false), log)
+    }
+
+    /// The middle of slot `s` of the grid.
+    fn mid(s: usize) -> (f32, f32) {
+        let r = grid_rect(cell(s));
+        (r.cx(), r.cy())
+    }
+
+    /// Where tile `i` will stand once every glide has ended.
+    fn rests(p: &mut QuickPanel, i: usize) -> (f32, f32) {
+        p.now += 5000;
+        let r = p.geo().tiles[i];
+        (r.cx(), r.cy())
+    }
+
+    #[test]
+    fn the_tiles_stand_in_the_saved_order_and_are_hit_where_they_stand() {
+        let (mut p, _) = panel([8, 7, 0, 1, 2, 3, 4, 5, 6], &[]);
+        assert_eq!(rests(&mut p, 8), mid(0));
+        assert_eq!(rests(&mut p, 0), mid(2));
+        assert_eq!(p.hit(mid(0).0, mid(0).1), Some(8));
+        assert_eq!(p.hit(mid(1).0, mid(1).1), Some(7));
+        // the arrows walk them as they stand, and the chevron of Wi-Fi went with its tile
+        assert_eq!(p.nav(Some(8), Dir::Right), Some(7));
+        assert_eq!(p.nav(Some(7), Dir::Right), Some(0));
+        let wifi = p.geo().tiles[0];
+        assert_eq!(p.hit(wifi.x + wifi.w - 18.0, wifi.y + 26.0), Some(MORE));
+        // the panel is as tall as ever: the cards below have not moved
+        assert_eq!(p.geo().height, 508.0);
+    }
+
+    #[test]
+    fn a_press_that_stays_on_the_spot_is_a_click_when_the_button_comes_up() {
+        let (mut p, log) = panel(qs_order::DEFAULT, &[]);
+        let (x, y) = mid(4);
+        assert!(p.grab(4, x, y));
+        assert!(log.borrow().clicks.is_empty(), "nothing happens on the way down: it may become a drag");
+        p.drag(4, x + 3.0, y - 2.0); // a hand is never quite still
+        assert!(!p.held.unwrap().live);
+        p.released(4, &mut Cx::default());
+        assert_eq!(log.borrow().clicks, [4]);
+        assert!(log.borrow().saved.is_empty());
+        assert!(p.held.is_none());
+        // the keyboard's click (Enter, Space) has no way up to wait for: it acts at once
+        p.click(2, Button::Left, &mut Cx::default());
+        assert_eq!(log.borrow().clicks, [4, 2]);
+        // and what is not a tile is never held
+        assert!(!p.grab(MUTE, 30.0, 350.0));
+        assert!(!p.grab(MORE, 100.0, 30.0));
+    }
+
+    #[test]
+    fn a_dragged_tile_follows_the_pointer_and_lands_where_the_others_made_room() {
+        let (mut p, log) = panel(qs_order::DEFAULT, &[]);
+        let (from, to) = (mid(0), mid(4));
+        assert!(p.grab(0, from.0, from.1));
+        p.drag(0, from.0 + 40.0, from.1 + 30.0);
+        let h = p.held.unwrap();
+        assert!(h.live && h.to == 0, "picked up, still nearer to its own slot");
+        let r = p.geo().tiles[0];
+        assert!((r.cx() - (from.0 + 40.0)).abs() < 1e-3 && (r.cy() - (from.1 + 30.0)).abs() < 1e-3);
+        // over the middle slot: the tiles between step back one slot each, the rest stay
+        p.drag(0, to.0, to.1);
+        assert_eq!(p.held.unwrap().to, 4);
+        assert_eq!(p.ghost, 4);
+        assert_eq!(p.drawn_order(), [1, 2, 3, 4, 0, 5, 6, 7, 8]);
+        assert_eq!(p.order, qs_order::DEFAULT, "nothing is saved before the drop");
+        // it cannot be carried out of the grid, onto the cards below
+        p.drag(0, to.0, 400.0);
+        assert_eq!(p.geo().tiles[0].y, grid_rect(cell(6)).y);
+        p.drag(0, to.0, to.1);
+        p.released(0, &mut Cx::default());
+        assert!(log.borrow().clicks.is_empty(), "a drag is not a click");
+        assert_eq!(log.borrow().saved, [[1, 2, 3, 4, 0, 5, 6, 7, 8]]);
+        assert_eq!(rests(&mut p, 0), mid(4));
+        assert_eq!(rests(&mut p, 1), mid(0));
+        assert_eq!(rests(&mut p, 5), mid(5));
+        assert_eq!(p.geo().height, 508.0);
+    }
+
+    #[test]
+    fn a_drag_that_comes_home_changes_nothing_and_clicks_nothing() {
+        let (mut p, log) = panel(qs_order::DEFAULT, &[]);
+        let (a, b) = (mid(3), mid(5));
+        assert!(p.grab(3, a.0, a.1));
+        p.drag(3, b.0, b.1);
+        p.drag(3, a.0 + 1.0, a.1);
+        p.released(3, &mut Cx::default());
+        assert!(log.borrow().clicks.is_empty() && log.borrow().saved.is_empty());
+        assert_eq!(p.order, qs_order::DEFAULT);
+    }
+
+    #[test]
+    fn esc_or_leaving_the_panel_calls_the_drag_off() {
+        const ESCAPE: u32 = 0x1B;
+        let (mut p, log) = panel(qs_order::DEFAULT, &[]);
+        let (a, b) = (mid(0), mid(8));
+        // Esc without a drag is not the panel's: the frame closes on it
+        assert!(!p.key(ESCAPE, &mut Cx::default()));
+        assert!(p.grab(0, a.0, a.1));
+        p.drag(0, b.0, b.1);
+        assert_eq!(p.drawn_order()[8], 0);
+        assert!(p.key(ESCAPE, &mut Cx::default()), "Esc puts the tile back and the panel stays");
+        assert_eq!(p.drawn_order(), qs_order::DEFAULT);
+        // the button is still down: moving on does not pick the tile up again, and its release is not a click
+        p.drag(0, b.0, b.1);
+        assert!(!p.held.unwrap().live);
+        p.released(0, &mut Cx::default());
+        assert_eq!(rests(&mut p, 0), mid(0));
+        assert_eq!(rests(&mut p, 8), mid(8));
+        // the pointer leaves the box with a tile
+        assert!(p.grab(1, mid(1).0, mid(1).1));
+        p.drag(1, b.0, b.1);
+        assert!(p.held.unwrap().live);
+        p.drag(1, W + 40.0, b.1);
+        assert!(p.held.unwrap().over);
+        p.drag(1, b.0, b.1); // coming back does not take it up again
+        p.released(1, &mut Cx::default());
+        assert_eq!(p.order, qs_order::DEFAULT);
+        assert!(log.borrow().clicks.is_empty() && log.borrow().saved.is_empty());
+    }
+
+    #[test]
+    fn alt_and_an_arrow_move_the_focused_tile_one_slot() {
+        let (mut p, log) = panel(qs_order::DEFAULT, &[]);
+        let mut cx = Cx::default();
+        assert!(p.alt_arrow(Some(4), Dir::Right, &mut cx));
+        assert_eq!(p.order, [0, 1, 2, 3, 5, 4, 6, 7, 8]);
+        assert!(p.alt_arrow(Some(4), Dir::Up, &mut cx));
+        assert_eq!(p.order, [0, 1, 4, 2, 3, 5, 6, 7, 8]);
+        assert!(p.alt_arrow(Some(4), Dir::Down, &mut cx));
+        assert!(p.alt_arrow(Some(4), Dir::Left, &mut cx));
+        assert_eq!(p.order, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(log.borrow().saved.len(), 4);
+        // at an edge there is nowhere to go: the key is taken, nothing is saved
+        assert!(p.alt_arrow(Some(0), Dir::Left, &mut cx));
+        assert!(p.alt_arrow(Some(0), Dir::Up, &mut cx));
+        assert!(p.alt_arrow(Some(8), Dir::Down, &mut cx));
+        assert_eq!(log.borrow().saved.len(), 4);
+        // only a tile can be moved
+        assert!(!p.alt_arrow(Some(MUTE), Dir::Left, &mut cx));
+        assert!(!p.alt_arrow(None, Dir::Left, &mut cx));
+        // with the list of devices shown the tiles are a row: left and right still move them, up and down do not
+        p.slide.set(true, p.now, true);
+        assert!(p.alt_arrow(Some(0), Dir::Down, &mut cx));
+        assert_eq!(p.order, qs_order::DEFAULT);
+        assert!(p.alt_arrow(Some(0), Dir::Right, &mut cx));
+        assert_eq!(p.order, [1, 0, 2, 3, 4, 5, 6, 7, 8]);
+        p.now += 5000;
+        assert_eq!(p.geo().tiles[0].x, PAD + 40.0);
+        // and the row is not a place to drag in: a press there that wanders is neither a drag nor a click
+        assert!(p.grab(0, 60.0, 30.0));
+        p.drag(0, 150.0, 30.0);
+        assert!(!p.held.unwrap().live);
+        p.released(0, &mut cx);
+        assert!(log.borrow().clicks.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_tile_leaves_no_gap_and_keeps_its_place_in_the_saved_order() {
+        // no hotspot here: Night light and Project close up, and the last slot of the grid is empty
+        let (mut p, log) = panel(qs_order::DEFAULT, &[6]);
+        assert_eq!(rests(&mut p, 7), mid(6));
+        assert_eq!(rests(&mut p, 8), mid(7));
+        assert_eq!(p.hit(mid(8).0, mid(8).1), None);
+        assert!(!p.grab(6, 0.0, 0.0));
+        assert_eq!(p.nav(Some(5), Dir::Right), Some(7));
+        // Project dragged to the front: the hotspot is still the seventh of the list, for the day it is back
+        let (a, b) = (mid(7), mid(0));
+        assert!(p.grab(8, a.0, a.1));
+        p.drag(8, b.0, b.1);
+        p.released(8, &mut Cx::default());
+        assert_eq!(log.borrow().saved, [[8, 0, 1, 2, 3, 4, 6, 5, 7]]);
+        assert_eq!(p.geo().height, 508.0);
     }
 }

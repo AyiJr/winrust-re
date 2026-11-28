@@ -392,3 +392,24 @@ fn the_legend_dims_what_is_not_in_the_category_and_empty_folders_have_a_card() {
     click(&mut d, ID_EMPTY_UP, Button::Left);
     assert_eq!(d.nav.path().len(), 4);
 }
+
+#[test]
+fn a_click_on_the_legend_pins_a_category_and_another_lets_it_go_and_a_new_scan_drops_it() {
+    let (mut d, _) = disk();
+    let cats = d.cat_list();
+    assert_eq!(d.pin_hl, None, "the pointer passing over the legend pins nothing; only a click does");
+    click(&mut d, ID_LEGEND + 1, Button::Left);
+    assert_eq!(d.pin_hl, Some(cats[1]));
+    click(&mut d, ID_LEGEND + 2, Button::Left);
+    assert_eq!(d.pin_hl, Some(cats[2]), "another category takes the pin");
+    click(&mut d, ID_LEGEND + 2, Button::Left);
+    assert_eq!(d.pin_hl, None, "the same one again lets it go");
+    click(&mut d, ID_LEGEND + cats.len() as Id, Button::Left);
+    assert_eq!(d.pin_hl, None, "Free is a label, not a category");
+    click(&mut d, ID_LEGEND, Button::Left);
+    assert!(key(&mut d, 0x1B), "Esc lets the pin go before it closes the window");
+    assert_eq!(d.pin_hl, None);
+    click(&mut d, ID_LEGEND, Button::Left);
+    click(&mut d, ID_RESCAN, Button::Left);
+    assert_eq!(d.pin_hl, None, "a new scan starts with nothing pinned");
+}

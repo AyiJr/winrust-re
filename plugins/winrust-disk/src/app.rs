@@ -206,6 +206,10 @@ pub struct Disk {
     /// The rows of the list, as indexes of `layout.items`, in the order of the header.
     pub order: Vec<usize>,
     pub side: Scroll,
+    /// The item of the details column that has the keyboard focus this frame (id, top and height in the column's content), and the one
+    /// the column was last scrolled to for.
+    pub side_reveal: Option<(Id, f32, f32)>,
+    pub side_focus: Option<Id>,
     pub dlg: Option<Dlg>,
     pub toast: Option<Toast>,
     toast_serial: u32,
@@ -277,6 +281,8 @@ impl Disk {
             cols: columns(),
             order: Vec::new(),
             side: Scroll::default(),
+            side_reveal: None,
+            side_focus: None,
             dlg: None,
             toast: None,
             toast_serial: 0,
@@ -616,6 +622,7 @@ impl Disk {
     fn retire_tree(&mut self) {
         self.flush_pending();
         self.tree_epoch += 1;
+        self.pin_hl = None; // a new tree may have nothing of the category that was pinned
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -889,6 +896,13 @@ impl Disk {
         self.list.scroll.scroll_to(0.0, 0);
     }
 
+    /// A click on the `k`th entry of the legend pins the highlight of that category on the map; a second click lets it go. (The
+    /// pointer over an entry only lights the entry: the map does not change under a pointer that is merely passing.)
+    fn legend_click(&mut self, k: usize) {
+        let Some(&cat) = self.cat_list().get(k) else { return };
+        self.pin_hl = if self.pin_hl == Some(cat) { None } else { Some(cat) };
+    }
+
     fn detail_action(&mut self, k: usize, cx: &mut Cx) {
         if let Some(&(a, id)) = self.acts.get(k) {
             self.act(a, id, cx);
@@ -982,6 +996,7 @@ impl App for Disk {
             i if (ID_CRUMB..ID_CRUMB + 20).contains(&i) => self.zoom_to((i - ID_CRUMB) as usize),
             i if (ID_ACT..ID_ACT + 4).contains(&i) => self.detail_action((i - ID_ACT) as usize, cx),
             i if (ID_TOP..ID_TOP + 5).contains(&i) => self.top_click((i - ID_TOP) as usize),
+            i if (ID_LEGEND..ID_LEGEND + 20).contains(&i) => self.legend_click((i - ID_LEGEND) as usize),
             i if (ID_TILE..ID_TILE + 400).contains(&i) => {
                 if let Some(t) = hovered {
                     if b == Button::Right {
@@ -1081,10 +1096,16 @@ impl App for Disk {
             return true;
         }
         let target = self.target();
+        // Tab has put the keyboard on a button of the details column (a row of "Biggest here", a category of the legend, an action):
+        // Enter is that button's click, and not "open the selected folder".
+        let on_button = cx.focus.is_some_and(|f| (ID_LEGEND..ID_LEGEND + 20).contains(&f) || (ID_ACT..ID_ACT + 4).contains(&f) || (ID_TOP..ID_TOP + 5).contains(&f));
         let used = match vk {
+            ENTER if on_button => false,
             ESC => {
                 if self.sel.is_some() {
                     self.sel = None;
+                } else if self.pin_hl.is_some() {
+                    self.pin_hl = None;
                 } else {
                     cx.close_window();
                 }

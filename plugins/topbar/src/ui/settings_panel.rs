@@ -1531,6 +1531,7 @@ impl Content for SettingsPanel {
             CANCEL => self.go(Page::Main, false),
             YES => {
                 style::reset_all();
+                super::qs_order::reset(); // the quick settings tiles go back to the design's order too
                 self.tiled = false;
                 self.go(Page::Main, false);
                 self.relook(cx);

@@ -41,6 +41,7 @@ const REC_RING: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z";
 const REFRESH: &str = "M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5";
 const DISK: &str = "M3 14h18v5H3zM3 14l2.5-8h13L21 14M17 16.5h.01";
 const PROPS: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01";
+const TERM: &str = "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M12.5 15h4";
 
 // the ids of what can be hit
 const TILE: i32 = 0; // 0..3
@@ -53,6 +54,7 @@ const REC_ROW: i32 = 41;
 const REFRESH_ROW: i32 = 42;
 const DISK_ROW: i32 = 43;
 const PROPS_ROW: i32 = 44;
+const TERM_ROW: i32 = 45;
 
 /// What the menu asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,6 +64,8 @@ pub enum Pick {
     /// The bar's own: the screenshot tool, and the recording (start, or stop when one runs).
     Shot,
     Record,
+    /// The bar's own too: WinRust's terminal, opened in the desktop folder.
+    Terminal,
 }
 
 /// The system drive's room: GB used and GB in all.
@@ -97,6 +101,8 @@ pub struct State {
     pub recording: bool,
     /// `None`: no WinRust Disk to open, the row is left out.
     pub disk: Option<Disk>,
+    /// WinRust's terminal is installed: "Open in Terminal" is offered.
+    pub term: bool,
 }
 
 /// Which corner of the box is at the pointer.
@@ -139,7 +145,7 @@ struct Layout {
     tops: [f32; 5],
 }
 
-fn layout(disk: bool) -> Layout {
+fn layout(disk: bool, term: bool) -> Layout {
     let inner = W - 2.0 * PAD;
     let tw = (inner - 2.0 * 4.0) / 3.0;
     let tiles = [0, 1, 2].map(|i| Rect::new(PAD + i as f32 * (tw + 4.0), PAD, tw, TILE_H));
@@ -154,8 +160,8 @@ fn layout(disk: bool) -> Layout {
     let mut y = rule + 1.0 + GAP;
     let tops = [PAD, sort_y, tog_y, rule, y];
     let mut rows = Vec::new();
-    for (id, h) in [(SHOT_ROW, ROW), (REC_ROW, ROW), (REFRESH_ROW, ROW), (DISK_ROW, DISK_H), (PROPS_ROW, ROW)] {
-        if id == DISK_ROW && !disk {
+    for (id, h) in [(SHOT_ROW, ROW), (REC_ROW, ROW), (REFRESH_ROW, ROW), (TERM_ROW, ROW), (DISK_ROW, DISK_H), (PROPS_ROW, ROW)] {
+        if (id == DISK_ROW && !disk) || (id == TERM_ROW && !term) {
             continue;
         }
         rows.push((id, Rect::new(PAD, y, inner, h)));
@@ -183,13 +189,13 @@ impl DeskPanel {
     /// `at` is where the box goes ([`place`] found it), `corner` the one that is at the pointer.
     #[must_use]
     pub fn new(st: State, at: (i32, i32), corner: Corner, pick: impl Fn(Pick) + 'static) -> Self {
-        Self { st, lay: layout(st.disk.is_some()), at, corner, pick: Rc::new(pick) }
+        Self { st, lay: layout(st.disk.is_some(), st.term), at, corner, pick: Rc::new(pick) }
     }
 
     /// The box's size in DIPs (what [`place`] needs before the box has a place).
     #[must_use]
-    pub fn size_for(disk: bool) -> (f32, f32) {
-        layout(disk).size
+    pub fn size_for(disk: bool, term: bool) -> (f32, f32) {
+        layout(disk, term).size
     }
 
     /// The menu in the state it is in now (the segments and the switches change it as they are pressed).
@@ -252,6 +258,7 @@ impl DeskPanel {
                     REFRESH_ROW => Pick::Cmd(Cmd::Refresh),
                     DISK_ROW => Pick::Cmd(Cmd::Disk),
                     PROPS_ROW => Pick::Cmd(Cmd::Properties),
+                    TERM_ROW => Pick::Terminal,
                     _ => return,
                 };
                 cx.close_then(move || pick(p));
@@ -374,7 +381,9 @@ impl Content for DeskPanel {
                     REC_ROW if st.recording => (REC_RING, RED, t!("Остановить запись", "Stop recording", ja: "録画を停止", pt: "Parar gravação", zh: "停止录制").into(), &["Win Shift R"]),
                     REC_ROW => (REC_RING, DIM, t!("Запись экрана", "Record screen", ja: "画面を録画", pt: "Gravar a tela", zh: "录制屏幕").into(), &["Win Shift R"]),
                     REFRESH_ROW => (REFRESH, DIM, t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新").into(), &["F5"]),
-                    DISK_ROW => (DISK, DIM, t!("Занятое место", "Disk usage", ja: "ディスク使用量", pt: "Uso do disco", zh: "磁盘占用").into(), &[]),
+                    TERM_ROW => (TERM, DIM, t!("Открыть в терминале", "Open in Terminal", ja: "ターミナルで開く", pt: "Abrir no Terminal", zh: "在终端中打开").into(), &[]),
+                    // the row opens WinRust Disk on the desktop's drive: it carries the program's name, the bar under it the room
+                    DISK_ROW => (DISK, DIM, "WinRust Disk".into(), &[]),
                     _ => (PROPS, DIM, t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性").into(), &[]),
                 };
                 if *id == DISK_ROW {
@@ -458,7 +467,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    const STATE: State = State { sort: Sort::Name, size: IconSize::Medium, auto: true, shown: true, recording: false, disk: Some(Disk { used: 604, total: 953 }) };
+    const STATE: State = State { sort: Sort::Name, size: IconSize::Medium, auto: true, shown: true, recording: false, disk: Some(Disk { used: 604, total: 953 }), term: false };
 
     fn panel() -> (DeskPanel, Rc<RefCell<Vec<Pick>>>) {
         let log = Rc::new(RefCell::new(Vec::new()));
@@ -469,7 +478,7 @@ mod tests {
     #[test]
     fn the_box_is_laid_out_as_the_mockups_is() {
         // measured in the mockup at 1440 x 900: 8 + tiles 68 + 6 + 94 + 6 + 77 + 6 + 1 + 6 + 202 + 8 = 482
-        let l = layout(true);
+        let l = layout(true, false);
         assert_eq!(l.size, (300.0, 482.0));
         assert_eq!((l.tiles[0].x, l.tiles[0].y, l.tiles[0].w, l.tiles[0].h), (8.0, 8.0, 92.0, 68.0));
         assert_eq!(l.tiles[2].x + l.tiles[2].w, 292.0);
@@ -480,8 +489,13 @@ mod tests {
         let ys: Vec<(i32, f32, f32)> = l.rows.iter().map(|(id, r)| (*id, r.y, r.h)).collect();
         assert_eq!(ys, vec![(SHOT_ROW, 272.0, 38.0), (REC_ROW, 311.0, 38.0), (REFRESH_ROW, 350.0, 38.0), (DISK_ROW, 389.0, 46.0), (PROPS_ROW, 436.0, 38.0)]);
         // without WinRust Disk the row and its pixel are gone
-        assert_eq!(layout(false).size.1, 482.0 - 47.0);
-        assert_eq!(DeskPanel::size_for(true), (300.0, 482.0));
+        assert_eq!(layout(false, false).size.1, 482.0 - 47.0);
+        assert_eq!(DeskPanel::size_for(true, false), (300.0, 482.0));
+        // the terminal's row goes after Refresh and before the drive's, one row taller in all
+        let t = layout(true, true);
+        let ids: Vec<i32> = t.rows.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![SHOT_ROW, REC_ROW, REFRESH_ROW, TERM_ROW, DISK_ROW, PROPS_ROW]);
+        assert_eq!(t.size.1, 482.0 + ROW + 1.0);
     }
 
     #[test]

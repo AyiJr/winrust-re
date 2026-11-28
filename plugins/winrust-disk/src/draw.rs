@@ -70,15 +70,13 @@ impl Disk {
         let map = Rect::new(16.0, BAR_H + TOOL_H, w - SIDE_W - 40.0, h - BAR_H - TOOL_H - STATUS_H - 12.0);
         let side = Rect::new(w - 12.0 - SIDE_W, BAR_H + TOOL_H, SIDE_W, map.h);
         self.ensure_layout((map.w, map.h));
-        self.hot = f.hover.and_then(|id| self.record_of(id)).or_else(|| {
-            let k = f.hover.filter(|id| (ID_TOP..ID_TOP + 5).contains(id))?;
-            self.tops.get((k - ID_TOP) as usize).copied().filter(|r| self.layout.as_ref().is_some_and(|l| l.items.iter().any(|i| i.id == *r)))
-        });
+        // Only a tile or a row of the list is "the item under the pointer". The rows of "Biggest here" and the legend are buttons of
+        // the details column itself: if hovering one of them changed what the column shows, the rows would move under the pointer,
+        // the column's height would change and its scroll offset would be clamped, which is the flicker the owner saw. They act on
+        // a click (or Enter) only, and hovering them is a light background and nothing else.
+        self.hot = f.hover.and_then(|id| self.record_of(id));
         let cats = self.cat_list();
-        let hl = match f.hover {
-            Some(id) if (ID_LEGEND..ID_LEGEND + cats.len() as Id).contains(&id) => Some(cats[(id - ID_LEGEND) as usize]),
-            _ => self.pin_hl,
-        };
+        let hl = self.pin_hl;
 
         c.fill(Rect::new(0.0, 0.0, w, h), 0.0, look::WIN);
         self.draw_map(c, f, map, hl);
@@ -668,7 +666,19 @@ impl Disk {
         let mut used_h = 0.0;
         // the scroll state is out of `self` while the content is drawn, which needs the rest of it
         let mut sc = std::mem::take(&mut self.side);
+        self.side_reveal = None;
         scroll(c, f, ID_SIDE, r, &mut sc, content_h, |c, f, v| used_h = self.side_content(c, f, v, cats, hl));
+        // What was just drawn is what the next wheel notch and the bar's thumb must be measured against, not the frame before it.
+        sc.set_extent(used_h.max(r.h), r.h);
+        // A row that Tab has just reached is brought into view once; a column that kept pulling it back would fight the wheel.
+        match self.side_reveal.take() {
+            Some((id, top, h)) if self.side_focus != Some(id) => {
+                sc.ensure_visible(top - 4.0, h + 8.0, f.now);
+                self.side_focus = Some(id);
+            }
+            Some(_) => {}
+            None => self.side_focus = None,
+        }
         self.side = sc;
         // the height is known only once drawn: a frame more when it changed
         if (used_h - self.side_h).abs() > 0.5 {
@@ -685,11 +695,16 @@ impl Disk {
         let d = self.cur().cloned();
         let total = d.as_ref().map_or(0, |d| d.total);
         let used = self.data.as_ref().map_or(0, |d| d.used());
+        // What Windows says the drive holds (capacity less free), and how much of it the files read cannot account for: the file table
+        // itself and the folders' indexes, the space of the volume's own metadata and shadow copies. It is shown as what it is, and is
+        // never added to the files' sizes (the total of the files is allocated space, and each file record counts once).
+        let drive_used = d.as_ref().map_or(used, |d| d.total.saturating_sub(d.free));
+        let unattributed = if ready { drive_used.saturating_sub(used) } else { 0 };
         let label = d.as_ref().map_or(String::new(), |d| format!("{} ({}:)", d.label, d.letter));
 
         // the drive: its name and how full it is, a bar split by category, the legend
         c.text(&label, Rect::new(x, v.at(y), w, 16.0), font(13.0, 600), ui::T1, Align::Start);
-        let ut = if self.data.is_some() { format!("{} of {}", human(used), human(total)) } else { format!("{} of {}", human(total.saturating_sub(d.as_ref().map_or(0, |d| d.free))), human(total)) };
+        let ut = format!("{} of {}", human(drive_used), human(total));
         c.text(&ut, Rect::new(x, v.at(y), w, 16.0), font(12.0, 400).tabular(), ui::T3, Align::End);
         y += 16.0 + 10.0;
         let bar = Rect::new(x, v.at(y), w, 10.0);
@@ -706,6 +721,9 @@ impl Disk {
                         c.fill(Rect::new(sx, bar.y, sw, 10.0), 0.0, look::rgb(look::cat_color(*cat)).fade(a));
                         sx += sw + 2.0;
                     }
+                    if unattributed > 0 {
+                        c.fill(Rect::new(sx, bar.y, unattributed as f32 / total.max(1) as f32 * w, 10.0), 0.0, Rgba::white(0.28).fade(if hl.is_some() { 0.25 } else { 1.0 }));
+                    }
                 }
                 _ => {
                     let sw = if total == 0 { 0.0 } else { (used.max(d.as_ref().map_or(0, |d| total.saturating_sub(d.free))) as f32 / total as f32 * w).min(w) };
@@ -719,6 +737,10 @@ impl Disk {
             let lf = font(12.0, 400);
             let sf = font(12.0, 500).tabular();
             let mut entries: Vec<(String, Rgba, String, bool)> = cats.iter().map(|c0| (c0.label().to_string(), look::rgb(look::cat_color(*c0)), human(self.data.as_ref().map_or(0, |d| d.totals[*c0 as usize])), true)).collect();
+            // (a remainder under half a percent of the drive is too thin to show on the bar and is left out of the legend)
+            if unattributed.saturating_mul(200) >= total && unattributed > 0 {
+                entries.push(("Unaccounted".into(), Rgba::white(0.28), human(unattributed), false));
+            }
             entries.push(("Free".into(), Rgba::white(0.14), human(free), false));
             // wrapped, 24 high, 2 apart, 6 in from the edges of the 280 they stand in
             let (mut lx, mut ly) = (x - 6.0, y);
@@ -730,10 +752,18 @@ impl Disk {
                     ly += 24.0 + 2.0;
                 }
                 let b = Rect::new(lx, v.at(ly), iw, 24.0);
-                let hot = f.item(ID_LEGEND + k as Id, b);
+                // a category is a button (it pins the highlight of the map: a click or Enter); Free is only a label
+                let hot = if *is_cat { f.focusable(ID_LEGEND + k as Id, b) } else { f.item(ID_LEGEND + k as Id, b) };
+                if *is_cat {
+                    f.hand();
+                    if hot.focus {
+                        self.side_reveal = Some((ID_LEGEND + k as Id, ly, 24.0));
+                    }
+                }
                 let dim = if *is_cat { hl.is_some_and(|h| Some(h) != cats.get(k).copied()) } else { hl.is_some() };
                 let op = f.tween(ID_LEGEND + k as Id, 13, if dim { 0.5 } else { 1.0 }, 200, EASE);
                 c.fill(b, 7.0, Rgba::white(0.07 * hot.hover));
+                ring_focus(c, b, 7.0, hot.focus);
                 c.fill(Rect::new(b.x + 6.0, b.cy() - 4.0, 8.0, 8.0), 2.5, tone.fade(op));
                 c.text(name, Rect::new(b.x + 6.0 + 8.0 + 6.0, b.y, iw, b.h), lf, ui::T1.fade(op), Align::Start);
                 c.text(size, Rect::new(b.x + 6.0 + 8.0 + 6.0 + lw + 6.0, b.y, iw, b.h), sf, ui::T3.fade(op), Align::Start);
@@ -765,7 +795,7 @@ impl Disk {
             let at_root = focus.is_none() && cur == ROOT;
             (
                 focus.is_some() && !data.is_dir(id),
-                if id == ROOT { data.used() } else { data.size(id) },
+                if id == ROOT { drive_used.max(data.used()) } else { data.size(id) },
                 if at_root { label.clone() } else { data.name(id).to_string() },
                 if id == ROOT { format!("{}:\\", self.letter()) } else { data.path(id) },
             )
@@ -787,7 +817,7 @@ impl Disk {
         c.text_fit(&path, Rect::new(tx, v.at(y + name_lines * 16.9 + 2.0), w - 46.0, 14.5), font(12.0, 400), ui::T3, Align::Start);
         y += hdr + 12.0;
         // the size, big, and what share it is
-        let share = if at_root { format!("{}% full · {}", (used as f64 / total.max(1) as f64 * 100.0).round(), human(total)) } else { format!("{} of {}:", pct(size, used), self.letter()) };
+        let share = if at_root { format!("{}% full · {}", (drive_used as f64 / total.max(1) as f64 * 100.0).round(), human(total)) } else { format!("{} of {}:", pct(size, used), self.letter()) };
         let bigf = font(26.0, 600).tracking(-0.02).tabular();
         let bw = c.measure(&human(size), bigf).ceil();
         c.text(&human(size), Rect::new(x, v.at(y), bw + 2.0, 31.5), bigf, ui::T1, Align::Start);
@@ -828,6 +858,9 @@ impl Disk {
             let hot = f.focusable(ID_ACT + k as Id, b);
             f.hand();
             f.tip(*tip);
+            if hot.focus {
+                self.side_reveal = Some((ID_ACT + k as Id, y, 32.0));
+            }
             c.transformed(b.cx(), b.cy(), 1.0 - 0.03 * hot.press, 0.0, 0.0, |c| {
                 let (bg, ink) = if *danger {
                     (look::red_bg(), look::RED)
@@ -869,9 +902,13 @@ impl Disk {
             let max = inside[0].1.max(1);
             for (k, (tid, bytes)) in inside.iter().enumerate() {
                 let b = Rect::new(x - 6.0, v.at(y), w + 12.0, 36.0);
-                let hot = f.item(ID_TOP + k as Id, b);
+                let hot = f.focusable(ID_TOP + k as Id, b);
                 f.hand();
+                if hot.focus {
+                    self.side_reveal = Some((ID_TOP + k as Id, y, 36.0));
+                }
                 c.fill(b, 8.0, Rgba::white(0.07 * hot.hover));
+                ring_focus(c, b, 8.0, hot.focus);
                 c.text_fit(data.name(*tid), Rect::new(x, b.y + 6.0, w - 70.0, 15.0), font(12.5, 500), ui::T1, Align::Start);
                 c.text(&human(*bytes), Rect::new(x, b.y + 6.0, w, 15.0), font(12.5, 400).tabular(), ui::T2, Align::End);
                 let bar = Rect::new(x, b.y + 6.0 + 15.0 + 5.0, w, 4.0);
