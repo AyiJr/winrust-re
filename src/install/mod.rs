@@ -80,6 +80,7 @@ pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
+
 /// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
 /// target\release layout) wins over the embedded copy. Trust level = the launcher exe's own folder. Two levels up only from
 /// target\release: from C:\Program Files\WinRust it would be C:\payload, which any user may create.
@@ -164,7 +165,18 @@ pub(crate) fn rollback() -> Result<String, String> {
     WARN.lock().unwrap().clear();
     init_soft();
     // reverse install order: rust-explorer (which switched Explorer off) goes before topbar, else the session is left with no panel and no shell
-    let errs: Vec<String> = PLUGINS.iter().rev().filter(|p| (p.installed)()).filter_map(|p| p.actions.and_then(|a| a.1().err().map(|e| format!("{}: {e}", p.name)))).collect();
+    // If rust-explorer cannot be removed, Explorer may still be switched off: topbar stays, it is the session's only bar then.
+    let (mut errs, mut explorer_left): (Vec<String>, bool) = (Vec::new(), false);
+    for p in PLUGINS.iter().rev().filter(|p| (p.installed)()) {
+        if explorer_left && p.name == "topbar" {
+            errs.push(format!("{}: {}", p.name, t!("не удалён: rust-explorer ещё установлен", "kept: rust-explorer is still installed", ja: "削除していません: rust-explorer がまだインストールされています", pt: "mantido: o rust-explorer ainda está instalado", zh: "已保留：rust-explorer 仍已安装")));
+        } else if let Some((_, uninst)) = p.actions {
+            if let Err(e) = uninst() {
+                explorer_left |= p.name == RUST_EXPLORER;
+                errs.push(format!("{}: {e}", p.name));
+            }
+        }
+    }
     updater_sync(); // nothing left: the update task and the installer copy go too
     let warnings = WARN.lock().unwrap().join(" | ");
     let note = if warnings.is_empty() { "" } else {
