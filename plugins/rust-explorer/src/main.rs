@@ -385,24 +385,20 @@ fn run_as(h: HWND, p: &Path) { shell_start(h, Some("runas"), p) }
 /// runs, the shell checks its signature, which reads the whole file (seconds for a 1.5 GB installer), and then asks in its
 /// security warning; on the window's thread the window froze until the warning came up. The warning and the UAC prompt are
 /// still owned by the window. Like Explorer, the exe starts in its own folder (games look for files next to it).
+/// It has to be ShellExecuteW: ShellExecuteExW, with or without SEE_MASK_NOASYNC and on any thread, cancels a file that came
+/// from the internet (ERROR_CANCELLED) without showing the warning at all (measured on 10.0.28000), so nothing started.
 fn shell_start(h: HWND, verb: Option<&str>, p: &Path) {
     let (verb, file, dir) = (verb.map(w), w(&p.to_string_lossy()), p.parent().map(|d| w(&d.to_string_lossy())));
     let owner = h as isize;
     std::thread::spawn(move || {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
         // SAFETY: the shell wants a single-threaded apartment for its verbs and handlers; the strings live until the call returns,
-        // and SEE_MASK_NOASYNC makes it finish its work before this thread ends.
+        // which is after the warning has been answered.
         unsafe {
             let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
-            let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
-            sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-            sei.fMask = SEE_MASK_NOASYNC;
-            sei.hwnd = owner as HWND;
-            sei.lpVerb = verb.as_ref().map_or(ptr::null(), |v| v.as_ptr());
-            sei.lpFile = file.as_ptr();
-            sei.lpDirectory = dir.as_ref().map_or(ptr::null(), |d| d.as_ptr());
-            sei.nShow = SW_SHOWNORMAL;
-            ShellExecuteExW(&mut sei);
+            let verb = verb.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+            let dir = dir.as_ref().map_or(ptr::null(), |d| d.as_ptr());
+            ShellExecuteW(owner as HWND, verb, file.as_ptr(), ptr::null(), dir, SW_SHOWNORMAL);
             if com { CoUninitialize() }
         }
     });
