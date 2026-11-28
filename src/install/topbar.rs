@@ -87,8 +87,13 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
     let _ = profile_uninstall();
-    let r = run(bar_dir().join("topbar.exe").to_str().unwrap(), &["--restore"]); // a killed bar cannot restore the taskbar itself
-    let _ = fs::remove_dir_all(bar_dir());
+    let bar = bar_dir().join("topbar.exe");
+    let r = if bar.is_file() { run(bar.to_str().unwrap(), &["--restore"]) } else { Ok(()) }; // a killed bar cannot restore the taskbar itself
+    // topbar.exe is the only thing that can show the taskbar again, and its presence is what marks the plugin installed: a failed
+    // restore keeps it, so the uninstall can be repeated instead of leaving the taskbar hidden with nothing to undo it
+    if r.is_ok() {
+        let _ = fs::remove_dir_all(bar_dir());
+    }
     cleaner_release(tm_dir().join("rtaskmgr-win32.exe").is_file());
     r
 }
