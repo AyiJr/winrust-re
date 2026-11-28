@@ -129,7 +129,12 @@ pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
         Some((s, e)) if !is_dir && !s.is_empty() => (s.to_string(), format!(".{e}")),
         _ => (name.to_string(), String::new()),
     };
-    (1..).map(|n| dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| fs::symlink_metadata(p).is_err()).unwrap()
+    // only "not found" means the name is free: access denied or a network glitch on a name that is there must not hand it out (the copy
+    // would merge into that folder). Any other error counts as taken; after 10,000 tries (a name Windows refuses outright, which no
+    // number helps) the last candidate is returned and the operation reports the real error.
+    let free = |p: &Path| fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let cand = |n: u32| dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") });
+    (1..10_000).map(cand).find(|p| free(p)).unwrap_or_else(|| cand(10_000))
 }
 
 /// Plain paths on a drive (not shell items like a phone or a library), and the destination not inside a source.
@@ -406,6 +411,10 @@ mod tests {
         assert_eq!(free_name(&d, "y.txt", false), d.join("y.txt"));
         assert_eq!(free_name(&d, "dir.v2", true), d.join("dir.v2 (2)"));
         assert_eq!(free_name(&d, ".gitignore", false), d.join(".gitignore"));
+        // a name Windows refuses (every stat fails with something other than "not found") ends after a bounded search, not never
+        let t = std::time::Instant::now();
+        let bad = free_name(&d, "a<b.txt", false);
+        assert!(bad.starts_with(&d) && t.elapsed().as_secs() < 20, "{bad:?}");
         let _ = fs::remove_dir_all(&d);
     }
 
