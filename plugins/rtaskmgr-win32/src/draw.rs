@@ -119,6 +119,23 @@ pub fn users_of(d: &Data) -> Vec<UserM> {
     out
 }
 
+/// The number an app is ranked by on the Users page.
+fn app_key(a: &AppM, metric: UMetric) -> f64 {
+    match metric {
+        UMetric::Mem => a.mem as f64,
+        UMetric::Cpu => f64::from(a.cpu),
+        UMetric::Disk => a.disk,
+    }
+}
+
+/// The apps of `u` in the order the Users page lists them (biggest first). The page draws them and the click on a row's "End task"
+/// looks one up in this same order, so the two must share it.
+pub fn sorted_apps(u: &UserM, metric: UMetric) -> Vec<&AppM> {
+    let mut apps: Vec<&AppM> = u.apps.iter().collect();
+    apps.sort_by(|a, b| app_key(b, metric).total_cmp(&app_key(a, metric)));
+    apps
+}
+
 /// What kind of care a tweak of the Speed page needs.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TwKind {
@@ -1118,17 +1135,12 @@ impl Tm {
                     let ax = row.x + 60.0;
                     c.clipped(Rect::new(row.x, row.y + 56.0, row.w, h - 56.0), |c| {
                         c.faded(t, |c| {
-                            let key = |a: &AppM| match metric {
-                                UMetric::Mem => a.mem as f64,
-                                UMetric::Cpu => f64::from(a.cpu),
-                                UMetric::Disk => a.disk,
-                            };
-                            let mut apps: Vec<&AppM> = u.apps.iter().collect();
-                            apps.sort_by(|a, b| key(b).total_cmp(&key(a)));
+                            let key = |a: &AppM| app_key(a, metric);
+                            let apps = sorted_apps(u, metric);
                             let (mx, tot) = (apps.iter().map(|a| key(a)).fold(0.0001, f64::max), apps.iter().map(|a| key(a)).sum::<f64>());
                             for (ai, a) in apps.iter().enumerate() {
                                 let ar = Rect::new(ax, ay, row.x + row.w - ax, 38.0);
-                                let ah = f.item(ID_UEND + 100 + (end_ix + ai) as Id, ar);
+                                let ah = f.item(ID_UEND + 10_000 + (end_ix + ai) as Id, ar);
                                 c.fill(ar, 10.0, ink(0.04 * ah.hover));
                                 let acy = ar.cy();
                                 self.app_icon(c, a.icon.as_deref(), Rect::new(ar.x + 10.0, acy - 9.0, 18.0, 18.0));
