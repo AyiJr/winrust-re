@@ -1399,9 +1399,16 @@ unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
 /// A framed maximized window overhangs the monitor by its border and is not fullscreen (#88); but a game in "borderless
 /// window" mode that keeps its caption style while sized to the monitor (SDL, GLFW, Dota 2 and others) is. Such a window
 /// can sit a pixel past the monitor edge (Minecraft: 1921 wide on a 1920 monitor), so it has to "cover", not "equal".
+/// A framed window can also have the size of a maximized one without being maximized (a browser seen that way after leaving
+/// fullscreen: -8,-8,2568,1448 on a 2560x1440 monitor). It keeps its invisible resize borders, which hang several pixels past the
+/// left, right and bottom edges; a borderless game has none, so it is not taken for one and the bar stays.
 fn covers_monitor(r: RECT, m: RECT, caption: bool, zoomed: bool) -> bool {
     if caption && zoomed {
         return false; // a framed maximized window: not a game (#88)
+    }
+    const BORDER: i32 = 3; // the resize border is 7-8 px at 100 % and more above: past 2 px it is no game's rounding
+    if caption && m.left - r.left >= BORDER && r.right - m.right >= BORDER && r.bottom - m.bottom >= BORDER {
+        return false;
     }
     r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
 }
@@ -3367,6 +3374,13 @@ mod tests {
         assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, true)); // framed maximized window (#88)
         assert!(!covers_monitor(m, m, true, true)); // a maximized window is never a game
         assert!(!covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1032 }, m, false, false)); // leaves the bar's strip
+        // a framed window with a maximized window's size that is not maximized (Brave, seen live): its resize borders hang past
+        // the edges, so it is no game and the bar must stay
+        assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, false));
+        let qhd = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        assert!(!covers_monitor(RECT { left: -8, top: -8, right: 2568, bottom: 1448 }, qhd, true, false));
+        // the same rectangle without a caption is a borderless window drawn past the edges: still fullscreen
+        assert!(covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, false, false));
     }
 
     #[test]
