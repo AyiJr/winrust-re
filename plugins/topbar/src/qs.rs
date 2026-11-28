@@ -98,8 +98,7 @@ fn read_brightness() {
         Some(v) => BRIGHT.store(v, Relaxed),
         None => {
             std::thread::spawn(|| {
-                let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue).CurrentBrightness"]).creation_flags(NO_WINDOW).output();
-                let v = o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i32>().ok()).filter(|v| (0..=100).contains(v));
+                let v = crate::wmi::int(r"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness", "CurrentBrightness").filter(|v| (0..=100).contains(v));
                 BRIGHT.store(v.unwrap_or(-1), Relaxed);
             });
         }
@@ -110,8 +109,7 @@ fn set_brightness(v: i32) {
     std::thread::spawn(move || {
         let b = v.clamp(0, 100) as u8;
         if lcd_io(0x23_049C, Some([3, b, b])).is_none() {
-            let c = format!("Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=1;Brightness={v}}}");
-            let _ = Command::new("powershell").args(["-NoProfile", "-Command", &c]).creation_flags(NO_WINDOW).output();
+            crate::wmi::set_brightness(b);
         }
     });
 }
