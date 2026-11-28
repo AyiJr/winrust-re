@@ -787,11 +787,7 @@ impl Win for Desk {
 fn own(w: &dyn Win, hw: *mut c_void, s: &Live, id: u32) {
     match id {
         syn::OPEN => for p in &s.paths { w.open(hw, p.clone()) },
-        syn::RUNAS => if let [p] = s.paths.as_slice() {
-            let (verb, file, dir) = (crate::w("runas"), crate::w(&p.to_string_lossy()), p.parent().map(|d| crate::w(&d.to_string_lossy())));
-            // SAFETY: NUL-terminated strings that outlive the call.
-            unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(hw, verb.as_ptr(), file.as_ptr(), std::ptr::null(), dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL) };
-        },
+        syn::RUNAS => if let [p] = s.paths.as_slice() { crate::run_as(hw, p) },
         syn::PROPS => if let [p] = s.paths.as_slice() { crate::properties(p) },
         syn::DELETE => {
             // the shell's own confirmation and undo, as the Delete key has them

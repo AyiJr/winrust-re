@@ -375,17 +375,37 @@ fn open_file(h: HWND, p: PathBuf) {
         None => p,
     };
     if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) { let _ = std::process::Command::new(exe).arg(&p).spawn(); }
-    else {
-        // like Explorer: the exe starts in its own folder (games look for files next to it)
-        let dir = p.parent().map(|d| w(&d.to_string_lossy()));
-        unsafe { ShellExecuteW(h, ptr::null(), w(&p.to_string_lossy()).as_ptr(), ptr::null(), dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()), SW_SHOWNORMAL) };
-    }
+    else { shell_start(h, None, &p) }
 }
 
 /// "Run as administrator".
-fn run_as(h: HWND, p: &Path) {
-    let dir = p.parent().map(|d| w(&d.to_string_lossy()));
-    unsafe { ShellExecuteW(h, w("runas").as_ptr(), w(&p.to_string_lossy()).as_ptr(), ptr::null(), dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()), SW_SHOWNORMAL) };
+fn run_as(h: HWND, p: &Path) { shell_start(h, Some("runas"), p) }
+
+/// Starts a file through the shell on a thread of its own, the way Explorer does. Before an exe that came from the internet
+/// runs, the shell checks its signature, which reads the whole file (seconds for a 1.5 GB installer), and then asks in its
+/// security warning; on the window's thread the window froze until the warning came up. The warning and the UAC prompt are
+/// still owned by the window. Like Explorer, the exe starts in its own folder (games look for files next to it).
+fn shell_start(h: HWND, verb: Option<&str>, p: &Path) {
+    let (verb, file, dir) = (verb.map(w), w(&p.to_string_lossy()), p.parent().map(|d| w(&d.to_string_lossy())));
+    let owner = h as isize;
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+        // SAFETY: the shell wants a single-threaded apartment for its verbs and handlers; the strings live until the call returns,
+        // and SEE_MASK_NOASYNC makes it finish its work before this thread ends.
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+            let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+            sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+            sei.fMask = SEE_MASK_NOASYNC;
+            sei.hwnd = owner as HWND;
+            sei.lpVerb = verb.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+            sei.lpFile = file.as_ptr();
+            sei.lpDirectory = dir.as_ref().map_or(ptr::null(), |d| d.as_ptr());
+            sei.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&mut sei);
+            if com { CoUninitialize() }
+        }
+    });
 }
 
 /// The menu for rows inside a zip. They are no shell items, so this is a small menu of our own.
@@ -449,10 +469,7 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
     if one { extra.push((MENU_PROPS, t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"))); }
     match sh::own_menu(h, &extra) {
         Some(MENU_OPEN) => unsafe { activate(h, paths[0].clone(), paths[0].is_dir()) },
-        Some(MENU_RUNAS) => unsafe {
-            let dir = paths[0].parent().map(|d| w(&d.to_string_lossy()));
-            ShellExecuteW(h, w("runas").as_ptr(), w(&paths[0].to_string_lossy()).as_ptr(), ptr::null(), dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()), SW_SHOWNORMAL);
-        },
+        Some(MENU_RUNAS) => run_as(h, &paths[0]),
         Some(MENU_COPY_PATH) => shellmenu::copy_paths_text(h, paths),
         Some(MENU_PROPS) => properties(&paths[0]),
         Some(MENU_DELETE) => { let _ = sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf()); reload(h); }
