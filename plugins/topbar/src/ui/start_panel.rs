@@ -151,6 +151,7 @@ impl StartPanel {
         self.query = q;
         self.page = 0;
         self.sel = 0;
+        self.recent_scroll = 0; // the Recent list is filtered by the query too: a scroll kept from a longer list skipped every match
         apps::find_loose_exes(&self.query);
         self.update();
     }
