@@ -667,9 +667,11 @@ impl SettingsPanel {
         } else {
             t!("В доке кнопки всегда по центру", "The dock keeps buttons centered", ja: "ドックではボタンは常に中央", pt: "No dock os botões ficam no centro", zh: "停靠模式下按钮始终居中").to_string()
         };
+        let start_sub = if dock { t!("В доке Пуск всегда среди кнопок", "The dock keeps Start among the buttons", ja: "ドックではスタートはボタンの間", pt: "No dock o Iniciar fica entre os botões", zh: "停靠模式下开始按钮在按钮之间").to_string() } else { String::new() };
         let rows = [
             (t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏"), String::new(), style::autohide(), false),
             (t!("Кнопки слева, как в Windows 10", "Buttons on the left, like Windows 10", ja: "ボタンを左に配置 (Windows 10 風)", pt: "Botões à esquerda, como no Windows 10", zh: "按钮靠左，如同 Windows 10"), left_sub, style::align_left() && !left_off, left_off),
+            (t!("Кнопка «Пуск» слева", "Start button on the left", ja: "スタートボタンを左に配置", pt: "Botão Iniciar à esquerda", zh: "开始按钮靠左"), start_sub, style::start_left() && !dock, dock),
             (t!("Alt+Tab: только этот монитор", "Alt+Tab: this monitor only", ja: "Alt+Tab: このモニターのみ", pt: "Alt+Tab: somente este monitor", zh: "Alt+Tab：仅限此显示器"), String::new(), style::alttab_per_monitor(), false),
             (t!("Окна прилипают к краям и друг к другу", "Windows stick to edges and each other", ja: "ウィンドウを端やほかのウィンドウに吸着", pt: "Janelas grudam nas bordas e umas nas outras", zh: "窗口吸附到屏幕边缘和其他窗口"), String::new(), crate::stick(), false),
         ];
@@ -1506,7 +1508,7 @@ impl Content for SettingsPanel {
                 style::set_bar_size((i - SIZE) as u8);
                 self.relook(cx);
             }
-            i if (BEHAVIOR..BEHAVIOR + 4).contains(&i) => self.behavior((i - BEHAVIOR) as usize, cx),
+            i if (BEHAVIOR..BEHAVIOR + 5).contains(&i) => self.behavior((i - BEHAVIOR) as usize, cx),
             SHOW_ALL => {
                 let on = !style::bar_on_all_displays();
                 style::set_bar_on_all_displays(on);
@@ -1584,7 +1586,7 @@ impl Content for SettingsPanel {
 }
 
 impl SettingsPanel {
-    /// One of the four switches of the bar page.
+    /// One of the five switches of the bar page.
     fn behavior(&mut self, n: usize, cx: &mut Cx) {
         let text: &'static str = match n {
             0 => {
@@ -1606,6 +1608,15 @@ impl SettingsPanel {
                 }
             }
             2 => {
+                let on = !style::start_left();
+                style::set_start_left(on);
+                if on {
+                    t!("Кнопка «Пуск» в левом углу", "Start is in the left corner", ja: "スタートを左端に配置しました", pt: "Iniciar no canto esquerdo", zh: "开始按钮已移到左角")
+                } else {
+                    t!("Кнопка «Пуск» среди кнопок", "Start is among the buttons", ja: "スタートをボタンの間に戻しました", pt: "Iniciar entre os botões", zh: "开始按钮回到按钮之间")
+                }
+            }
+            3 => {
                 let on = !style::alttab_per_monitor();
                 style::set_alttab_per_monitor(on);
                 if on {

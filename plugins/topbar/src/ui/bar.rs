@@ -112,6 +112,8 @@ pub struct View {
     pub side: Side,
     pub size: u8,
     pub align_left: bool,
+    /// Start stands at the far end of the bar, before the gear, instead of among the app buttons (#181).
+    pub start_left: bool,
     /// The monitor the bar stands on, in DIPs.
     pub screen: (f32, f32),
     /// The whole bar (the main one, or an other bar set to be "the same"): with the settings gear, the tray, the language, quick
@@ -254,6 +256,17 @@ fn group_len(g: &[Cell], gap: f32) -> f32 {
     g.iter().map(Cell::len).sum::<f32>() + gap * g.len().saturating_sub(1) as f32
 }
 
+/// Start stands before the gear, not among the app buttons (a dock keeps everything together in its pill).
+fn start_left(v: &View, dock: bool) -> bool {
+    v.start_left && !dock
+}
+
+/// The cells of the centre group that come before the app buttons: search, Task view, Start (unless it stands at the end) and
+/// the separator.
+fn mid_head(v: &View, dock: bool) -> usize {
+    if start_left(v, dock) { 3 } else { 4 }
+}
+
 /// The three groups of the bar (settings, centre, right), as flex boxes along its length.
 fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra: f32) -> [Vec<Cell>; 3] {
     let (vert, dock) = (sh.vert, sh.dock);
@@ -264,6 +277,9 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         if vert { Cell::btn(kind, key, idx, vh, bw) } else { Cell::btn(kind, key, idx, w, h) }
     };
     let mut left = Vec::new();
+    if start_left(v, dock) {
+        left.push(b(Kind::Start, 0, 0, 42.0, 42.0, 36.0));
+    }
     if v.full {
         left.push(b(Kind::Gear, GEAR, 0, 40.0, 40.0, 36.0));
         if dock {
@@ -271,12 +287,11 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         }
     }
 
-    let mut mid = vec![
-        b(Kind::Search, SEARCH, 0, 42.0, 42.0, 36.0),
-        b(Kind::TaskView, TASKVIEW, 0, 42.0, 42.0, 36.0),
-        b(Kind::Start, 0, 0, 42.0, 42.0, 36.0),
-        if vert { Cell::sep(24.0, 4.0, 4.0, 0.22, 0.25) } else { Cell::sep(22.0, 6.0, 6.0, 0.12, 0.0) },
-    ];
+    let mut mid = vec![b(Kind::Search, SEARCH, 0, 42.0, 42.0, 36.0), b(Kind::TaskView, TASKVIEW, 0, 42.0, 42.0, 36.0)];
+    if !start_left(v, dock) {
+        mid.push(b(Kind::Start, 0, 0, 42.0, 42.0, 36.0));
+    }
+    mid.push(if vert { Cell::sep(24.0, 4.0, 4.0, 0.22, 0.25) } else { Cell::sep(22.0, 6.0, 6.0, 0.12, 0.0) });
     for i in 0..v.apps.len() {
         let key = i as i32 + 1;
         mid.push(if vert {
@@ -354,11 +369,12 @@ pub fn layout(g: &mut Gfx, v: &View, sh: &Shape, thick: f32, bar_len: Option<f32
         None => f32::INFINITY,
     };
     if n > 0 && l2 > room {
-        let cur = gs[1][4].main;
+        let head = mid_head(v, dock);
+        let cur = gs[1][head].main;
         let shrink = ((l2 - room) / n as f32).ceil();
         gs = groups(g, v, &sh, Some((cur - shrink).max(20.0)), clock_extra);
         (l1, l2, l3) = (group_len(&gs[0], gap_left), group_len(&gs[1], gap_mid), group_len(&gs[2], gap_right));
-        while l2 > room && gs[1].len() > 4 {
+        while l2 > room && gs[1].len() > head {
             gs[1].pop();
             l2 = group_len(&gs[1], gap_mid);
         }
@@ -1264,6 +1280,7 @@ mod tests {
             side: Side::Bottom,
             size: 1,
             align_left: false,
+            start_left: false,
             screen: (1440.0, 900.0),
             full: true,
             op: 0.85,
@@ -1467,6 +1484,29 @@ mod tests {
         assert_eq!((s.thick, s.inset, s.radius, s.outer(), s.reserve()), (72.0, 10.0, 22.0, 82.0, 82.0));
         let s = shape(Style::Floating, Side::Left, 0);
         assert_eq!((s.thick, s.outer(), s.reserve(), s.vert, s.left), (46.0, 54.0, 54.0, true, true));
+    }
+
+    #[test]
+    fn start_can_stand_at_the_far_end_before_the_gear_while_the_apps_stay_centred() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        // SAFETY: COM for WIC on the test thread.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+        let mut g = Gfx::new(1.0).expect("the renderer");
+        let sh = shape(Style::Classic, Side::Bottom, 1);
+        let mut v = view(8);
+        let among = layout(&mut g, &v, &sh, 54.0, Some(1920.0), 0.0);
+        let (start, gear) = (among.rect_of(0).expect("start"), among.rect_of(GEAR).expect("gear"));
+        assert!(start.x > gear.x + 100.0, "Start is among the buttons: {start:?}");
+        v.start_left = true;
+        let left = layout(&mut g, &v, &sh, 54.0, Some(1920.0), 0.0);
+        let (start, gear) = (left.rect_of(0).expect("start"), left.rect_of(GEAR).expect("gear"));
+        assert!(start.x < 20.0 && gear.x > start.x + start.w - 1.0, "Start at the corner, the gear after it: {start:?} {gear:?}");
+        let (first, last) = (left.rect_of(SEARCH).expect("search"), left.rect_of(8).expect("app 8"));
+        assert!(((first.x + last.x + last.w) / 2.0 - 960.0).abs() < 1.0, "the rest stays centred: {first:?} {last:?}");
+        assert_eq!(left.hit(start.cx(), start.cy()), 0, "a press on the corner button is Start");
+        let dock = shape(Style::Dock, Side::Bottom, 1);
+        let d = layout(&mut g, &v, &dock, 64.0, None, 0.0);
+        assert!(d.rect_of(0).expect("start").x > d.rect_of(SEARCH).expect("search").x, "a dock keeps Start among its buttons");
     }
 
     #[test]

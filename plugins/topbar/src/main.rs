@@ -1727,6 +1727,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         side: i18n::style::side(),
         size: i18n::style::bar_size(),
         align_left: i18n::style::align_left(),
+        start_left: i18n::style::start_left(),
         screen: (mon.w() as f32 / s, mon.h() as f32 / s),
         full,
         op: i18n::style::bar_opacity() as f32 / 100.0,
