@@ -898,7 +898,9 @@ impl Disk {
         let scrim = f.tween(K_DLG, 1, 1.0, 200, EASE);
         // the scrim takes every click behind it, and a click on it is Cancel
         f.item(ID_DLG_SCRIM, Rect::new(0.0, 0.0, w, h));
-        c.fill(Rect::new(0.0, 0.0, w, h), 0.0, Rgba::css(5, 7, 12, 0.45 * scrim));
+        // The design's scrim is `rgba(5,7,12,.45)` in both themes. `Rgba::css` would turn it into the shared light scrim (a pale
+        // 236,238,244) in light mode, which barely dims the window behind the dialog: a plain colour stays dark.
+        c.fill(Rect::new(0.0, 0.0, w, h), 0.0, Rgba::new(5.0 / 255.0, 7.0 / 255.0, 12.0 / 255.0, 0.45 * scrim));
 
         let (tf, sf, lf, of) = (font(15.0, 600), font(12.5, 400), font(13.0, 600), font(12.0, 400));
         let title = format!("Delete “{}”?", d.name);

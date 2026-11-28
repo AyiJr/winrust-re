@@ -137,7 +137,7 @@ APPS = {
     "plugins/rust-explorer": (folder, (10, 132, 255)),
     "plugins/rust-settings": (gear, (174, 180, 194)),
     "plugins/topbar": (bar, (124, 134, 255)),
-    "plugins/wiztree": (treemap, (255, 159, 10)),
+    "plugins/winrust-disk": (treemap, (255, 159, 10)),
     "plugins/photoview": (picture, (191, 90, 242)),
     ".": (package, (48, 209, 88)),
 }

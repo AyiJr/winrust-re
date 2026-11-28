@@ -202,7 +202,7 @@ flowchart LR
 src/          установщик (plugin-launcher.exe): таблица PLUGINS, install/ (файл на компонент), update/, cli.rs, ui/
 common/       winrust-common: языки (t!/tf!), стили и палитры, реестр, процессы, одалживание Explorer, чтение MFT
 ui/           winrust-ui: хост окна, рендер Direct2D/DirectComposition, виджеты, --render/--selftest/--bench
-plugins/      по крейту на программу: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, wiztree, photoview,
+plugins/      по крейту на программу: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
               rust-search (свой workspace), rust-term, rs-du, debloat, purge, chrome-rs (пока не ставится)
 ReShell/      reshell: горячие клавиши рабочих столов и сторож панели
 scripts/      сборка, обновление одного плагина, релиз, картинки README

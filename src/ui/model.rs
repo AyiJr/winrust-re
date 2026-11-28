@@ -285,7 +285,7 @@ mod tests {
     use super::*;
 
     fn mods(installed: &[&str]) -> Vec<ModInfo> {
-        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("wiztree", true), ("photoview", true), ("rust-settings", true), ("debloat", false), ("purge", false)]
+        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("rust-settings", true), ("debloat", false), ("purge", false)]
             .iter()
             .map(|&(name, bulk)| ModInfo { name, installed: installed.contains(&name), bulk, can: true })
             .collect()
@@ -311,7 +311,7 @@ mod tests {
         let (rm, add) = m.diff();
         assert!(rm.is_empty());
         let added: Vec<_> = add.iter().map(|s| ROWS[s.row].id).collect();
-        assert_eq!(added, ["search", "taskmgr", "wiztree", "photo", "settings"], "the PLUGINS order");
+        assert_eq!(added, ["search", "taskmgr", "disk", "photo", "settings"], "the PLUGINS order");
         // the bar off takes the file manager with it, and both are removed, the file manager first
         m.toggle(row("topbar"));
         assert!(!m.sel[row("explorer")]);
@@ -366,7 +366,7 @@ mod tests {
     fn the_count_is_of_what_can_be_installed() {
         let m = Model::new(mods(&[]));
         let (n, mb) = m.selected();
-        assert_eq!(n, 6, "topbar, search, taskmgr, wiztree, photoview, settings: the shell and the hotkeys ride on others, the terminal is not there");
+        assert_eq!(n, 6, "topbar, search, taskmgr, winrust-disk, photoview, settings: the shell and the hotkeys ride on others, the terminal is not there");
         assert!((mb - (2.4 + 1.8 + 2.6 + 1.6 + 1.1 + 2.9)).abs() < 0.01, "{mb}");
     }
 

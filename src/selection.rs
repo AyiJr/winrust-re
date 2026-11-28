@@ -2,6 +2,12 @@
 
 pub(crate) const RUST_EXPLORER: &str = "rust-explorer";
 
+/// The plugin a command-line name stands for: the disk map was called `wiztree` before it became `winrust-disk`, and scripts and
+/// habits that still say `plugin-launcher update wiztree` keep working. Any other name is returned as it is.
+pub(crate) fn canonical_name(n: &str) -> &str {
+    if n.eq_ignore_ascii_case(winrust_common::disk::OLD_NAME) { winrust_common::disk::NAME } else { n }
+}
+
 pub(crate) fn selected_by_default(name: &str, installed: bool) -> bool {
     name != RUST_EXPLORER || installed
 }
@@ -41,6 +47,14 @@ mod tests {
         let (rm, add) = plan(&[0, 1, 2, 3, 4], |i| inst[i], |i| want[i]);
         assert_eq!(rm, vec![4, 1]); // backwards
         assert_eq!(add, vec![2]);
+    }
+
+    #[test]
+    fn the_old_name_of_the_disk_map_is_an_alias() {
+        assert_eq!(canonical_name("wiztree"), "winrust-disk");
+        assert_eq!(canonical_name("WizTree"), "winrust-disk");
+        assert_eq!(canonical_name("winrust-disk"), "winrust-disk");
+        assert_eq!(canonical_name("photoview"), "photoview");
     }
 
     #[test]

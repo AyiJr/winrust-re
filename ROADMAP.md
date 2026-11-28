@@ -6,6 +6,10 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### WinRust Disk is `winrust-disk` now (after v0.5.9)
+- **Rename:** the disk map was `wiztree` (an unrelated product's name). The crate, the exe and the Program Files folder are `winrust-disk` now; the Start menu shortcut and the window were already "WinRust Disk". `plugin-launcher install|update|uninstall wiztree` still works as an alias.
+- **Move of an installed copy:** `update` / `install` (and the automatic updater, which carries the new exe in `WinRust.exe`) put the new exe in `Program Files\winrust-disk`, point the Start menu shortcut at it, carry the window's saved place over (`wiztree.place` -> `winrust-disk.place`), then end and remove the old `wiztree.exe`; a folder that holds another exe (the real WizTree) is never touched. The file manager and the bar start the new exe and fall back to the old one until the move. *tests (paths, alias, place file, locked and foreign old copies); the move itself not run on a live system*
+
 ### Review and hardening (after v0.5.9, the RE edition)
 - **Whole-code review** by two independent reviewers (GPT and Grok), every finding verified against the code before a fix: more than 100 fixes across the installer, updater, shell, bar and apps. *tests (workspace and rust-search pass), built; not run on a live system*
 - **Installer and updates:** only the `update` command reads a `payload\` folder next to the exe; a failed Explorer restore, a missing service key or a torn journal line no longer loses backups or blocks the hand-back; uninstall keeps a component whose undo failed so it can be repeated; an update cut short puts the old exe back; one autoupdate at a time; never an older release than the running build; updates come from the [limeflash/winrust-re](https://github.com/limeflash/winrust-re/releases) releases. *tests, built*

@@ -92,9 +92,9 @@ const PLUGINS: &[Plugin] = &[
         bulk: true,
     },
     Plugin {
-        name: "wiztree",
+        name: "winrust-disk",
         warn: Tr("Ничего системного не меняется: файл в Program Files и ярлык в меню Пуск.", "Nothing in the system is changed: a file in Program Files and a Start menu shortcut.", "システムは何も変更されません: Program Files 内のファイルとスタート メニューのショートカットのみです。", "Nada no sistema é alterado: um arquivo em Program Files e um atalho no menu Iniciar.", "不更改系统里的任何东西：只在 Program Files 里放一个文件，并建一个开始菜单快捷方式。"),
-        installed: || wz_dir().join("wiztree.exe").is_file(),
+        installed: wz_installed, // also a copy still under the old name (wiztree): the next update moves it
         actions: Some((wz_install, wz_uninstall)),
         bulk: true,
     },

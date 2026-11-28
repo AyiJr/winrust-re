@@ -37,7 +37,7 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "debloat.exe" => vec![tm_dir().join(name), db_dir().join(name)],
         "topbar.exe" | "reshell.exe" => vec![bar_dir().join(name)],
         "rust-explorer.exe" | "rs-shell.exe" => vec![rx_dir().join(name)],
-        "wiztree.exe" | "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
+        "winrust-disk.exe" | "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
         _ => vec![],
     }
 }
@@ -152,6 +152,30 @@ fn from_self(work: &Path) -> Result<String, String> {
         return Ok(String::new());
     }
     let (mut done, mut errs) = (vec![], vec![]);
+    // The disk map was renamed (wiztree -> winrust-disk). The loop below replaces only files that are installed, and the new name
+    // is not yet, so a copy under the old name would never be updated again and would be a dead end. It moves over here first:
+    // the new exe is written, the shortcut points at it, then the old files go (retried on the next run when the old window is
+    // still open: plugins.txt is not written while there are errors).
+    if let Some((_, bytes)) = PAYLOAD.iter().find(|(n, _)| *n == winrust_common::disk::EXE) {
+        let pf = program_files();
+        match wz_adopt(&pf, bytes) {
+            Ok(false) => {}
+            Ok(true) => {
+                let lnk = start_lnk("WinRust Disk");
+                if lnk.is_file()
+                    && let Err(e) = shortcut(&lnk, &winrust_common::disk::new_exe(&pf), "")
+                {
+                    log(&format!("autoupdate: the Start menu shortcut 'WinRust Disk' was not pointed at the new exe: {e}"));
+                }
+                winrust_common::disk::carry_place_here(); // nothing to carry as SYSTEM: the program does the same at its next start
+                match wz_retire_old(&pf, 1) {
+                    Ok(()) => done.push("wiztree.exe -> winrust-disk.exe"),
+                    Err(e) => errs.push(e),
+                }
+            }
+            Err(e) => errs.push(e),
+        }
+    }
     for (name, bytes) in PAYLOAD.iter() {
         let sha = sha256_hex(bytes);
         let (stale, unreadable) = stale_targets(name, &sha);

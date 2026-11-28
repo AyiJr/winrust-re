@@ -320,9 +320,9 @@ pub fn run(owner: isize, d: Do) {
         }
         Do::Terminal(dir) => crate::shellmenu::terminal(&dir),
         Do::DiskUsage(dir) => {
-            // wiztree takes the drive letter and asks for admin rights itself
+            // WinRust Disk takes the drive letter and asks for admin rights itself
             let drive: String = dir.to_string_lossy().chars().take(2).collect();
-            if let Some(exe) = crate::tool("wiztree") {
+            if let Some(exe) = crate::tool("winrust-disk") {
                 let _ = std::process::Command::new(exe).arg(drive).spawn();
             }
         }

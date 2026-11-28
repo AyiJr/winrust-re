@@ -46,7 +46,10 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             words.push(a);
         }
     }
-    let find = |n: &str| PLUGINS.iter().position(|p| p.name == n);
+    let find = |n: &str| {
+        let n = canonical_name(n);
+        PLUGINS.iter().position(|p| p.name == n)
+    };
     if let Some(code) = &lang_arg {
         let l = i18n::Lang::parse(code);
         i18n::set_lang(l);

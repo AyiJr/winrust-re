@@ -1055,6 +1055,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "winrust-disk"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "windows",
+ "windows-sys",
+ "winrust-common",
+ "winrust-ui",
+]
+
+[[package]]
 name = "winrust-sign"
 version = "0.1.0"
 dependencies = [
@@ -1071,17 +1082,6 @@ dependencies = [
  "windows-numerics",
  "windows-sys",
  "winrust-common",
-]
-
-[[package]]
-name = "wiztree"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "windows",
- "windows-sys",
- "winrust-common",
- "winrust-ui",
 ]
 
 [[package]]

@@ -232,9 +232,14 @@ fn date_text(ft: u64) -> String {
     }
 }
 
-/// Our own tools installed by the launcher (photoview, wiztree): the exe in Program Files, None when not installed.
+/// Our own tools installed by the launcher (photoview, winrust-disk): the exe in Program Files, None when not installed.
 fn tool(name: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(env::var_os("ProgramFiles")?).join(name).join(format!("{name}.exe"));
+    let pf = PathBuf::from(env::var_os("ProgramFiles")?);
+    // the disk map: a copy installed under its old name (wiztree) stays in use until the next update moves it
+    if name == winrust_common::disk::NAME {
+        return winrust_common::disk::exe_in(&pf);
+    }
+    let p = pf.join(name).join(format!("{name}.exe"));
     p.is_file().then_some(p)
 }
 
@@ -492,7 +497,7 @@ unsafe fn bg_menu(h: HWND) {
     }
     menu::sep(m);
     menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
-    let disk = tool("wiztree");
+    let disk = tool("winrust-disk");
     if disk.is_some() { menu::item(m, 6, "\u{EDA2}", t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）"), false); }
     menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
     let id = menu::track(h, m);
@@ -509,7 +514,7 @@ unsafe fn bg_menu(h: HWND) {
             if id != 11 { let s = deskmenu::Sort::ALL[id as usize - 8]; set_view(View { sort: s, ..view() }); SORT_COL.store(sort_col(s), Relaxed); SORT_ASC.store(true, Relaxed); }
             let _ = fs::remove_file(desk::pos_file());
         }
-        6 => { // wiztree takes the drive letter and asks for admin rights itself
+        6 => { // WinRust Disk takes the drive letter and asks for admin rights itself
             let drive: String = dir.to_string_lossy().chars().take(2).collect();
             if let Some(exe) = disk { let _ = std::process::Command::new(exe).arg(drive).spawn(); }
         }

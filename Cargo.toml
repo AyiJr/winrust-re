@@ -31,6 +31,9 @@ path = "src/update/manifest.rs"
 [[test]]
 name = "update-swap"
 path = "src/update/swap.rs"
+[[test]]
+name = "install-disk-move"
+path = "src/install/disk_move.rs"
 
 [dependencies]
 winrust-common = { path = "common" }
@@ -59,7 +62,7 @@ members = [
     "plugins/rs-du",
     "plugins/rust-explorer",
     "plugins/rs-shell",
-    "plugins/wiztree",
+    "plugins/winrust-disk",
     "plugins/photoview",
     "plugins/debloat",
     "plugins/purge",

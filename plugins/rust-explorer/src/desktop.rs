@@ -165,7 +165,7 @@ pub(crate) fn ask_bar() -> bool {
     unsafe { GetCursorPos(&mut pt) }; // screen pixels: the bar opens the menu on the monitor this point is on
     desk::clicked((pt.x, pt.y));
     let v = view();
-    let drive = tool("wiztree").and_then(|_| drive_of(&cur_dir()));
+    let drive = tool("winrust-disk").and_then(|_| drive_of(&cur_dir()));
     deskmenu::ask(&Request { at: (pt.x, pt.y), sort: v.sort, size: v.size, auto: v.auto, shown: !icons_hidden(), drive })
 }
 
@@ -187,8 +187,8 @@ pub(crate) fn command(h: HWND, cmd: Cmd) {
         }
         Cmd::Show(on) => return set_icons_hidden(!on),
         Cmd::Refresh => {}
-        Cmd::Disk => { // wiztree takes the drive letter and asks for admin rights itself
-            if let (Some(exe), Some(d)) = (tool("wiztree"), drive_of(&dir)) { let _ = std::process::Command::new(exe).arg(format!("{d}:")).spawn(); }
+        Cmd::Disk => { // WinRust Disk takes the drive letter and asks for admin rights itself
+            if let (Some(exe), Some(d)) = (tool("winrust-disk"), drive_of(&dir)) { let _ = std::process::Command::new(exe).arg(format!("{d}:")).spawn(); }
             return;
         }
         Cmd::Properties => return properties(&dir),
