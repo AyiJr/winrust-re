@@ -181,32 +181,48 @@ fn reg_line(v: &Val) -> String {
     format!("{note}{name}={data}\r\n")
 }
 
-unsafe fn dump_tree(root: Root, key: HKEY, path: &str, out: &mut String, depth: u32) {
+/// Opens a key to back it up. Ok(None): it is not there (nothing to lose). Any other failure is an error: a key that cannot be
+/// read must not be deleted after a backup that quietly left it out.
+unsafe fn open_to_back_up(parent: HKEY, sub: &str) -> io::Result<Option<HKEY>> {
+    let mut k: HKEY = std::ptr::null_mut();
+    match RegOpenKeyExW(parent, wide(sub).as_ptr(), 0, KEY_READ, &mut k) {
+        ERROR_SUCCESS => Ok(Some(k)),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+        e => Err(io::Error::from_raw_os_error(e as i32)),
+    }
+}
+
+unsafe fn dump_tree(root: Root, key: HKEY, path: &str, out: &mut String, depth: u32) -> io::Result<()> {
     out.push_str(&format!("\r\n[{}\\{path}]\r\n", root.name()));
     for v in read_values(key) {
         out.push_str(&reg_line(&v));
     }
     for s in subkeys(key) {
-        if let Some(c) = open(key, &s, false) {
-            if depth < 40 {
-                dump_tree(root, c, &format!("{path}\\{s}"), out, depth + 1);
-            }
+        if let Some(c) = open_to_back_up(key, &s)? {
+            let r = if depth < 40 { dump_tree(root, c, &format!("{path}\\{s}"), out, depth + 1) } else { Ok(()) };
             RegCloseKey(c);
+            r?;
         }
     }
+    Ok(())
 }
 
-/// Writes every hit, exactly as it is now, to a .reg file (UTF-16, what regedit writes and imports).
+/// Writes every hit, exactly as it is now, to a .reg file (UTF-16, what regedit writes and imports). An Err means some hit could
+/// not be read, so nothing was written: the caller must not delete anything then.
 pub fn backup(hits: &[Hit], file: &Path) -> io::Result<()> {
     let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
     let mut last_header = String::new();
     for h in hits {
         unsafe {
-            let Some(k) = open(h.root.h(), &h.key, false) else { continue };
+            let Some(k) = open_to_back_up(h.root.h(), &h.key).map_err(|e| io::Error::new(e.kind(), format!("{}\\{}: {e}", h.root.name(), h.key)))? else { continue };
             match &h.value {
                 None => {
-                    dump_tree(h.root, k, &h.key, &mut out, 0);
+                    let r = dump_tree(h.root, k, &h.key, &mut out, 0);
                     last_header.clear();
+                    if let Err(e) = r {
+                        RegCloseKey(k);
+                        return Err(io::Error::new(e.kind(), format!("{}\\{}: {e}", h.root.name(), h.key)));
+                    }
                 }
                 Some(name) => {
                     if let Some(v) = read_values(k).into_iter().find(|v| v.name == *name) {
