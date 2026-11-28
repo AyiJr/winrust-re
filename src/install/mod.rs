@@ -177,11 +177,11 @@ pub(crate) fn rollback() -> Result<String, String> {
     for p in PLUGINS.iter().rev().filter(|p| (p.installed)()) {
         if explorer_left && p.name == "topbar" {
             errs.push(format!("{}: {}", p.name, t!("не удалён: rust-explorer ещё установлен", "kept: rust-explorer is still installed", ja: "削除していません: rust-explorer がまだインストールされています", pt: "mantido: o rust-explorer ainda está instalado", zh: "已保留：rust-explorer 仍已安装")));
-        } else if let Some((_, uninst)) = p.actions {
-            if let Err(e) = uninst() {
-                explorer_left |= p.name == RUST_EXPLORER;
-                errs.push(format!("{}: {e}", p.name));
-            }
+        } else if let Some((_, uninst)) = p.actions
+            && let Err(e) = uninst()
+        {
+            explorer_left |= p.name == RUST_EXPLORER;
+            errs.push(format!("{}: {e}", p.name));
         }
     }
     updater_sync(); // nothing left: the update task and the installer copy go too

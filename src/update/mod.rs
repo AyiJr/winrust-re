@@ -165,10 +165,10 @@ fn check(work: &Path) -> Result<String, String> {
     let recorded = fs::read_to_string(&vfile).ok().and_then(|s| ver(s.trim()));
     // The running build counts too: before the first update there is no version.txt, and an older signed release must not
     // replace a newer fresh install.
-    if let Some(floor) = recorded.clone().max(ver(&format!("v{}", env!("CARGO_PKG_VERSION")))) {
-        if new_v < floor {
-            return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", m.version));
-        }
+    if let Some(floor) = recorded.clone().max(ver(&format!("v{}", env!("CARGO_PKG_VERSION"))))
+        && new_v < floor
+    {
+        return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", m.version));
     }
     if recorded.as_ref() == Some(&new_v) {
         return Ok(tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", m.version));

@@ -206,10 +206,8 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     for (i, k) in RX_FOLDERS.iter().enumerate() {
         let _ = run("reg", &["delete", k, "/f"]); // only our HKCU override; the system's verbs under HKLM stay
         let bak = rx_folders_bak(i);
-        if bak.is_file() {
-            if let Err(e) = run("reg", &["import", &bak.display().to_string()]) {
-                failed.push(format!("{}: {e}", tf!("привязка папок {k} не возвращена", "folder verbs {k} were not restored", ja: "フォルダー動詞 {k} を復元できませんでした", pt: "os verbos de pasta {k} não foram restaurados", zh: "文件夹菜单命令 {k} 未恢复")));
-            }
+        if bak.is_file() && let Err(e) = run("reg", &["import", &bak.display().to_string()]) {
+            failed.push(format!("{}: {e}", tf!("привязка папок {k} не возвращена", "folder verbs {k} were not restored", ja: "フォルダー動詞 {k} を復元できませんでした", pt: "os verbos de pasta {k} não foram restaurados", zh: "文件夹菜单命令 {k} 未恢复")));
         }
     }
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
