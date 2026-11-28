@@ -66,8 +66,12 @@ pub fn exe_name(pid: u32) -> Option<String> {
         let (mut b, mut n) = ([0u16; 520], 520u32);
         let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0;
         CloseHandle(h);
+        // On failure `n` is not a length (a path longer than the buffer sets it to the size needed): never slice with it then.
+        if !ok || n as usize > b.len() {
+            return None;
+        }
         let path = String::from_utf16_lossy(&b[..n as usize]);
-        ok.then(|| path.rsplit('\\').next().unwrap_or("").to_string())
+        Some(path.rsplit('\\').next().unwrap_or("").to_string())
     }
 }
 
@@ -97,10 +101,12 @@ pub fn cmdline(pid: u32) -> Option<String> {
             if !read(params + 0x70, us.as_mut_ptr().cast(), 16) {
                 return None;
             }
-            let len = u16::from_le_bytes([us[0], us[1]]) as usize;
+            // The length is the target's own word (a u16, so at most 64 KB): rounded down to whole characters, or an odd one would
+            // make the read one byte longer than the buffer.
+            let len = (u16::from_le_bytes([us[0], us[1]]) & !1) as usize;
             let buf = usize::from_le_bytes(us[8..16].try_into().ok()?);
             let mut w = vec![0u16; len / 2];
-            if !read(buf, w.as_mut_ptr().cast(), len) {
+            if len != 0 && !read(buf, w.as_mut_ptr().cast(), len) {
                 return None;
             }
             Some(String::from_utf16_lossy(&w))
@@ -174,6 +180,19 @@ fn process_elevated(pid: u32) -> Option<bool> {
     }
 }
 
+/// A normal-rights (not elevated) rs-shell or rust-explorer of this session: the parent whose token [`spawn_as_user`] borrows.
+/// Another session's process is another user's.
+fn normal_parent() -> Option<u32> {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let session_of = |p: u32| {
+        let mut s = u32::MAX;
+        // SAFETY: plain out-parameter.
+        (unsafe { ProcessIdToSessionId(p, &mut s) } != 0).then_some(s)
+    };
+    let mine = session_of(std::process::id())?;
+    ["rs-shell.exe", "rust-explorer.exe"].iter().flat_map(|n| pids(n)).find(|&p| session_of(p) == Some(mine) && process_elevated(p) == Some(false))
+}
+
 /// A process started by [`spawn_as_user`]: wait for it, or let it go (the handle is closed on drop).
 pub struct Started(*mut c_void);
 
@@ -214,7 +233,9 @@ impl Drop for Started {
 /// Starts `exe args` with the user's normal token. From an elevated process (the bar, WinRust Settings) the child is made a
 /// child of a normal-rights process of this session, rs-shell or else the desktop, and gets its token
 /// (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS): a full normal token, unlike `runas /trustlevel`, whose restricted windows other
-/// normal windows cannot even send a WM_COPYDATA. Not elevated, or no such process: a plain start (the caller's own token).
+/// normal windows cannot even send a WM_COPYDATA. Not elevated: a plain start (the caller's own token). Elevated and the child
+/// cannot be tied to such a process (none in this session, or the attribute does not set up): an error, never a start with the
+/// caller's admin token reported as a success.
 pub fn spawn_as_user(exe: &std::path::Path, args: &[String]) -> std::io::Result<Started> {
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -224,11 +245,11 @@ pub fn spawn_as_user(exe: &std::path::Path, args: &[String]) -> std::io::Result<
     let quote = |s: &str| if s.is_empty() || s.contains([' ', '\t', '"']) { format!("\"{}\"", s.replace('"', "\\\"")) } else { s.to_string() };
     let mut cmd: Vec<u16> = std::iter::once(quote(&exe.to_string_lossy())).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ").encode_utf16().chain([0]).collect();
     let app: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
-    let parent = if elevated() {
-        ["rs-shell.exe", "rust-explorer.exe"].iter().flat_map(|n| pids(n)).find(|&p| process_elevated(p) == Some(false))
-    } else {
-        None
-    };
+    let elevated = elevated();
+    let parent = if elevated { normal_parent() } else { None };
+    if elevated && parent.is_none() {
+        return Err(std::io::Error::other("no normal-rights rs-shell or rust-explorer in this session to start the process under"));
+    }
     // SAFETY: the attribute list lives in a buffer of the size Windows asked for, until CreateProcessW has used it; every handle is closed.
     unsafe {
         let mut si: STARTUPINFOEXW = std::mem::zeroed();
@@ -250,6 +271,13 @@ pub fn spawn_as_user(exe: &std::path::Path, args: &[String]) -> std::io::Result<
                 si.lpAttributeList = list;
                 flags = EXTENDED_STARTUPINFO_PRESENT;
             }
+        }
+        if elevated && flags == 0 {
+            // without the attribute the child would get this process's admin token
+            if !parent_h.is_null() {
+                CloseHandle(parent_h);
+            }
+            return Err(std::io::Error::other("could not start the process under a normal-rights parent"));
         }
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
         let ok = CreateProcessW(app.as_ptr(), cmd.as_mut_ptr(), null_mut(), null_mut(), 0, flags, null_mut(), null_mut(), &si.StartupInfo, &mut pi) != 0;
@@ -273,15 +301,15 @@ pub fn spawn_as_user(exe: &std::path::Path, args: &[String]) -> std::io::Result<
 /// that never shows a Store app (Settings stays a blue splash, its window cloaked): only the last resort.
 pub fn start_shell_explorer() -> std::io::Result<()> {
     use std::{os::windows::process::CommandExt, process::Command};
-    let explorer = std::path::Path::new(r"C:\Windows\explorer.exe");
+    let explorer = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe");
+    let explorer = explorer.as_path();
     if !elevated() {
         return Command::new(explorer).spawn().map(|_| ());
     }
-    let normal_parent = ["rs-shell.exe", "rust-explorer.exe"].iter().flat_map(|n| pids(n)).any(|p| process_elevated(p) == Some(false));
-    if normal_parent && spawn_as_user(explorer, &[]).is_ok() {
+    if spawn_as_user(explorer, &[]).is_ok() {
         return Ok(());
     }
-    Command::new("runas.exe").args(["/trustlevel:0x20000", r"C:\Windows\explorer.exe"]).creation_flags(0x0800_0000).status().map(|_| ())
+    Command::new("runas.exe").args(["/trustlevel:0x20000"]).arg(explorer).creation_flags(0x0800_0000).status().map(|_| ())
 }
 
 #[cfg(test)]
@@ -309,13 +337,18 @@ mod tests {
     }
 
     /// Elevated with a normal-rights rs-shell or desktop around (the live machine): the child gets the normal token. Anywhere
-    /// else it is a plain start that runs and is waited for.
+    /// else, not elevated, it is a plain start that runs and is waited for; elevated with no such parent it is an error.
     #[test]
     fn a_process_started_as_the_user_runs_with_normal_rights() {
         let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
-        let p = super::spawn_as_user(&cmd, &["/c".into(), "ping -n 3 127.0.0.1 >nul".into()]).expect("started");
-        let normal_parent = ["rs-shell.exe", "rust-explorer.exe"].iter().flat_map(|n| super::pids(n)).any(|q| super::process_elevated(q) == Some(false));
-        if super::elevated() && normal_parent {
+        let normal_parent = super::normal_parent().is_some();
+        let started = super::spawn_as_user(&cmd, &["/c".into(), "ping -n 3 127.0.0.1 >nul".into()]);
+        if super::elevated() && !normal_parent {
+            assert!(started.is_err(), "an elevated caller with no normal-rights parent must not get a start with its own token");
+            return;
+        }
+        let p = started.expect("started");
+        if super::elevated() {
             assert_eq!(super::process_elevated(p.pid()), Some(false), "the child of an elevated caller has the user's normal token");
         }
         p.wait();

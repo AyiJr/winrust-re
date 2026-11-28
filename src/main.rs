@@ -175,8 +175,9 @@ impl ui::Backend for RealBackend {
         // the interactive session's, which is not this process's own account when UAC was answered with another administrator's
         let mut session = 0u32;
         // SAFETY: a plain query of this process's session into a local.
-        unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(windows_sys::Win32::System::Threading::GetCurrentProcessId(), &mut session) };
-        let r = Command::new("logoff").arg(session.to_string()).creation_flags(0x0800_0000).spawn();
+        let known = unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(windows_sys::Win32::System::Threading::GetCurrentProcessId(), &mut session) } != 0;
+        // a failed query leaves 0, and session 0 is never the user's: `shutdown /l` signs out the caller's own session instead
+        let r = if known && session != 0 { Command::new("logoff").arg(session.to_string()).creation_flags(0x0800_0000).spawn() } else { Err(std::io::Error::other("session unknown")) };
         if r.is_err() {
             let _ = Command::new("shutdown").arg("/l").creation_flags(0x0800_0000).spawn();
         }

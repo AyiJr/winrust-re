@@ -52,6 +52,12 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
 /// Leftovers of earlier swaps whose program has exited since.
 fn sweep() {
     let names = PAYLOAD.iter().map(|(n, _)| *n).chain(["WinRust.exe"]);
+    // first: an exe that a cut-short swap left missing comes back, before the loop below deletes the copy kept aside
+    for t in names.clone().flat_map(targets) {
+        if swap::restore_missing(&t) {
+            log(&format!("autoupdate: {} was missing after an interrupted update, the previous copy is back", t.display()));
+        }
+    }
     let dirs: Vec<PathBuf> = names.flat_map(targets).filter_map(|t| t.parent().map(Path::to_path_buf)).collect();
     for d in dirs {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -63,8 +69,56 @@ fn sweep() {
     }
 }
 
+/// The installed copies of `name` whose bytes differ from `sha`, and the ones that are there but cannot be read: those must not
+/// count as "up to date" (the version would be recorded over a file nobody looked at). A missing copy is not installed.
+fn stale_targets(name: &str, sha: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let (mut stale, mut unreadable) = (vec![], vec![]);
+    for t in targets(name) {
+        match fs::read(&t) {
+            Ok(b) if sha256_hex(&b) != sha => stale.push(t),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => unreadable.push(format!("{}: {e}", t.display())),
+        }
+    }
+    (stale, unreadable)
+}
+
+/// A machine-wide named mutex held while an update runs.
+struct OneAtATime(windows_sys::Win32::Foundation::HANDLE);
+
+impl OneAtATime {
+    /// None when another update holds it.
+    fn take() -> Option<Self> {
+        use windows_sys::Win32::{Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::CreateMutexW};
+        let name: Vec<u16> = r"Global\WinRust-autoupdate".encode_utf16().chain([0]).collect();
+        // SAFETY: a plain named mutex; the handle is closed on drop, or here when it is not ours.
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                return None;
+            }
+            Some(Self(h))
+        }
+    }
+}
+
+impl Drop for OneAtATime {
+    fn drop(&mut self) {
+        // SAFETY: closed once; the mutex goes away with its last handle.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
 pub(crate) fn autoupdate() -> Result<String, String> {
+    // One at a time: the daily task, a manual run and the respawn below would delete each other's download folder and interleave
+    // the renames of a swap (the failure that leaves an exe missing).
+    let Some(one) = OneAtATime::take() else { return Ok("another update is already running".into()) };
     sweep();
     let work = home().join("update"); // under Program Files: a normal user cannot swap a file between check and copy
     let _ = fs::remove_dir_all(&work);
@@ -79,6 +133,7 @@ pub(crate) fn autoupdate() -> Result<String, String> {
             Err(e) => log(&tf!("autoupdate: ОШИБКА {e}", "autoupdate: ERROR {e}", ja: "自動更新: エラー {e}", pt: "autoupdate: ERRO {e}", zh: "autoupdate: 错误 {e}")),
         }
     }
+    drop(one); // the respawned copy below takes it
     // a new WinRust.exe was swapped in: it brings its plugins now (from_self), not at the next daily run
     if r.as_ref().is_ok_and(|m| m.contains("WinRust.exe")) {
         let _ = std::process::Command::new(self_exe()).arg("autoupdate").spawn();
@@ -99,7 +154,8 @@ fn from_self(work: &Path) -> Result<String, String> {
     let (mut done, mut errs) = (vec![], vec![]);
     for (name, bytes) in PAYLOAD.iter() {
         let sha = sha256_hex(bytes);
-        let stale: Vec<PathBuf> = targets(name).into_iter().filter(|t| fs::read(t).is_ok_and(|b| sha256_hex(&b) != sha)).collect();
+        let (stale, unreadable) = stale_targets(name, &sha);
+        errs.extend(unreadable);
         if stale.is_empty() {
             continue;
         }
@@ -175,7 +231,8 @@ fn check(work: &Path) -> Result<String, String> {
     }
     let (mut done, mut errs) = (vec![], vec![]);
     for (sha, name) in &m.files {
-        let stale: Vec<PathBuf> = targets(name).into_iter().filter(|t| fs::read(t).is_ok_and(|b| sha256_hex(&b) != *sha)).collect();
+        let (stale, unreadable) = stale_targets(name, sha);
+        errs.extend(unreadable);
         if stale.is_empty() {
             continue; // not installed, or already this version
         }

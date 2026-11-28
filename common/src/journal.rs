@@ -63,6 +63,15 @@ pub fn parse_all(text: &str) -> Result<Vec<Entry>, usize> {
         .collect()
 }
 
+/// The journal's complete lines, and the unterminated last line if there is one. A line is written whole before its change, so a
+/// torn one (a crash or power cut while it was written) belongs to a change that was never made: it is set aside, not trusted
+/// and not allowed to block the restore of everything before it. Err = the one-based line number of a complete line that is
+/// malformed (the file was edited, or is not ours).
+pub fn split_torn_tail(text: &str) -> Result<(Vec<Entry>, Option<&str>), usize> {
+    let (whole, tail) = text.split_at(text.rfind('\n').map_or(0, |i| i + 1));
+    Ok((parse_all(whole)?, (!tail.is_empty()).then_some(tail)))
+}
+
 /// `sc config` start mode from a service's Start and DelayedAutostart values. None = boot/system driver or unknown: never touched.
 pub fn svc_mode(start: Option<u32>, delayed: Option<u32>) -> Option<&'static str> {
     match (start?, delayed.unwrap_or(0)) {
@@ -103,6 +112,15 @@ mod tests {
         assert_eq!(parse_all("reg|K|V|-\r\ngarbage\nsvc|S|auto\n"), Err(2));
         assert_eq!(parse_all("svc|S|boot\n"), Err(1));
         assert_eq!(parse_all("svc|S|auto\nreg|K|V|REG_SZ|partial"), Err(2));
+    }
+
+    #[test]
+    fn a_torn_last_line_is_set_aside_and_the_rest_restored() {
+        let (e, tail) = split_torn_tail("svc|S|auto\nreg|K|V|REG_SZ|part").unwrap();
+        assert_eq!((e, tail), (vec![Entry::Svc { name: "S".into(), mode: "auto".into() }], Some("reg|K|V|REG_SZ|part")));
+        assert_eq!(split_torn_tail("svc|S|auto\n").unwrap().1, None);
+        assert_eq!(split_torn_tail("reg|K|V|-"), Ok((vec![], Some("reg|K|V|-"))));
+        assert_eq!(split_torn_tail("garbage\nsvc|S|auto\n"), Err(1), "a complete bad line is still an error");
     }
 
     #[test]
