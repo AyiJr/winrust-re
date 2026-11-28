@@ -15,6 +15,8 @@ thread_local! {
     // where the pointer was when the switcher opened: a window appearing under a still pointer gets a WM_MOUSEMOVE,
     // which must not pick the card under it (#183, #116); None once the pointer really moved
     static SW_PT: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// A game's cursor clip when the switcher opened, and its window: put back on close when we return to it (#194).
+    static SW_CLIP: Cell<Option<(RECT, HWND)>> = const { Cell::new(None) };
     /// The monitor it is shown on (left, top, right, bottom).
     static SW_MON: Cell<(i32, i32, i32, i32)> = const { Cell::new((0, 0, 0, 0)) };
     /// The list holds the windows of one monitor only (the setting asked for it and there was another window to switch to).
@@ -25,6 +27,17 @@ thread_local! {
     static PV_BAR: Cell<HWND> = const { Cell::new(null_mut()) }; // the bar whose button the previews are for
     /// A window was closed from a panel: which panel (the app button, or `TASKVIEW`) lays itself out again, without it.
     static REOPEN: Cell<(i32, isize)> = const { Cell::new((NONE, 0)) };
+}
+
+/// The timer (on the bar) that keeps letting the pointer go while the switcher is up.
+pub(crate) const SW_CLIP_TIMER: usize = 14;
+
+/// A clip smaller than the whole virtual desktop: a game (or another app) has confined the pointer.
+unsafe fn clipped(c: &RECT) -> bool {
+    c.left > GetSystemMetrics(SM_XVIRTUALSCREEN)
+        || c.top > GetSystemMetrics(SM_YVIRTUALSCREEN)
+        || c.right < GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN)
+        || c.bottom < GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)
 }
 
 pub(crate) unsafe fn cursor() -> (i32, i32) {
@@ -269,7 +282,7 @@ unsafe fn open_switcher() {
     // the monitor it opens on (the active window's, with the per-monitor setting), wherever it is on the virtual screen
     a.origin = (mon.0, mon.1);
     a.screen = (mon.2 - mon.0, mon.3 - mon.1);
-    let sw = Switch { selected: sw_selected, point: sw_point, pick: sw_pick };
+    let sw = Switch { selected: sw_selected, point: sw_point, pick: sw_pick, focus: || SW_CLIP.get().is_some() };
     let panel = Switcher::new(SCALE.get(), mon, win_cards(&wins), SW_PER.get(), sw);
     panel::open(Box::new(panel), a);
 }
@@ -324,6 +337,16 @@ pub(crate) unsafe fn alt_tab(back: bool) {
         SW_PT.set(Some(cursor()));
         SW_MON.set((mon.left, mon.top, mon.right, mon.bottom));
         SW_PER.set(per);
+        // a game in mouse-look clips the pointer to a pixel at its center and re-clips it while it keeps the focus, so the
+        // pointer snaps back the moment it leaves the cards. The switcher then takes the focus (as the system's does) so the
+        // game lets the pointer go anywhere, and the clip is released too in case the game keeps it without the focus (#194).
+        let mut c: RECT = zeroed();
+        SW_CLIP.set(None);
+        if GetClipCursor(&mut c) != 0 && clipped(&c) {
+            SW_CLIP.set(Some((c, GetForegroundWindow())));
+            ClipCursor(null());
+            SetTimer(BAR.load(Relaxed) as HWND, SW_CLIP_TIMER, 10, None);
+        }
         open_switcher();
     } else {
         SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() });
@@ -358,8 +381,20 @@ pub(crate) unsafe fn alt_close() {
 /// Alt released: switch to the selected window (restored if minimized). Esc: just close.
 pub(crate) unsafe fn alt_done(cancel: bool) {
     panel::close_id(Id::Switch, true);
+    KillTimer(BAR.load(Relaxed) as HWND, SW_CLIP_TIMER);
     let (v, i) = SW.take();
-    if let Some(&w) = v.get(i).filter(|_| !cancel) {
+    let target = v.get(i).copied().filter(|_| !cancel);
+    if let Some(w) = target {
         show(w);
+    }
+    // the switcher took the focus because a game was clipping the pointer: Esc gives the focus back to that game, and the game
+    // has its mouse-look clip again when we stay on it or return to it
+    if let Some((c, fg)) = SW_CLIP.take() {
+        if cancel {
+            force_fg(fg);
+        }
+        if cancel || target == Some(fg) {
+            ClipCursor(&c);
+        }
     }
 }

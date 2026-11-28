@@ -2622,6 +2622,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
         }
         WM_TIMER if wp == 12 => peek_tick(hwnd),
+        WM_TIMER if wp == wins::SW_CLIP_TIMER => { ClipCursor(null()); } // the Alt+Tab switcher lets the pointer out of a game's clip (#194)
         WM_TIMER if wp == 9 => preview_tick(hwnd),
         WM_TIMER if wp == 10 => reopen(hwnd),
         WM_TIMER if wp == 11 => vdesk::step(hwnd),

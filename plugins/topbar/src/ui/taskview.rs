@@ -484,6 +484,8 @@ pub struct Switch {
     pub selected: fn() -> usize,
     pub point: fn(usize),
     pub pick: fn(Pick),
+    /// The switcher takes the keyboard focus when it opens: a game that confines the pointer lets it go only then (#194).
+    pub focus: fn() -> bool,
 }
 
 const SCOPE: i32 = 500;
@@ -639,7 +641,7 @@ impl Content for Switcher {
     }
 
     fn activates(&self) -> bool {
-        false
+        (self.sw.focus)()
     }
 
     fn holes(&self) -> Vec<Hole> {
