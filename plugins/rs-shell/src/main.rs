@@ -402,7 +402,7 @@ fn overlay() {
 /// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer once both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
-    let (mut starts, mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, 0, false);
+    let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut orphan) = (0, 0, 0, 0, false, 0);
     let (began, mut started_at) = (Instant::now(), Instant::now());
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
     let (expected, untracked) = if replace { expected_autostart(&autostart()) } else { (vec![], 0) };
@@ -427,8 +427,19 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         // desktop for that and brings it back when Settings closes): a desktop raised under it leaves Store apps cloaked
         // asked only when the desktop is missing: a process snapshot plus a PEB read per explorer.exe every 3 s was for nothing
         // the marker first: Settings sets it before it ends our desktop, so the gap until Explorer shows up is covered too
-        let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
-        dmiss = if desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
+        // Only the marker is a lend. A shell Explorer that is still there without it (the process that lent it died before its
+        // cleanup, the marker went with it) is an orphan: after a few looks it is ended and the desktop comes back, or the user
+        // would keep Explorer's taskbar under the bar and no desktop for good.
+        if desktop.exists() && !up() && !winrust_common::settings::explorer_lent() {
+            if replace && killed && !winrust_common::proc::shell_explorers().is_empty() {
+                (orphan, dmiss) = (orphan + 1, 0);
+                if orphan >= 3 { log("orphaned shell Explorer (no lend marker), ending it"); kill_shell_explorer(); orphan = 0; }
+            } else {
+                (orphan, dmiss) = (0, dmiss + 1);
+            }
+        } else {
+            (orphan, dmiss) = (0, 0);
+        }
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
         if bar_up() {
             misses = 0;
