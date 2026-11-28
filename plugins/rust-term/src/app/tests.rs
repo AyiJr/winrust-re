@@ -621,3 +621,236 @@ fn the_ended_state_shows_the_exit_code() {
     script(&mut t);
     assert_eq!(t.tabs[0].exit, Some(1));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the block view: the composer, the blocks, and what takes them over
+
+const BEL: &str = "\x07";
+const REPO: &str = r"C:\Projects\WinRust";
+
+impl T {
+    /// The shell shows its prompt in `cwd` (the marks of the shell integration with it): the composer can send.
+    fn prompt(&mut self, cwd: &str) {
+        self.out(0, &prompt(cwd));
+    }
+
+    /// Types `cmd` into the composer and presses Enter.
+    fn enter(&mut self, cmd: &str) {
+        self.t.type_text(cmd, &mut Cx::default());
+        assert!(self.key(VK_RETURN, false, false));
+    }
+
+    /// The shell runs what was sent: it echoes it, marks the start of the output (C), writes `out`, marks the end with `code` (D) and
+    /// shows its prompt again.
+    fn answer(&mut self, cmd: &str, out: &str, code: i32) {
+        self.out(0, &format!("{cmd}\r\n\x1b]133;C{BEL}{out}\x1b]133;D;{code}{BEL}"));
+        self.prompt(REPO);
+    }
+
+    /// The blocks as they are shown: the command and the text of the output.
+    fn texts(&self) -> Vec<(String, String)> {
+        let rows = self.t.rows_now();
+        let term = self.t.tabs[0].term.lock().unwrap();
+        rows.iter().map(|r| (r.command.clone(), super::flow::text_of(&term, r.first, r.end))).collect()
+    }
+}
+
+#[test]
+fn a_new_pane_waits_for_its_shell_in_the_block_view_and_takes_the_grid_when_no_marks_come() {
+    let w = T::blocks();
+    assert!(!w.t.live_now() && w.t.tabs[0].starting(super::backend::Backend::now_ms(&*w.fake)));
+    w.fake.tick(super::pane::INTEGRATION_WAIT_MS);
+    assert!(w.t.live_now(), "a shell that writes no marks is a classic terminal");
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.fake.tick(super::pane::INTEGRATION_WAIT_MS);
+    assert!(!w.t.live_now() && w.t.tabs[0].ready(), "one that wrote a prompt is ours");
+}
+
+#[test]
+fn a_command_goes_from_the_composer_to_the_shell_and_comes_back_as_a_block_without_the_prompt() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("git status");
+    assert_eq!(w.written(0), "git status\r");
+    assert!(w.t.tabs[0].composer.is_empty(), "the line is cleared once it is sent");
+    w.answer("git status", "On branch main\r\nnothing to commit\r\n", 0);
+    assert_eq!(w.texts(), [("git status".to_owned(), "On branch main\nnothing to commit".to_owned())]);
+    let rows = w.t.rows_now();
+    assert_eq!(rows[0].state, super::flow::State::Ok);
+    assert_eq!(rows[0].header, Some((REPO.to_owned(), Some("main".to_owned()))));
+    assert!(!w.texts()[0].1.contains("PS "), "what the shell printed between its prompt and the output is not shown");
+    assert_eq!(*w.fake.remembered.lock().unwrap(), ["git status"], "the command joins the history on disk");
+}
+
+#[test]
+fn the_composer_waits_while_a_command_runs_and_what_is_typed_then_goes_to_the_program() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("del x");
+    w.out(0, &format!("del x\r\n\x1b]133;C{BEL}Are you sure [y/N] "));
+    assert!(w.t.tabs[0].running().is_some() && !w.t.tabs[0].ready());
+    w.t.type_text("y", &mut Cx::default());
+    assert!(w.key(VK_RETURN, false, false));
+    assert_eq!(w.written(0), "del x\ry\r");
+    assert!(w.t.tabs[0].takeover && !w.t.live_now(), "the program has the keys, in its block");
+    assert!(w.t.tabs[0].composer.is_empty(), "nothing was written in the composer");
+    assert!(w.t.rows_now()[0].cursor.is_some(), "the cursor is shown in the block");
+}
+
+#[test]
+fn a_repl_takes_the_keys_at_once_and_shows_its_cursor_in_its_block() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("python");
+    w.out(0, &format!("python\r\n\x1b]133;C{BEL}Python 3.12\r\n>>> "));
+    assert!(w.t.tabs[0].takeover);
+    let r = &w.t.rows_now()[0];
+    assert_eq!(r.cursor, Some((r.end - 1, 4)), "after the program's own prompt, on its last line");
+    w.t.type_text("1+1", &mut Cx::default());
+    assert!(w.written(0).ends_with("1+1"));
+}
+
+#[test]
+fn a_full_screen_program_shows_the_live_grid_and_the_blocks_come_back_when_it_ends() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("vim a.txt");
+    w.out(0, &format!("vim a.txt\r\n\x1b]133;C{BEL}\x1b[?1049h\x1b[2J~\r\n~"));
+    assert!(w.t.live_now() && w.t.alt_screen());
+    assert!(w.key(VK_ESCAPE, false, false));
+    assert!(w.written(0).ends_with('\x1b'), "the keys go to the program through keys.rs");
+    w.out(0, "\x1b[?1049l");
+    w.answer("", "", 0);
+    assert!(!w.t.live_now() && w.t.tabs[0].ready());
+    assert_eq!(w.t.rows_now().len(), 1);
+}
+
+#[test]
+fn ctrl_c_stops_the_running_command_and_its_block_says_so() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("ping -t host");
+    w.out(0, &format!("ping -t host\r\n\x1b]133;C{BEL}Reply from host\r\n"));
+    assert!(w.key(0x43, true, false));
+    assert!(w.written(0).ends_with('\x03'));
+    w.answer("", "^C\r\n", 1);
+    let r = &w.t.rows_now()[0];
+    assert_eq!(r.state, super::flow::State::Stopped);
+    assert_eq!(r.sug, None);
+    // with nothing running, Ctrl+C clears the line instead
+    w.t.type_text("half a comm", &mut Cx::default());
+    assert!(w.key(0x43, true, false));
+    assert!(w.t.tabs[0].composer.is_empty());
+}
+
+#[test]
+fn a_failed_command_shows_its_code_and_tab_takes_the_suggestion() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("carg test");
+    w.answer("carg test", "carg: The term 'carg' is not recognized as a name of a cmdlet, function, script file, or executable program.\r\n", 1);
+    let r = &w.t.rows_now()[0];
+    assert_eq!((r.state, r.sug.as_deref()), (super::flow::State::Failed(1), Some("cargo test")));
+    assert!(w.key(VK_TAB, false, false));
+    assert_eq!(w.t.tabs[0].composer.text(), "cargo test");
+}
+
+#[test]
+fn up_brings_back_what_was_run_and_right_takes_the_ghost() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("cargo build -p topbar");
+    w.answer("cargo build -p topbar", "ok\r\n", 0);
+    assert!(w.key(VK_UP, false, false));
+    assert_eq!(w.t.tabs[0].composer.text(), "cargo build -p topbar");
+    w.t.tabs[0].composer.clear();
+    w.t.type_text("git l", &mut Cx::default());
+    assert_eq!(w.t.tabs[0].composer.ghost(), Some("og --oneline"), "from the history of earlier sessions");
+    assert!(w.key(VK_RIGHT, false, false));
+    assert_eq!(w.t.tabs[0].composer.text(), "git log --oneline");
+}
+
+#[test]
+fn tab_completes_the_folders_of_the_shells_folder_in_a_popup() {
+    let mut w = T::blocks();
+    w.prompt(r"C:\Users\Alex");
+    w.t.type_text("cd D", &mut Cx::default());
+    assert!(w.key(VK_TAB, false, false));
+    let pop = w.t.tabs[0].composer.pop.clone().expect("three folders start with D");
+    assert_eq!(pop.items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), [r"Desktop\", r"Documents\", r"Downloads\"]);
+    assert!(w.key(VK_DOWN, false, false) && w.key(VK_RETURN, false, false));
+    assert_eq!(w.t.tabs[0].composer.text(), r"cd Documents\");
+    assert!(w.written(0).is_empty(), "nothing is sent until Enter on the line itself");
+}
+
+#[test]
+fn ctrl_r_searches_the_history_and_enter_runs_the_row() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.t.type_text("log", &mut Cx::default());
+    assert!(w.key(0x52, true, false));
+    assert_eq!(w.t.tabs[0].composer.pop.as_ref().map(|p| p.items[0].value.clone()).as_deref(), Some("git log --oneline"));
+    assert!(w.key(VK_RETURN, false, false));
+    assert_eq!(w.written(0), "git log --oneline\r");
+}
+
+#[test]
+fn ctrl_l_clears_the_blocks_and_the_welcome_comes_back() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("ls");
+    w.answer("ls", "a b\r\n", 0);
+    assert_eq!(w.t.rows_now().len(), 1);
+    assert!(w.key(0x4C, true, false));
+    assert!(w.t.rows_now().is_empty());
+    assert_eq!(w.written(0), "ls\r", "the shell is not told");
+}
+
+#[test]
+fn a_selected_block_copies_its_output_and_runs_again_with_enter() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("echo one");
+    w.answer("echo one", "one\r\n", 0);
+    assert!(w.key(VK_UP, true, false), "Ctrl+Up selects the last block");
+    let mut cx = Cx::default();
+    assert!(w.t.press(0x43, true, true, false, &mut cx));
+    assert_eq!(w.fake.clip.lock().unwrap().as_deref(), Some("one"));
+    assert!(w.key(VK_RETURN, false, false));
+    assert_eq!(w.written(0), "echo one\recho one\r");
+}
+
+#[test]
+fn the_changed_files_are_counted_where_the_shell_is() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    assert_eq!(w.t.tabs[0].dirty_count(), Some(3), "asked when the folder became known");
+    let mut w = T::blocks();
+    w.prompt(r"C:\Users\Alex");
+    assert_eq!(w.t.tabs[0].dirty_count(), None, "no work tree, no count");
+}
+
+#[test]
+fn a_shell_that_ended_keeps_its_blocks_and_enter_starts_it_again() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("exit 3");
+    w.out(0, &format!("exit 3\r\n\x1b]133;C{BEL}"));
+    w.fake.end(0, 3);
+    w.out(0, "");
+    assert!(!w.t.live_now(), "the blocks stay");
+    assert_eq!(w.t.rows_now()[0].state, super::flow::State::Failed(3), "the last command ended with the shell");
+    assert!(w.key(VK_RETURN, false, false));
+    assert_eq!((w.fake.count(), w.t.tabs.len()), (2, 1), "a new session in the same tab");
+}
+
+#[test]
+fn a_paste_goes_into_the_composer_on_one_line() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    *w.fake.clip.lock().unwrap() = Some("git add\r\n-A".to_owned());
+    w.t.run(Action::Paste, &mut Cx::default());
+    assert_eq!(w.t.tabs[0].composer.text(), "git add -A");
+    assert!(w.written(0).is_empty());
+}
