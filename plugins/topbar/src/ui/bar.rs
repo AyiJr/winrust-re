@@ -619,7 +619,11 @@ pub struct Bar {
 impl Bar {
     pub fn new(scale: f32) -> windows::core::Result<Self> {
         Ok(Self {
-            gfx: Gfx::new(scale)?,
+            gfx: {
+                let mut g = Gfx::new(scale)?;
+                g.set_layout_budget(super::PANEL_LAYOUTS / 2);
+                g
+            },
             surf: Surface::composed(),
             shade: Surface::composed(),
             shade_key: None,

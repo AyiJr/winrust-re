@@ -542,7 +542,8 @@ fn now() -> u64 {
 
 /// Creates the two windows.
 pub fn init(hi: HINSTANCE, scale: f32, anchor: Anchor) -> bool {
-    let Ok(gfx) = Gfx::new(scale) else { return false };
+    let Ok(mut gfx) = Gfx::new(scale) else { return false };
+    gfx.set_layout_budget(super::SMALL_LAYOUTS);
     let (name, shade_name): (Vec<u16>, Vec<u16>) = ("topbar_notice\0".encode_utf16().collect(), "topbar_notice_shadow\0".encode_utf16().collect());
     super::panel::register_class(hi, &name, Some(proc), true);
     super::panel::register_class(hi, &shade_name, Some(DefWindowProcW), false);

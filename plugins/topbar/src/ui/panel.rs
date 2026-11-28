@@ -1223,7 +1223,8 @@ pub(crate) fn whwnd(h: HWND) -> windows::Win32::Foundation::HWND {
 /// Creates the two windows. `bar` is the bar's window (kept above the panels); `notify` is called when a panel opens or
 /// closes, so the bar redraws its lit button.
 pub fn init(hi: HINSTANCE, scale: f32, bar: HWND, notify: fn()) -> bool {
-    let Ok(gfx) = Gfx::new(scale) else { return false };
+    let Ok(mut gfx) = Gfx::new(scale) else { return false };
+    gfx.set_layout_budget(super::PANEL_LAYOUTS);
     let name: Vec<u16> = "topbar_panel\0".encode_utf16().collect();
     let shade: Vec<u16> = "topbar_panel_shadow\0".encode_utf16().collect();
     let sheet: Vec<u16> = "topbar_panel_scrim\0".encode_utf16().collect();
@@ -1545,6 +1546,7 @@ impl Host {
         if had {
             gfx::commit();
             gfx::trim(); // a closed panel gives its GPU memory back
+            self.gfx.shed_layouts(); // and the text it showed before its last frames
         }
         if had {
             (self.notify)();

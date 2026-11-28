@@ -252,7 +252,8 @@ fn now() -> u64 {
 
 /// Creates the label's window; `screen` is the primary monitor in device pixels.
 pub fn init(hi: HINSTANCE, scale: f32, screen: (i32, i32)) -> bool {
-    let Ok(gfx) = Gfx::new(scale) else { return false };
+    let Ok(mut gfx) = Gfx::new(scale) else { return false };
+    gfx.set_layout_budget(super::SMALL_LAYOUTS);
     let name: Vec<u16> = "topbar_tip\0".encode_utf16().collect();
     super::panel::register_class(hi, &name, Some(proc), false);
     // SAFETY: window creation with a live, NUL-terminated class name.

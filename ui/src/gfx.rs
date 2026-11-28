@@ -1126,6 +1126,9 @@ pub struct Gfx {
     /// list scrolled past a moment ago is still there, and what is in use is never dropped all at once.
     layouts: HashMap<LayoutKey, IDWriteTextLayout1>,
     layouts_old: HashMap<LayoutKey, IDWriteTextLayout1>,
+    /// How many layouts a generation holds. A layout costs ~18 KB of private memory whatever its text, so a renderer that draws
+    /// a few hundred strings a frame (the bar's) is given a budget far under the default, which is made for long lists.
+    layout_budget: usize,
     /// The built-in Inter, when the system can use it.
     inter: Option<(IDWriteFactory6, IDWriteFontCollection2)>,
     face: &'static str,
@@ -1146,6 +1149,7 @@ impl Gfx {
             formats: HashMap::new(),
             layouts: HashMap::new(),
             layouts_old: HashMap::new(),
+            layout_budget: LAYOUTS_PER_GENERATION,
             inter: s.inter.clone(),
             face: s.face,
             scale,
@@ -1156,6 +1160,20 @@ impl Gfx {
     #[must_use]
     pub const fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// How many text layouts one generation of the cache holds (two generations are kept, see `layouts`). It must cover the
+    /// strings one frame draws and measures: below that every frame makes layouts again. The default is made for lists of
+    /// thousands of rows; a renderer of small panels is better with a few hundred.
+    pub fn set_layout_budget(&mut self, per_generation: usize) {
+        self.layout_budget = per_generation.max(1);
+    }
+
+    /// Lets go of the older generation of text layouts (what has not been asked for since the cache last turned over): a panel
+    /// that closed calls it, so what it showed once does not stay for the life of the process, while what it showed last, which
+    /// the next opening draws again, does.
+    pub fn shed_layouts(&mut self) {
+        self.layouts_old = HashMap::new();
     }
 
     /// The window moved to a screen of another DPI: the next frame is drawn at the new scale. What was made for the old one (the
@@ -1355,7 +1373,7 @@ impl Gfx {
 
     /// Keeps a layout in the younger generation; a full one becomes the older.
     fn remember(&mut self, key: LayoutKey, lay: IDWriteTextLayout1) {
-        if self.layouts.len() >= LAYOUTS_PER_GENERATION {
+        if self.layouts.len() >= self.layout_budget {
             self.layouts_old = std::mem::take(&mut self.layouts);
         }
         self.layouts.insert(key, lay);
@@ -2802,6 +2820,27 @@ mod tests {
         assert!(g.layouts.len() <= LAYOUTS_PER_GENERATION && g.layouts_old.len() <= LAYOUTS_PER_GENERATION, "two generations at most");
         // what has not been asked for since a whole generation went by is gone: the cache is bounded
         assert!(g.layouts.len() + g.layouts_old.len() <= 2 * LAYOUTS_PER_GENERATION);
+    }
+
+    #[test]
+    fn a_small_budget_bounds_the_layouts_and_a_closed_panel_sheds_the_older_generation() {
+        let mut g = gfx();
+        g.set_layout_budget(64);
+        let f = Font::new(13.0, 400);
+        let shown: Vec<String> = (0..40).map(|i| format!("shown {i}")).collect();
+        for round in 0..300 {
+            // what a panel shows at every frame, and a new string each time (a clock, a query, a month)
+            for s in &shown {
+                g.layout(s, f, 100.0, 20.0, Align::Start, false).expect("a layout");
+            }
+            g.layout(&format!("once {round}"), f, 100.0, 20.0, Align::Start, false).expect("a layout");
+        }
+        assert!(g.layouts.len() <= 64 && g.layouts_old.len() <= 64, "{} + {}", g.layouts.len(), g.layouts_old.len());
+        let kept = g.layout(&shown[0], f, 100.0, 20.0, Align::Start, false).expect("a layout");
+        g.shed_layouts();
+        assert!(g.layouts_old.is_empty());
+        let again = g.layout(&shown[0], f, 100.0, 20.0, Align::Start, false).expect("a layout");
+        assert!(again.as_raw() == kept.as_raw(), "the layout of the string shown last was not made again");
     }
 
     #[test]
