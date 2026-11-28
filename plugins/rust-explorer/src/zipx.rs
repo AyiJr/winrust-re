@@ -1230,6 +1230,26 @@ pub fn extract_some(archive: &Path, names: &[String], out: &Path) -> Result<(), 
     extract_where(archive, out, pick, |_| {}, |_| true)
 }
 
+/// A writer that takes `left` more bytes and then refuses: inflating into it cannot write more than the entry declares.
+struct Capped<'a, W: Write> {
+    inner: &'a mut W,
+    left: u64,
+}
+
+impl<W: Write> Write for Capped<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() as u64 > self.left {
+            return Err(io::Error::other("the data is longer than the entry says"));
+        }
+        self.left -= buf.len() as u64;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, total: impl FnOnce(u64), mut step: impl FnMut(u64) -> bool) -> Result<(), String> {
     let mut f = fs::File::open(archive).map_err(|e| e.to_string())?;
     let entries = central_directory(&mut f).map_err(|e| e.to_string())?;
@@ -1257,8 +1277,10 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
         if let Some(d) = path.parent() {
             fs::create_dir_all(d).map_err(ctx)?;
         }
+        // a file that fails half way (damaged data, more output than the entry declares, cancelled) is not left behind half written
+        let wrote = (|| -> Result<(), String> {
         let mut w = BufWriter::with_capacity(1 << 20, fs::File::create(&path).map_err(ctx)?);
-        let src = io::BufReader::with_capacity(1 << 16, (&mut f).take(e.csize));
+        let src =io::BufReader::with_capacity(1 << 16, (&mut f).take(e.csize));
         let (crc, size) = match e.method {
             0 => {
                 let mut src = src;
@@ -1277,7 +1299,8 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
                 }
                 (crc, n)
             }
-            8 => inflate(src, &mut w, &mut step).map_err(ctx)?,
+            // never more than the entry says it holds: a bomb that lies about its size stops at the declared size
+            8 => inflate(src, &mut Capped { inner: &mut w, left: e.usize }, &mut step).map_err(ctx)?,
             m => return Err(format!("{}: compression method {m} is not supported", e.name)),
         };
         let file = w.into_inner().map_err(|x| ctx(x.into_error()))?;
@@ -1288,6 +1311,12 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
         if crc != e.crc || size != e.usize {
             return Err(format!("{}: the data is damaged (checksum or size differs)", e.name));
         }
+        Ok(())
+        })();
+        if wrote.is_err() {
+            let _ = fs::remove_file(&path);
+        }
+        wrote?;
     }
     for (p, t) in dirs.into_iter().rev().filter_map(|(p, t)| Some((p, t?))) {
         set_mtime(&p, t); // last and deepest first: writing into a folder changes its time
@@ -1497,6 +1526,41 @@ mod tests {
         let mut w = Writer::new(fs::File::create(d.join("p.zip")).unwrap());
         let e = w.add_stream("a.txt".into(), &d.join("a.txt"), |_| false).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_that_fails_while_extracting_is_not_left_half_written_and_cannot_outgrow_its_declared_size() {
+        let d = tmp("partial");
+        fs::write(d.join("a.txt"), sample(300_000, 5)).unwrap();
+        let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+        w.add_prepared(prepare("a.txt".into(), &d.join("a.txt")).unwrap()).unwrap();
+        w.finish().unwrap();
+        let good = fs::read(d.join("o.zip")).unwrap();
+        // cancelled in the middle: the partial file is removed
+        let r = extract(&d.join("o.zip"), &d.join("c"), |_| {}, |_| false);
+        assert_eq!(r, Err("cancelled".to_string()));
+        assert!(!d.join("c/a.txt").exists(), "a cancelled extract leaves no half file");
+        // the central directory claims a smaller size than the data inflates to: stopped at the declared size, file removed
+        let at = good.windows(4).rposition(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
+        let mut lying = good.clone();
+        lying[at + 24..at + 28].copy_from_slice(&1000u32.to_le_bytes());
+        fs::write(d.join("lie.zip"), &lying).unwrap();
+        let mut seen = 0;
+        let r = extract(&d.join("lie.zip"), &d.join("l"), |_| {}, |n| { seen += n; true });
+        assert!(r.is_err() && r.unwrap_err().contains("longer than the entry says"));
+        assert!(!d.join("l/a.txt").exists());
+        assert!(seen <= 1000, "no more than the declared size was written ({seen})");
+        // a wrong checksum: the file is removed too
+        let mut bad = good.clone();
+        bad[at + 16] ^= 0xff;
+        fs::write(d.join("bad.zip"), &bad).unwrap();
+        let r = extract(&d.join("bad.zip"), &d.join("b"), |_| {}, |_| true);
+        assert!(r.unwrap_err().contains("damaged"));
+        assert!(!d.join("b/a.txt").exists());
+        // the honest archive still extracts
+        extract(&d.join("o.zip"), &d.join("g"), |_| {}, |_| true).unwrap();
+        assert_eq!(fs::read(d.join("g/a.txt")).unwrap(), sample(300_000, 5));
         let _ = fs::remove_dir_all(&d);
     }
 
