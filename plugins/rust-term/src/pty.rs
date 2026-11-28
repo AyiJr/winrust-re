@@ -214,9 +214,18 @@ pub struct Session {
     term: Arc<Mutex<Term>>,
     reader: Option<JoinHandle<()>>,
 }
+/// What a session calls when something happened to it: the reader fed new output into the terminal, or the process ended.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
 impl Session {
     pub fn new(cmdline: &str, cwd: Option<&Path>, cols: u16, rows: u16, notify: Box<dyn Fn() + Send>) -> io::Result<Self> {
-        let mut pty = Pty::spawn(cmdline, cwd, cols, rows, &[])?;
+        let notify = Mutex::new(notify);
+        Self::spawn(cmdline, cwd, cols, rows, &[], Arc::new(move || (notify.lock().unwrap_or_else(|e| e.into_inner()))()))
+    }
+    /// Like [`Session::new`] with environment variables set for the child, and `notify` also called once the process has exited
+    /// (the output pipe of a pseudo console stays open until the console itself is closed, so the reader alone never says so).
+    pub fn spawn(cmdline: &str, cwd: Option<&Path>, cols: u16, rows: u16, env: &[(String, String)], notify: Notify) -> io::Result<Self> {
+        let mut pty = Pty::spawn(cmdline, cwd, cols, rows, env)?;
+        watch_exit(&pty, &notify);
         let mut output = pty.reader().unwrap();
         let input = pty.input.try_clone()?;
         let term = Arc::new(Mutex::new(Term::new(cols as usize, rows as usize)));
@@ -264,6 +273,28 @@ impl Session {
         self.pty.exit_code()
     }
 }
+/// A thread that waits for the process on a handle of its own (the session may be gone by then) and calls `notify` when it ends.
+fn watch_exit(pty: &Pty, notify: &Notify) {
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut dup: HANDLE = null_mut();
+    // SAFETY: duplicates the process handle into this process; the copy is owned by the thread below.
+    let ok = unsafe { DuplicateHandle(GetCurrentProcess(), pty.process.as_raw_handle(), GetCurrentProcess(), &mut dup, 0, 0, DUPLICATE_SAME_ACCESS) };
+    if ok == 0 {
+        return;
+    }
+    let owned = SendHandle(unsafe { OwnedHandle::from_raw_handle(dup) });
+    let notify = Arc::clone(notify);
+    thread::spawn(move || {
+        let owned = owned;
+        unsafe { WaitForSingleObject(owned.0.as_raw_handle(), u32::MAX) };
+        notify();
+    });
+}
+/// A process handle may be waited on from any thread.
+struct SendHandle(OwnedHandle);
+unsafe impl Send for SendHandle {}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if self.pty.exit_code().is_none() {

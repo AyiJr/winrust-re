@@ -78,6 +78,9 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::svg::{self, Seg};
 use winrust_common::style;
 
+#[path = "gfx_mono.rs"]
+mod mono;
+
 /// A straight-alpha colour (D2D premultiplies for the target). A colour written as one of the design's dark literals (`css`, `hex`)
 /// or as the ink (`white`) also remembers which colour token it is: while light mode is on, it is drawn as the token's light value
 /// (`style::TOKENS`), with its own alpha. `r`, `g`, `b` are always the dark-mode value.
