@@ -30,7 +30,7 @@ RENDERS = [
     ("tm-processes", "rtaskmgr-win32.exe", ["state=processes"]),
     ("tm-performance", "rtaskmgr-win32.exe", ["state=performance"]),
     ("tm-speed", "rtaskmgr-win32.exe", ["state=speed"]),
-    ("disk-drive-map", "wiztree.exe", ["state=drive-map"]),
+    ("disk-drive-map", "winrust-disk.exe", ["state=drive-map"]),
     ("photo-landscape", "photoview.exe", ["state=landscape"]),
     ("installer-choose", r"examples\installer-ui.exe", ["state=choose"]),
 ]

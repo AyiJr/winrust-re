@@ -798,7 +798,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("rust-settings.exe", G_GEAR),
     ("rust-term.exe", G_TERMINAL),
     ("photoview.exe", G_PHOTOS),
-    ("wiztree.exe", G_DISK),
+    ("winrust-disk.exe", G_DISK),
+    ("wiztree.exe", G_DISK), // the name before v0.5.10: shortcuts and pins made then still point at it
     // Windows: the design's tables
     ("windows.immersivecontrolpanel", G_GEAR), // Settings
     ("microsoft.windowsterminal", G_TERMINAL),
@@ -927,7 +928,8 @@ mod tests {
         assert_eq!(builtin_glyph(r"C:\Program Files\rust-settings\Rust-Settings.exe", no), Some(G_GEAR));
         assert_eq!(builtin_glyph(r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rust-term\rust-term.exe", no), Some(G_TERMINAL));
         assert_eq!(builtin_glyph(r"C:\x\photoview.exe", no), Some(G_PHOTOS));
-        assert_eq!(builtin_glyph(r"C:\x\wiztree.exe", no), Some(G_DISK));
+        assert_eq!(builtin_glyph(r"C:\x\winrust-disk.exe", no), Some(G_DISK));
+        assert_eq!(builtin_glyph(r"C:\x\wiztree.exe", no), Some(G_DISK), "a pin made under the old name");
     }
 
     #[test]

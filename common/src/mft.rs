@@ -1,4 +1,4 @@
-// NTFS MFT reader shared by rs-du (console) and wiztree (GUI).
+// NTFS MFT reader shared by rs-du (console) and winrust-disk (GUI).
 use std::{collections::HashMap, mem::size_of, ptr};
 use crate::{t, tf};
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};

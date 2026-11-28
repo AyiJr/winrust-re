@@ -202,7 +202,7 @@ UAC が別の管理者のパスワードを求めた場合、ユーザーごと�
 src/          the installer (plugin-launcher.exe): PLUGINS table, install/ (one file per component), update/, cli.rs, ui/
 common/       winrust-common: languages (t!/tf!), styles and palettes, registry, processes, Settings lending, MFT reader
 ui/           winrust-ui: window host, Direct2D/DirectComposition renderer, widgets, --render/--selftest/--bench
-plugins/      one crate per program: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, wiztree, photoview,
+plugins/      one crate per program: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
               rust-search (own workspace), rust-term, rs-du, debloat, purge, chrome-rs (not installable yet)
 ReShell/      reshell: desktop hotkeys and the bar's watchdog
 scripts/      build, update one plugin, release, the README pictures

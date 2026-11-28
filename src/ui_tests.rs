@@ -73,7 +73,7 @@ fn the_safe_set_installs_without_a_question_in_the_order_of_the_table() {
     assert_eq!(a.phase, Phase::Busy);
     settle(&mut a);
     assert_eq!(a.phase, Phase::Done);
-    assert_eq!(asked(&be), ["install rust-search", "install rtaskmgr-win32", "install topbar", "install wiztree", "install photoview", "install rust-settings"]);
+    assert_eq!(asked(&be), ["install rust-search", "install rtaskmgr-win32", "install topbar", "install winrust-disk", "install photoview", "install rust-settings"]);
     let fin = a.fin.as_ref().unwrap();
     assert!(fin.ok() && fin.added == 6 && fin.removed == 0 && fin.chips.len() == 6);
     assert!(a.model.installed(index_of("topbar").unwrap()), "what is installed is read again");

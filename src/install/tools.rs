@@ -1,10 +1,11 @@
-//! wiztree, photoview, rust-settings, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
+//! winrust-disk, photoview, rust-settings, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
 use crate::*;
+use winrust_common::disk;
 
-// ---------- wiztree, photoview, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
+// ---------- winrust-disk, photoview, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
 
 pub(crate) fn wz_dir() -> PathBuf {
-    program_files().join("wiztree")
+    program_files().join(disk::NAME)
 }
 
 pub(crate) fn pv_dir() -> PathBuf {
@@ -57,6 +58,11 @@ pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<()
     Err(format!("{}: {}", dir.display(), last.map_or_else(String::new, |e| e.to_string())))
 }
 
+/// The disk map is installed: under its name, or still under the old one (`wiztree`) until the next update moves it.
+pub(crate) fn wz_installed() -> bool {
+    disk::exe_in(&program_files()).is_some()
+}
+
 pub(crate) fn st_install() -> Result<(), String> {
     tool_install("rust-settings.exe", &st_dir(), Some("WinRust Settings"))
 }
@@ -69,12 +75,34 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
     removed
 }
 
+/// Installing over a copy of the old name (`wiztree`) is the move: the new exe and the shortcut (it has the same name, so it is
+/// simply pointed at the new exe) come first, then the old window is ended and the old files removed, so a failure on the way
+/// leaves the working old copy in place. A leftover old folder is a warning, not a failure: the new copy is already usable.
 pub(crate) fn wz_install() -> Result<(), String> {
-    tool_install("wiztree.exe", &wz_dir(), Some("WinRust Disk"))
+    tool_install(disk::EXE, &wz_dir(), Some("WinRust Disk"))?;
+    let pf = program_files();
+    if disk::old_copy(&pf).is_some() {
+        disk::carry_place_here(); // the window opens where it was
+        let _ = run("taskkill", &["/f", "/im", disk::OLD_EXE]); // only when the exe in our folder is ours: another product's WizTree is not touched
+        soft(
+            t!("старая папка wiztree не удалена", "the old wiztree folder was not removed", ja: "古い wiztree フォルダーを削除できませんでした", pt: "a pasta antiga wiztree não foi removida", zh: "旧的 wiztree 文件夹未能删除"),
+            wz_retire_old(&pf, 10),
+        );
+    }
+    Ok(())
 }
 
+/// Removes the copy under either name.
 pub(crate) fn wz_uninstall() -> Result<(), String> {
-    tool_remove("wiztree.exe", &wz_dir(), Some("WinRust Disk"))
+    let new = tool_remove(disk::EXE, &wz_dir(), Some("WinRust Disk"));
+    let pf = program_files();
+    let old = if disk::old_copy(&pf).is_some() {
+        let _ = run("taskkill", &["/f", "/im", disk::OLD_EXE]);
+        wz_retire_old(&pf, 10)
+    } else {
+        Ok(())
+    };
+    new.and(old)
 }
 
 pub(crate) const PV_EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"]; // keep in step with photoview's EXTS

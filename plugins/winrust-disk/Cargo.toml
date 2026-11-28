@@ -1,6 +1,6 @@
 [package]
 rust-version.workspace = true
-name = "wiztree"
+name = "winrust-disk"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"

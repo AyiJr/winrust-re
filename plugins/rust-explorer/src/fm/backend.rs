@@ -165,7 +165,7 @@ pub trait Backend: Send + Sync {
     fn job(&self) -> Option<JobView>;
     /// A copy, packing or unpacking runs (only one at a time).
     fn busy(&self) -> bool;
-    /// An app of ours is installed ("photoview", "wiztree").
+    /// An app of ours is installed ("photoview", "winrust-disk").
     fn tool(&self, name: &str) -> bool;
     /// The listing counter: a new listing makes what workers were asked for before stale.
     fn era(&self) -> u32;

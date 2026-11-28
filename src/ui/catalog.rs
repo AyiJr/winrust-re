@@ -316,8 +316,8 @@ pub static ROWS: [Row; 12] = [
         source: Source::Plugin("photoview"),
     },
     Row {
-        id: "wiztree",
-        name: "wiztree",
+        id: "disk",
+        name: "winrust-disk",
         group: 1,
         key: "",
         title: "Disk map",
@@ -336,7 +336,7 @@ pub static ROWS: [Row; 12] = [
         ram: "—",
         replaces: None,
         new: false,
-        source: Source::Plugin("wiztree"),
+        source: Source::Plugin("winrust-disk"),
     },
     Row {
         id: "debloat",

@@ -13,7 +13,7 @@ const NAMES: [(&str, bool, bool); 10] = [
     ("rtaskmgr-win32", true, true),
     ("topbar", true, true),
     ("rust-explorer", true, true),
-    ("wiztree", true, true),
+    ("winrust-disk", true, true),
     ("photoview", true, true),
     ("rust-settings", true, true),
     ("debloat", false, true),

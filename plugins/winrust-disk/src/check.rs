@@ -160,18 +160,18 @@ fn bench(what: &str) -> i32 {
     if all {
         // the generic start: from `main` to the first frame committed, as a user gets it (a scan under way), and with a drive in it
         // SAFETY: set before the child processes the benchmark starts are made, which read it; nothing else runs yet.
-        unsafe { std::env::set_var("WIZTREE_DEMO", "scan") };
+        unsafe { std::env::set_var("WINRUST_DISK_DEMO", "scan") };
         println!("start while the scan runs:");
         winrust_ui::bench::run(&["open".to_string()], demo::demo);
         // SAFETY: as above.
-        unsafe { std::env::set_var("WIZTREE_DEMO", "drive-map") };
+        unsafe { std::env::set_var("WINRUST_DISK_DEMO", "drive-map") };
         println!("start with a scanned drive:");
         winrust_ui::bench::run(&["open".to_string()], demo::demo);
     }
     println!("scenario         | encode  mean    p95     max |    end  mean    p95     max | present mean    p95     max |  total  mean    p95     max |    gpu  mean    p95     max |   ws priv");
     let scale = system_scale();
     if all || what == "hover" || what == "zoom" || what == "rest" {
-        let Some(hwnd) = make(demo::state_of("drive-map"), "wiztree_bench", scale) else { return 1 };
+        let Some(hwnd) = make(demo::state_of("drive-map"), "winrust_disk_bench", scale) else { return 1 };
         let (w, h) = size(hwnd);
         let map = (16.0, 104.0, w - 340.0, h - 148.0);
         if all || what == "hover" {
@@ -212,7 +212,7 @@ fn bench(what: &str) -> i32 {
     }
     if all || what == "hover" || what == "zoom" || what == "list" {
         // a folder of 400 items: 300 tiles on the map, 300 rows in the list
-        let Some(hwnd) = make(demo::dense(400), "wiztree_bench_dense", scale) else { return 1 };
+        let Some(hwnd) = make(demo::dense(400), "winrust_disk_bench_dense", scale) else { return 1 };
         let (w, h) = size(hwnd);
         let map = (16.0, 104.0, w - 340.0, h - 148.0);
         if all || what == "hover" {
@@ -322,7 +322,7 @@ fn selftest() -> i32 {
     println!("WinRust Disk self-test: {} window, off the screen, on made-up drives; no drive is read, nothing is deleted, nothing asks for rights", if composed { "a composed" } else { "a layered" });
     let fake = Arc::new(Fake::new(true));
     let o = |class| Options { class, size: (1160.0, 740.0), icon: 0, place_file: None };
-    let Some(hwnd) = probe::make(Box::new(scanned(fake.clone(), 'C')), &o("wiztree_selftest"), composed, (-5000, -5000)) else {
+    let Some(hwnd) = probe::make(Box::new(scanned(fake.clone(), 'C')), &o("winrust_disk_selftest"), composed, (-5000, -5000)) else {
         rep.check(false, "the window can be made");
         return 1;
     };
@@ -429,7 +429,7 @@ fn selftest() -> i32 {
 
     // no rights: the card, and what the buttons ask of the machine
     let poor = Arc::new(Fake::new(false));
-    if let Some(h2) = probe::make(Box::new(scanned(poor.clone(), 'C')), &o("wiztree_selftest_user"), composed, (-5000, -5000)) {
+    if let Some(h2) = probe::make(Box::new(scanned(poor.clone(), 'C')), &o("winrust_disk_selftest_user"), composed, (-5000, -5000)) {
         rep.check(has(h2, ID_BLOCK_RUN) && has(h2, ID_BLOCK_ALT) && !has(h2, ID_TILE), "without administrator rights: the card, and no map under it");
         click_id(h2, ID_BLOCK_RUN, false);
         rep.check(poor.log.lock().is_ok_and(|l| l.elevations == vec!['C']), "\"Restart as administrator\" asks the machine (here a fake: no prompt) once");
@@ -441,7 +441,7 @@ fn selftest() -> i32 {
     }
 
     // memory: a menu, a dialog, a toast with Undo, thirty times
-    let Some(h3) = probe::make(Box::new(scanned(Arc::new(Fake::new(true)), 'C')), &o("wiztree_selftest_memory"), composed, (-5000, -5000)) else { return rep.0 };
+    let Some(h3) = probe::make(Box::new(scanned(Arc::new(Fake::new(true)), 'C')), &o("winrust_disk_selftest_memory"), composed, (-5000, -5000)) else { return rep.0 };
     probe::show_off_screen(h3);
     probe::pump(400);
     let video = || gfx::gpu_memory().map_or(0.0, |g| g.0);

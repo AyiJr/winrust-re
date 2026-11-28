@@ -66,7 +66,7 @@ fn apply_state(app: &mut Installer, state: &str) {
             app.peek = index_of(match base {
                 "p-term" => "term",
                 "p-keys" => "reshell",
-                "p-tree" => "wiztree",
+                "p-tree" => "disk",
                 "p-purge" => "purge",
                 _ => "explorer",
             })

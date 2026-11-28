@@ -238,7 +238,7 @@ impl Fm {
             // a drive
             v.push(MenuItem::new(t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")).icon(ic::OPEN).kbd("Enter").value(I_OPEN));
             v.push(MenuItem::new(t!("Открыть в новой вкладке", "Open in new tab", ja: "新しいタブで開く", pt: "Abrir em nova guia", zh: "在新标签页中打开")).icon(ic::TAB).value(I_OPEN_TAB));
-            if self.be.tool("wiztree") {
+            if self.be.tool("winrust-disk") {
                 v.push(MenuItem::sep());
                 v.push(MenuItem::new(t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）")).icon(ic::DISK).value(I_OPEN_HERE));
             }
@@ -385,7 +385,7 @@ impl Fm {
         if !pc && !self.in_zip() {
             v.push(MenuItem::sep());
             v.push(MenuItem::new(t!("Открыть в Терминале", "Open in Terminal", ja: "ターミナルで開く", pt: "Abrir no Terminal", zh: "在终端中打开")).icon(ic::TERM).value(F_TERMINAL));
-            if self.be.tool("wiztree") {
+            if self.be.tool("winrust-disk") {
                 v.push(MenuItem::new(t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）")).icon(ic::DISK).value(F_DISK));
             }
             let pinned = self.places.quick.iter().any(|q| q.path == self.dir && q.pinned);

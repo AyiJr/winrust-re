@@ -402,7 +402,7 @@ pub fn find(disk: &Disk, name: &str) -> Option<u32> {
 
 /// The window in the state `state` of the design.
 pub fn demo(state: &str) -> Box<dyn App> {
-    let state = if state.is_empty() { std::env::var("WIZTREE_DEMO").unwrap_or_default() } else { state.to_string() };
+    let state = if state.is_empty() { std::env::var("WINRUST_DISK_DEMO").unwrap_or_default() } else { state.to_string() };
     Box::new(state_of(&state))
 }
 
