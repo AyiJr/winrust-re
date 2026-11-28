@@ -1,6 +1,6 @@
-//! The made-up machine of the design (Terminal.v2.html): a [`Fake`] backend that starts no process and records what it was told, shells
-//! whose output is written by hand (with the marks the shell integration writes, so the blocks come out of the real parser), and the
-//! states of the mockup's "Preview states" as windows for `--render`, the benchmark and the tests.
+//! The made-up machine of the design (Terminal.v2.html): a [`Fake`] backend that starts no process and records what it was told, with
+//! the design's shells, folders, commands and history. Its shells' output is written by hand (`states`, the tests), with the marks the
+//! shell integration writes, so the blocks come out of the real parser.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

@@ -1,5 +1,6 @@
-//! One frame of the window, in the design's sizes (Terminal.v2.html), DIPs: the caption with the tabs, the grid, and under it the strip
-//! that says what the session is (the shell's chip, the folder, the branch, what runs or how it ended). `grid` paints the output.
+//! One frame of the window, in the design's sizes (Terminal.v2.html), DIPs: the caption with the tabs, then the block view (`paint_flow`
+//! and `paint_composer`) or the live grid (`grid`) with the strip under it that says what the session is (the shell's chip, the folder,
+//! the branch, what runs or how it ended).
 use winrust_ui::frame::{Frame, Id};
 use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
 use winrust_ui::widgets::caption::window_buttons;
