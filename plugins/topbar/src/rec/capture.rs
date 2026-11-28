@@ -25,6 +25,9 @@ pub struct Capture {
     origin: (i32, i32),
     width: usize,
     height: usize,
+    /// The last picture of the duplicated desktop without the pointer: a frame that only moved the pointer draws it on this again,
+    /// not on the picture that has the old pointer in it (which left a trail of pointers).
+    clean: RefCell<Vec<u8>>,
 }
 
 fn err<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> String { move |e| format!("{what}: {e}") }
@@ -84,7 +87,7 @@ impl Capture {
                 Err(e) => { let _ = pool.Close(); return Err(format!("Capture session: {e}")); }
             };
             // from here the Drop of `capture` closes the session and the pool on any failure
-            let capture = Self { device, source: Source::Wgc { pool, session }, context, staging, area: area_box(left, top, width, height), origin: (rect.left, rect.top), width: width as usize, height: height as usize };
+            let capture = Self { device, source: Source::Wgc { pool, session }, context, staging, area: area_box(left, top, width, height), origin: (rect.left, rect.top), width: width as usize, height: height as usize, clean: RefCell::new(Vec::new()) };
             if let Source::Wgc { session, .. } = &capture.source {
                 let _ = session.SetIsBorderRequired(false); // only honoured when the user allowed it; the border is not recorded anyway
                 session.StartCapture().map_err(err("Start capture"))?;
@@ -116,7 +119,7 @@ impl Capture {
             let output: IDXGIOutput1 = output.cast().map_err(err("Output 1.1"))?;
             let dup = output.DuplicateOutput(&device).map_err(err("Duplicate output"))?;
             let (left, top) = ((rect.left - d.left) as u32, (rect.top - d.top) as u32);
-            Ok(Self { device, source: Source::Dup { output, dup: RefCell::new(Some(dup)), lost: Cell::new(None) }, context, staging, area: area_box(left, top, width, height), origin: (rect.left, rect.top), width: width as usize, height: height as usize })
+            Ok(Self { device, source: Source::Dup { output, dup: RefCell::new(Some(dup)), lost: Cell::new(None) }, context, staging, area: area_box(left, top, width, height), origin: (rect.left, rect.top), width: width as usize, height: height as usize, clean: RefCell::new(Vec::new()) })
         }
     }
 
@@ -161,6 +164,14 @@ impl Capture {
                         };
                         let _ = d.ReleaseFrame();
                         let changed = result?;
+                        let mut clean = self.clean.borrow_mut();
+                        if changed {
+                            clean.clear();
+                            clean.extend_from_slice(pixels);
+                        } else if clean.len() == pixels.len() {
+                            pixels.copy_from_slice(&clean); // the pointer of the last frame is taken off before it is drawn at its new place
+                        }
+                        drop(clean);
                         self.pointer(pixels);
                         Ok(changed || info.LastMouseUpdateTime != 0)
                     }

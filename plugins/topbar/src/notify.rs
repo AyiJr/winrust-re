@@ -727,10 +727,6 @@ fn shot_app() -> App {
     }
 }
 
-fn screenshots_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots")
-}
-
 /// The picker or PrtSc took a screenshot: the file `name` in Pictures\Screenshots (when it was saved) and/or the clipboard. `size`
 /// is the picture's size in pixels; `preview` a picture file to show when nothing was saved.
 pub fn screenshot_done(name: Option<&str>, size: Option<(u32, u32)>, copied: bool, preview: Option<String>) {
@@ -745,7 +741,7 @@ pub fn screenshot_done(name: Option<&str>, size: Option<(u32, u32)>, copied: boo
     };
     let _ = copied;
     let mut n = Note::new(shot_app(), title, body);
-    let file = name.map(|n| screenshots_dir().join(n)).filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned());
+    let file = name.map(|n| crate::shot::screenshots_dir().join(n)).filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned());
     if let Some(p) = file.clone().or(preview) {
         n = n.image(p);
     }

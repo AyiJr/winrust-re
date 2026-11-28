@@ -227,6 +227,7 @@ thread_local! {
     static LEND_MSG: Cell<u32> = const { Cell::new(0) }; // Explorer is being lent for a Windows Settings page (common::settings)
     static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
     static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) }; // explorer's taskbar we registered with
+    static SYNC_PENDING: Cell<bool> = const { Cell::new(false) }; // a SYNC_BARS is posted and not yet handled (one per burst of WM_DPICHANGED)
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
     static JL_KEY: Cell<Option<i32>> = const { Cell::new(None) }; // the app button whose jump list was opened last
@@ -380,10 +381,20 @@ unsafe fn set_state(hwnd: HWND, state: usize) {
     SHAppBarMessage(ABM_SETSTATE, &mut ab);
 }
 
-/// Hides the real taskbar and sets it to auto-hide so Windows gives its work-area strip back.
+/// Hides the real taskbars (every monitor's) and sets them to auto-hide so Windows gives their work-area strips back. Only a
+/// taskbar that is shown is hidden, and the mode is set only when it is not auto-hide already: doing both on every pass made
+/// Explorer lay its taskbars out and show them again, and the pass came again for the show (see `win_event`).
 unsafe fn hide_taskbar() {
-    set_state(tray()[0], ABS_AUTOHIDE as usize);
-    for t in tray().into_iter().filter(|t| !t.is_null()) {
+    let first = tray()[0];
+    if !first.is_null() {
+        let mut ab: APPBARDATA = zeroed();
+        ab.cbSize = size_of::<APPBARDATA>() as u32;
+        ab.hWnd = first;
+        if autohide_needed(SHAppBarMessage(ABM_GETSTATE, &mut ab)) {
+            set_state(first, ABS_AUTOHIDE as usize);
+        }
+    }
+    for t in taskbar_windows().into_iter().filter(|&t| IsWindowVisible(t) != 0) {
         ShowWindow(t, SW_HIDE);
     }
 }
@@ -422,7 +433,7 @@ unsafe fn remember_taskbar_state() -> usize {
 
 unsafe fn show_taskbar(state: usize) {
     set_state(tray()[0], state);
-    for t in tray().into_iter().filter(|t| !t.is_null()) {
+    for t in taskbar_windows() {
         ShowWindow(t, SW_SHOWNA);
     }
 }
@@ -449,7 +460,7 @@ unsafe fn taskman_sync(bar: HWND) {
 
 // explorer re-shows its taskbar on hover / restart; hide it again
 unsafe fn hide_taskbar_if_shown() {
-    if tray().into_iter().any(|t| !t.is_null() && IsWindowVisible(t) != 0) {
+    if taskbar_windows().into_iter().any(|t| IsWindowVisible(t) != 0) {
         hide_taskbar();
     }
 }
@@ -471,14 +482,30 @@ unsafe fn place(hwnd: HWND) {
     redraw(hwnd);
 }
 
-/// ABN_POSCHANGED: another appbar moved. The main bar is put again as it always was (that also gives the work area back after
-/// Explorer touched it); another bar only if its strip would now be elsewhere: every `ABM_SETPOS` tells the other appbars, and
-/// with a bar on each monitor they would otherwise answer each other for ever.
+/// ABN_POSCHANGED: another appbar moved. A bar is put again only if its strip would now be elsewhere or Explorer touched the
+/// work area of its monitor (see `bars::place_needed`): every `ABM_SETPOS` tells the other appbars, and the main bar used to place
+/// itself on every notice, so that Explorer's taskbar showing and hiding on the same monitor (it does for some seconds at
+/// sign-in) made each bar set the work area, repaint and tell Explorer again, over and over. What is still due after a burst of
+/// `bars::PLACE_BURST` placings in a second waits for timer 13.
 unsafe fn place_if_moved(hwnd: HWND) {
-    if let Some(bar) = bars::of(hwnd)
-        && (bar.main || query_strip(&bar).1 != bar.strip.get())
-    {
+    let Some(bar) = bars::of(hwnd) else { return };
+    let mon = bar.mon.get();
+    let held = bar.strip.get();
+    let want = bars::work_rect(mon.rect, i18n::style::side(), held);
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let now = if GetMonitorInfoW(mon.id as HMONITOR, &mut mi) != 0 { (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) } else { want };
+    if !bars::place_needed(query_strip(&bar).1, held, now, want) {
+        // nothing moved: only the bar's place in front of Explorer's taskbar may need asking again
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        return;
+    }
+    let (span, ok) = bars::place_budget(bar.placed.get(), now_ms());
+    if ok {
+        bar.placed.set(span);
         place(hwnd);
+    } else {
+        SetTimer(hwnd, 13, bars::PLACE_SPAN_MS as u32, None);
     }
 }
 
@@ -1499,6 +1526,15 @@ unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HW
     if ev == 0x0017 || ev == 0x8001 { snapshots::remove(w as isize); }
     let bar = BAR.load(Relaxed) as HWND;
     if bar.is_null() {
+        return;
+    }
+    // Explorer's own taskbars (shown for some seconds at sign-in, one per monitor) are no button: a show is undone at once, so the
+    // taskbar over the bar is on screen for one frame, not until the next timer; the hide that follows (ours) and the rest are
+    // not worth a window refresh, which is what kept this loop turning with every show and hide of them.
+    if matches!(ev, 0x8000 | 0x8002 | 0x8003 | 0x8017 | 0x8018) && is_taskbar(w) {
+        if matches!(ev, 0x8000 | 0x8002) {
+            hide_taskbar_if_shown();
+        }
         return;
     }
     let known = || BTNS.with_borrow(|b| b.iter().any(|b| b.wins.contains(&w)));
@@ -2573,6 +2609,11 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             }
         }
+        WM_TIMER if wp == 13 => {
+            // the placing that `place_if_moved` held back: looked at again, with a new budget
+            KillTimer(hwnd, 13);
+            place_if_moved(hwnd);
+        }
         WM_TIMER if wp == 12 => peek_tick(hwnd),
         WM_TIMER if wp == 9 => preview_tick(hwnd),
         WM_TIMER if wp == 10 => reopen(hwnd),
@@ -2745,8 +2786,16 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_DISPLAYCHANGE if hwnd == BAR.load(Relaxed) as HWND => bars::sync(),
         WM_DISPLAYCHANGE => {}
         // a bar's monitor changed its scale: said to the main bar by another message, so that no bar is taken down inside its own handler
-        WM_DPICHANGED => _ = PostMessageW(BAR.load(Relaxed) as HWND, SYNC_BARS, 0, 0),
-        SYNC_BARS => bars::sync(),
+        // (every monitor's scale comes as one of these when the displays start up at sign-in: one sync answers them all)
+        WM_DPICHANGED => {
+            if !SYNC_PENDING.replace(true) && PostMessageW(BAR.load(Relaxed) as HWND, SYNC_BARS, 0, 0) == 0 {
+                SYNC_PENDING.set(false);
+            }
+        }
+        SYNC_BARS => {
+            SYNC_PENDING.set(false);
+            bars::sync();
+        }
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {

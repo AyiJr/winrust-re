@@ -16,6 +16,45 @@ pub(crate) unsafe fn tray() -> [HWND; 2] {
     [find_other("Shell_TrayWnd"), find_other("Shell_SecondaryTrayWnd")]
 }
 
+/// The window classes of Explorer's taskbars: the primary monitor's, and one secondary taskbar for each other monitor.
+const TASKBAR_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+
+pub(crate) fn is_taskbar_class(class: &str) -> bool {
+    TASKBAR_CLASSES.contains(&class)
+}
+
+/// Every window of Explorer's taskbars, one per monitor (`tray()` finds the first of each class only, which left the taskbars of a
+/// third monitor on screen over its bar).
+pub(crate) unsafe fn taskbar_windows() -> Vec<HWND> {
+    let mut v = Vec::new();
+    for class in TASKBAR_CLASSES {
+        let (c, mut h) = (wide(class), null_mut());
+        for _ in 0..16 {
+            h = FindWindowExW(null_mut(), h, c.as_ptr(), null());
+            if h.is_null() {
+                break;
+            }
+            if h != HOST.get() {
+                v.push(h);
+            }
+        }
+    }
+    v
+}
+
+/// The window is one of Explorer's taskbars (a class name, not a button of the bar).
+pub(crate) unsafe fn is_taskbar(w: HWND) -> bool {
+    let mut cls = [0u16; 32];
+    let n = GetClassNameW(w, cls.as_mut_ptr(), 32).max(0) as usize;
+    w != HOST.get() && is_taskbar_class(&String::from_utf16_lossy(&cls[..n]))
+}
+
+/// Whether Explorer's taskbar mode (the `ABM_GETSTATE` answer) still has to be set to auto-hide. Setting it on every pass told
+/// every appbar (`ABN_STATECHANGE`) and made Explorer lay its taskbars out each time, so it is set only when it is not ours yet.
+pub(crate) fn autohide_needed(state: usize) -> bool {
+    state & ABS_AUTOHIDE as usize == 0
+}
+
 /// Tells every app to re-register its tray icon with whichever Shell_TrayWnd is found first.
 pub(crate) unsafe fn announce() {
     PostMessageW(HWND_BROADCAST, RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), 0, 0);
@@ -311,6 +350,15 @@ mod tests {
         assert_eq!(rect_reply(1, (100, 200, 300, 400)), 100 | 200 << 16);
         assert_eq!(rect_reply(2, (100, 200, 300, 400)), 300 | 400 << 16);
         assert_eq!(rect_reply(1, (-5, 2, 0, 0)), 0xfffb | 2 << 16);
+    }
+
+    #[test]
+    fn every_explorer_taskbar_is_one_and_the_auto_hide_mode_is_set_only_when_it_is_not_ours() {
+        assert!(is_taskbar_class("Shell_TrayWnd") && is_taskbar_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_taskbar_class("topbar") && !is_taskbar_class("topbar_extra") && !is_taskbar_class("Progman"));
+        assert!(autohide_needed(ABS_ALWAYSONTOP as usize), "the user's own mode: ours is to be set");
+        assert!(autohide_needed(0));
+        assert!(!autohide_needed(ABS_AUTOHIDE as usize) && !autohide_needed((ABS_AUTOHIDE | ABS_ALWAYSONTOP) as usize));
     }
 
     #[test]

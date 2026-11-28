@@ -8,7 +8,7 @@
 //! `kind` 2..4 does nothing to app windows. It is looked up at run time: where it is missing, nothing happens.
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
 
 /// How long the pointer rests on the button before the peek starts (the mockup's `setTimeout(..., 550)`).
@@ -60,7 +60,12 @@ fn wide(s: &str) -> Vec<u16> {
 fn activate_fn() -> Option<Activate> {
     // SAFETY: a lookup by ordinal; the signature is the one measured in the module comment.
     unsafe {
-        let m = LoadLibraryW(wide("dwmapi.dll").as_ptr());
+        // dwmapi is in the process already (the bar's windows use it): looked up without taking a new reference on every peek
+        let name = wide("dwmapi.dll");
+        let mut m = GetModuleHandleW(name.as_ptr());
+        if m.is_null() {
+            m = LoadLibraryW(name.as_ptr());
+        }
         if m.is_null() {
             return None;
         }
