@@ -322,6 +322,41 @@ fn btn_at(key: i32) -> Option<(Option<usize>, Vec<HWND>, HICON)> {
     BTNS.with_borrow(|v| v.get(bb.idx).map(|x| (x.pin, bb.wins, x.icon)))
 }
 
+/// A pinned app button held with the left button: dragging it over another pinned button moves it there (#73). The click is
+/// done when the button comes up without a drag.
+struct ButtonDrag {
+    pin: usize, // the pin's place in PINS now (it changes as the button moves)
+    start: (i32, i32),
+    moved: bool,
+}
+
+thread_local! {
+    static BUTTON_DRAG: RefCell<Option<ButtonDrag>> = const { RefCell::new(None) };
+}
+
+/// Where `from` goes when it is moved to `to`: the others shift by one. false when nothing moves.
+fn move_item<T>(items: &mut [T], from: usize, to: usize) -> bool {
+    if from >= items.len() || to >= items.len() || from == to {
+        return false;
+    }
+    if from < to { items[from..=to].rotate_left(1) } else { items[to..=from].rotate_right(1) }
+    true
+}
+
+/// The pin behind app button `key` of the bar being served, if it is a pinned one.
+fn pin_of_key(key: i32) -> Option<usize> {
+    btn_at(key).and_then(|b| b.0)
+}
+
+/// Moves pin `from` to the place of pin `to`, keeps the order and lays the buttons out again.
+fn reorder_pins(from: usize, to: usize) -> bool {
+    if !PINS.with_borrow_mut(|p| move_item(p, from, to)) {
+        return false;
+    }
+    refresh_buttons();
+    true
+}
+
 /// Where a bar element is, for the panel that belongs to it (`NONE`: the bar as a whole), in device pixels with the bar at rest.
 unsafe fn anchor(key: i32) -> Option<ui::panel::Anchor> {
     anchor_of(&*bars::cur()?, key)
@@ -2712,6 +2747,26 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_MOUSEMOVE => {
             let Some(bar) = bars::of(hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
             let h = hit(&bar, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+            // a pinned button is being dragged: it follows the pointer over the other pinned buttons (a gap or another kind of
+            // button leaves it where it is)
+            let dragging = BUTTON_DRAG.with_borrow_mut(|d| {
+                let d = d.as_mut()?;
+                let (px, py) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+                if (px - d.start.0).abs() >= bar.dp(4.0) || (py - d.start.1).abs() >= bar.dp(4.0) {
+                    d.moved = true;
+                }
+                d.moved.then_some(d.pin)
+            });
+            if let Some(pin) = dragging {
+                if let Some(to) = pin_of_key(h).filter(|&to| to != pin)
+                    && reorder_pins(pin, to)
+                {
+                    BUTTON_DRAG.with_borrow_mut(|d| d.iter_mut().for_each(|d| d.pin = to));
+                }
+                hide_tip(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             let before = bar.hot.replace(h);
@@ -2770,6 +2825,16 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if h != NONE {
                 press(h);
             }
+            if msg == WM_LBUTTONDOWN
+                && h >= 1
+                && let Some(pin) = pin_of_key(h)
+            {
+                // held, not clicked yet: it is a click when it comes up without a drag
+                BUTTON_DRAG.set(Some(ButtonDrag { pin, start: (px, py), moved: false }));
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             if h == NONE && msg == WM_RBUTTONDOWN {
                 // right click on an empty spot
                 if let Some(a) = menus::anchor_at(x) {
@@ -2781,6 +2846,27 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 click(h, msg == WM_LBUTTONDOWN, msg == WM_MBUTTONDOWN);
             }
             InvalidateRect(hwnd, null(), 0);
+        }
+        WM_LBUTTONUP => {
+            if let Some(drag) = BUTTON_DRAG.take() {
+                ReleaseCapture();
+                if drag.moved {
+                    save_pin_order();
+                } else if let Some(bar) = bars::of(hwnd) {
+                    // no drag: the click the press was holding back, if the pointer is still on the same button
+                    let h = hit(&bar, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+                    if h >= 1 && pin_of_key(h) == Some(drag.pin) {
+                        click(h, true, false);
+                    }
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        // the capture went elsewhere (a menu, another window): a button that was moved keeps its place
+        WM_CAPTURECHANGED => {
+            if BUTTON_DRAG.take().is_some_and(|d| d.moved) {
+                save_pin_order();
+            }
         }
         CALLBACK => {
             if wp == ABN_FULLSCREENAPP as usize {
@@ -3067,6 +3153,17 @@ mod tests {
         assert_eq!(super::bars::sane_edge(48, 1080), 48); // another bar below ours: stack above it
         assert_eq!(super::bars::sane_edge(540, 1080), 0); // half the screen (#106)
         assert_eq!(super::bars::sane_edge(-20, 1080), 0);
+    }
+
+    #[test]
+    fn a_dragged_pin_takes_the_place_it_is_dropped_on_and_the_others_shift() {
+        let mut pins = vec!['a', 'b', 'c', 'd'];
+        assert!(super::move_item(&mut pins, 0, 2));
+        assert_eq!(pins, ['b', 'c', 'a', 'd']);
+        assert!(super::move_item(&mut pins, 3, 0));
+        assert_eq!(pins, ['d', 'b', 'c', 'a']);
+        assert!(!super::move_item(&mut pins, 1, 1), "onto itself: nothing moves");
+        assert!(!super::move_item(&mut pins, 1, 4), "past the end: nothing moves");
     }
 
     #[test]
