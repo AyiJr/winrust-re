@@ -150,6 +150,10 @@ pub struct Terminal {
     /// What the items of the pane being drawn add to their ids: 0 for the focused pane, [`super::draw::OTHER`] for the other, whose
     /// items lie under the one item that gives it the keys (so the two panes' blocks never share a hover).
     pub ids: winrust_ui::frame::Id,
+    /// The find bar, while it is open.
+    pub find: Option<super::find::Find>,
+    /// Find tells capitals from small letters.
+    pub find_case: bool,
 }
 
 /// What a render runs once, on the window.
@@ -170,7 +174,7 @@ impl Terminal {
         let home = be.home().to_string_lossy().into_owned();
         let (cols, rows) = estimate_grid(win, DEFAULT_PX);
         let geo = Geo { cols, rows, cell: (DEFAULT_PX * 0.6, (DEFAULT_PX * 1.3 * LINE).round()), ..Geo::default() };
-        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None, menu_key: None, bar: Bar::default(), win, ids: 0 }
+        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None, menu_key: None, bar: Bar::default(), win, ids: 0, find: None, find_case: false }
     }
 
     /// How many columns and rows a pane `width` DIPs wide holds in this window, with the cell of the last frame.
@@ -273,6 +277,8 @@ impl Terminal {
     pub fn go_tab(&mut self, i: usize, cx: &mut Cx) {
         if i < self.tabs.len() && i != self.active {
             self.active = i;
+            // what was found was the other tab's, as in the design
+            self.find = None;
             self.active_at = winrust_ui::anim::now_ms();
             cx.invalidate();
         }
@@ -489,6 +495,10 @@ impl Terminal {
 
     /// Text to the program (typed, or what an IME composed).
     pub fn type_text(&mut self, s: &str, cx: &mut Cx) {
+        if self.finding() {
+            self.find_text(s, cx);
+            return;
+        }
         if !self.live_now() {
             self.compose_text(s, cx);
             return;
@@ -507,6 +517,11 @@ impl Terminal {
     pub fn press(&mut self, vk: u32, ctrl: bool, shift: bool, alt: bool, cx: &mut Cx) -> bool {
         if let Some(a) = super::actions::shortcut(vk, ctrl, shift, alt, self.alt_screen()) {
             self.run(a, cx);
+            return true;
+        }
+        if self.finding() {
+            // the field has the keys: what the window does not do itself is the field's, never the program's
+            self.find_key(vk, ctrl, shift, alt, cx);
             return true;
         }
         if self.tabs.get(self.active).is_some_and(Tab::split)
@@ -568,10 +583,18 @@ impl Terminal {
             Action::NextTab if !self.tabs.is_empty() => self.go_tab((self.active + 1) % self.tabs.len(), cx),
             Action::PrevTab if !self.tabs.is_empty() => self.go_tab((self.active + self.tabs.len() - 1) % self.tabs.len(), cx),
             Action::GoTab(i) => self.go_tab(i, cx),
+            Action::Copy if self.finding() => {
+                let text = self.find.as_ref().map(|f| f.tf.selected_text().to_owned()).unwrap_or_default();
+                if !text.is_empty() {
+                    self.be.set_clipboard(&text);
+                }
+            }
+            Action::Paste if self.finding() => self.find_paste(cx),
             Action::Copy => {
                 self.copy(cx);
             }
             Action::Paste => self.paste(cx),
+            Action::Find => self.open_find(cx),
             Action::Zoom(d) => self.zoom(d, cx),
             Action::ScrollPage(d) if !self.live_now() => self.flow_page(d, cx),
             Action::ScrollTop if !self.live_now() => self.flow_edge(true, cx),

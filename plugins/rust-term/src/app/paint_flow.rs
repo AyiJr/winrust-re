@@ -14,6 +14,7 @@ use super::flow::{Row, State};
 use super::layout::{self, BLOCK_TOP, BLOCK_X, CMD_MIN, HEAD_H, MARK_COL, MORE_H, Metrics, PAD_SIDE, SUG_H};
 use super::look::{self, AMBER, RED, RED_BAR, YEL};
 use super::model::{OutArea, Terminal};
+use super::paint_find::PAD_FIND;
 use super::select::Pos;
 use super::paint_text::{cells_of, mono_line};
 use crate::vt::grid::Cell;
@@ -86,16 +87,35 @@ impl Terminal {
     /// The blocks of the current pane in `area` (the pane's top down to the composer).
     pub fn paint_flow(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect) {
         let (cell, px, home, cols) = (self.geo.bcell, self.px, self.home.clone(), usize::from(self.geo.cols));
+        let find_k = self.find_shown(f);
         let a = self.active;
         let Some(tab) = self.tabs.get_mut(a) else { return };
         let pane = tab.pane_mut();
         let bw = area.w - 2.0 * PAD_SIDE;
         let cmd_cols = (((bw - 2.0 * BLOCK_X - MARK_COL - CMD_RESERVE) / cell.0).floor().max(8.0)) as usize;
         let rows = pane.rows(&home);
-        let (items, total) = layout::layout(&rows, &Metrics { lh: cell.1, cmd_cols });
+        let (mut items, mut total) = layout::layout(&rows, &Metrics { lh: cell.1, cmd_cols });
+        // the find bar stands over the top of the pane: the blocks begin lower while it is open
+        let pad = PAD_FIND * find_k;
+        if pad > 0.0 {
+            for it in &mut items {
+                it.top += pad;
+                if let Some(h) = it.head.as_mut() {
+                    *h += pad;
+                }
+            }
+            total += pad;
+        }
         let mut sc = std::mem::take(&mut pane.flow.scroll);
         sc.set_extent(total, area.h);
-        if let Some(key) = pane.flow.reveal.take() {
+        if let Some((key, line)) = pane.flow.reveal_line.take() {
+            // the find bar's current match, in the middle of the view as the design's `scrollIntoView({block: 'center'})`
+            if let Some(it) = items.iter().find(|it| rows[it.row].key == key) {
+                let k = (line.saturating_sub(rows[it.row].first) as usize).min(it.shown.saturating_sub(1));
+                let y = it.out_top() + k as f32 * cell.1;
+                sc.scroll_to(y - (area.h - cell.1) / 2.0, f.now);
+            }
+        } else if let Some(key) = pane.flow.reveal.take() {
             if let Some(it) = items.iter().find(|it| rows[it.row].key == key) {
                 let top = it.head.unwrap_or(it.top);
                 sc.ensure_visible(top, it.top + it.h - top, f.now);
@@ -135,7 +155,7 @@ impl Terminal {
 
         if let Some(cwd) = welcome {
             f.item(ID_FLOW + self.ids, area);
-            self.paint_welcome(c, f, area, &profile, &cwd, ready);
+            self.paint_welcome(c, f, Rect::new(area.x, area.y + pad, area.w, area.h - pad), &profile, &cwd, ready);
             sc.set_extent(0.0, area.h);
             self.tabs[a].flow.scroll = sc;
             return;
@@ -274,11 +294,14 @@ impl Terminal {
         for (k, l) in lines.iter().enumerate() {
             if let Some(cells) = l {
                 let y = base + k as f32 * cell.1;
+                let line = if own { k as u64 } else { r.first + k as u64 };
                 super::grid::paint_backgrounds(c, cells, text_x, y, cell);
                 if !own {
-                    super::grid::paint_selection(c, text.span, r.first + k as u64, text.cols, (text_x, y), cell, sel_fill);
+                    super::grid::paint_selection(c, text.span, line, text.cols, (text_x, y), cell, sel_fill);
                 }
+                self.paint_found(c, r.key, line, cells, text_x, y, cell, false);
                 self.paint_row(c, cells, text_x, y, cell);
+                self.paint_found(c, r.key, line, cells, text_x, y, cell, true);
             }
         }
         if let Some((line, col)) = r.cursor

@@ -9,6 +9,7 @@ use winrust_ui::widgets::scroll::{self, bar_id};
 use super::actions::Action;
 use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_DEMO, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PANE, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS, OTHER};
 use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, TAG_PICKER, Terminal};
+use super::paint_find::{ID_FIND_BAR, ID_FIND_CLOSE, ID_FIND_FIELD, ID_FIND_NEXT, ID_FIND_PREV};
 
 /// What a render opens before it takes the picture (the shell picker of the design).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,22 @@ impl App for Terminal {
             // the items of a pane without the keys lie under its own item: they are never what the pointer is on
             return;
         }
+        if (ID_FIND_BAR..=ID_FIND_CLOSE).contains(&id) {
+            // the find bar takes the keys; in its field the caret goes where the pointer is
+            let now = winrust_ui::anim::now_ms();
+            if let Some(fd) = self.find.as_mut() {
+                fd.typing = true;
+                if id == ID_FIND_FIELD && b == Button::Left {
+                    fd.tf.mouse_down(x, cx.mods.shift, now);
+                }
+            }
+            cx.invalidate();
+            return;
+        }
+        if let Some(fd) = self.find.as_mut() {
+            // a click anywhere else gives the keys back to the pane; the bar stays, with its marks
+            fd.typing = false;
+        }
         if (ID_PANE..ID_PANE + super::tab::MAX_PANES as Id).contains(&id) {
             // a pane that does not have the keys takes them, as the design's `onMouseDown` does
             self.focus_pane((id - ID_PANE) as usize, cx);
@@ -94,7 +111,12 @@ impl App for Terminal {
     }
 
     fn double(&mut self, id: Id, cx: &mut Cx) {
-        if id == ID_INPUT
+        if id == ID_FIND_FIELD
+            && let Some(fd) = self.find.as_mut()
+        {
+            fd.tf.select_word();
+            cx.invalidate();
+        } else if id == ID_INPUT
             && let Some(t) = self.tab_mut()
         {
             t.composer.tf.select_word();
@@ -106,7 +128,13 @@ impl App for Terminal {
     }
 
     fn drag(&mut self, id: Id, x: f32, y: f32, cx: &mut Cx) {
-        if id == bar_id(ID_FLOW) {
+        if id == ID_FIND_FIELD {
+            let now = winrust_ui::anim::now_ms();
+            if let Some(fd) = self.find.as_mut() {
+                fd.tf.mouse_drag(x, now);
+            }
+            cx.invalidate();
+        } else if id == bar_id(ID_FLOW) {
             let now = winrust_ui::anim::now_ms();
             if let Some(t) = self.tab_mut() {
                 scroll::bar_drag(&mut t.flow.scroll, y, now);
@@ -124,7 +152,11 @@ impl App for Terminal {
     }
 
     fn release(&mut self, id: Id, cx: &mut Cx) {
-        if id == bar_id(ID_FLOW) {
+        if id == ID_FIND_FIELD {
+            if let Some(fd) = self.find.as_mut() {
+                fd.tf.mouse_up();
+            }
+        } else if id == bar_id(ID_FLOW) {
             if let Some(t) = self.tab_mut() {
                 scroll::bar_up(&mut t.flow.scroll);
                 t.flow.follow = Terminal::at_end(&t.flow.scroll);
@@ -144,6 +176,17 @@ impl App for Terminal {
     }
 
     fn click(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
+        if id >= OTHER {
+            return;
+        }
+        if b == Button::Left && matches!(id, ID_FIND_PREV | ID_FIND_NEXT | ID_FIND_CLOSE) {
+            match id {
+                ID_FIND_PREV => self.find_step(-1, cx),
+                ID_FIND_NEXT => self.find_step(1, cx),
+                _ => self.close_find(cx),
+            }
+            return;
+        }
         if id >= ID_BLOCK {
             let (i, part) = (((id - ID_BLOCK) / 8) as usize, ((id - ID_BLOCK) % 8) as usize);
             let Some(&key) = self.geo.keys.get(i) else { return };

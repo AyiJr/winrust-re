@@ -12,6 +12,8 @@ pub enum Action {
     Split,
     /// The pane this many places to the right (negative: left) takes the keys.
     Pane(i8),
+    /// The find bar (Ctrl+F in the block view, Ctrl+Shift+F anywhere).
+    Find,
     NextTab,
     PrevTab,
     /// The tab at this place (Alt+1 ..), counted from 0.
@@ -40,6 +42,7 @@ impl Action {
             Action::Split => "Ctrl+Shift+D".into(),
             Action::Pane(d) if d < 0 => "Alt+\u{2190}".into(),
             Action::Pane(_) => "Alt+\u{2192}".into(),
+            Action::Find => "Ctrl+F".into(),
             Action::NextTab => "Ctrl+Tab".into(),
             Action::PrevTab => "Ctrl+Shift+Tab".into(),
             Action::GoTab(i) => format!("Alt+{}", i + 1),
@@ -68,6 +71,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool, alt_screen: bool) -
             _ if letter('T') => Some(Action::NewTab(None)),
             _ if letter('W') => Some(Action::ClosePane),
             _ if letter('D') => Some(Action::Split),
+            _ if letter('F') => Some(Action::Find),
             _ if letter('C') => Some(Action::Copy),
             _ if letter('V') => Some(Action::Paste),
             _ if letter('A') => Some(Action::SelectAll),

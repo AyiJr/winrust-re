@@ -11,9 +11,9 @@ use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 23] = [
+pub const STATES: [&str; 26] = [
     "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help", "split",
-    "split-live",
+    "split-live", "find", "find-none", "find-live",
 ];
 
 const BEL: &str = "\x07";
@@ -316,6 +316,27 @@ pub fn build(state: &str) -> Terminal {
                 }
             }));
         }
+        "find-live" => {
+            // a shell that writes none of our marks is a classic terminal: the bar looks through its screen and its history
+            t.open_tab(Some(2), Some(PathBuf::from(REPO)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                let mut s = format!("{REPO}>cargo build\r\n");
+                for i in 0..60 {
+                    s += &format!("   {} crate-{i:02} v0.1.0\r\n", green("Compiling"));
+                    if i % 17 == 5 {
+                        s += &format!("{}: unused import: `std::fmt` in crate-{i:02}\r\n", yellow("warning"));
+                    }
+                }
+                s += &format!("    {} `release` profile [optimized] target(s) in 41.20s\r\n{REPO}>", green("Finished"));
+                f.feed(0, s.as_bytes());
+                f.tick(super::pane::INTEGRATION_WAIT_MS);
+                let mut cx = Cx::default();
+                t.output_all(&mut cx);
+                t.open_find(&mut cx);
+                t.find_text("warning", &mut cx);
+                t.find_step(1, &mut cx);
+            }));
+        }
         "failed" => {
             *fake.fail.lock().unwrap_or_else(|e| e.into_inner()) = Some("The system cannot find the file specified. (os error 2)".into());
             t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
@@ -353,6 +374,11 @@ pub fn build(state: &str) -> Terminal {
                     "selected" => {
                         t.compose_key(0x26, true, false, false, &mut cx);
                         t.compose_key(0x26, true, false, false, &mut cx);
+                    }
+                    // the design's "Find in output": `main` found twice in the first block's output
+                    "find" | "find-none" => {
+                        t.open_find(&mut cx);
+                        t.find_text(if st == "find" { "main" } else { "tokio" }, &mut cx);
                     }
                     _ => {}
                 }

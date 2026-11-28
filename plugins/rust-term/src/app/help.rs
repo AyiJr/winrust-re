@@ -19,6 +19,7 @@ const KEYS: &[(&str, &str)] = &[
     ("\u{2192}", "take the grey suggestion"),
     ("Ctrl+R", "search what you ran"),
     ("Ctrl+\u{2191} \u{2193}", "select a block; Enter runs it again"),
+    ("Ctrl+F", "find in the output"),
     ("Ctrl+L", "clear the blocks"),
     ("Ctrl+C", "stop what runs"),
 ];

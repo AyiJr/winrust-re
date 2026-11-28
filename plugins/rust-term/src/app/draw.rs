@@ -133,6 +133,12 @@ impl Terminal {
                 }
             }
         }
+        // the matches of the find bar follow the focused pane and what it shows
+        if self.find.is_some() {
+            self.refresh_find();
+        } else {
+            f.tween(super::paint_find::ID_FIND_BAR, 3, 0.0, 0, SPRING);
+        }
         let focus = self.tabs.get(self.active).map_or(0, |t| t.focus);
         let split = panes.len() > 1;
         for (i, r) in panes.iter().enumerate() {
@@ -215,6 +221,9 @@ impl Terminal {
         } else {
             self.paint_flow(c, f, Rect::new(r.x, r.y, r.w, (r.h - COMPOSER_H).max(40.0)));
             self.paint_composer(c, f, r, split);
+        }
+        if self.ids == 0 && self.find.is_some() {
+            self.paint_find_bar(c, f, r);
         }
     }
 

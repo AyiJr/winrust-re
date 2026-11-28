@@ -119,7 +119,9 @@ impl Terminal {
                 let abs = shot.top + r as u64;
                 paint_backgrounds(c, cells, view.x, y, cell);
                 paint_selection(c, shot.span, abs, cols, (view.x, y), cell, sel_fill);
+                self.paint_found(c, 0, abs, cells, view.x, y, cell, false);
                 self.paint_row(c, cells, view.x, y, cell);
+                self.paint_found(c, 0, abs, cells, view.x, y, cell, true);
             }
         });
 

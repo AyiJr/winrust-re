@@ -25,6 +25,7 @@ pub mod composer;
 pub mod demo;
 pub mod draw;
 pub mod events;
+pub mod find;
 pub mod flow;
 pub mod grid;
 pub mod help;
@@ -34,6 +35,7 @@ pub mod layout;
 pub mod look;
 pub mod model;
 pub mod paint_composer;
+pub mod paint_find;
 pub mod paint_flow;
 pub mod paint_text;
 pub mod pane;
@@ -45,6 +47,8 @@ pub mod suggest;
 pub mod tab;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_find;
 #[cfg(test)]
 mod tests_panes;
 
