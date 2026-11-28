@@ -301,14 +301,15 @@ pub fn spawn_as_user(exe: &std::path::Path, args: &[String]) -> std::io::Result<
 /// that never shows a Store app (Settings stays a blue splash, its window cloaked): only the last resort.
 pub fn start_shell_explorer() -> std::io::Result<()> {
     use std::{os::windows::process::CommandExt, process::Command};
-    let explorer = std::path::Path::new(r"C:\Windows\explorer.exe");
+    let explorer = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe");
+    let explorer = explorer.as_path();
     if !elevated() {
         return Command::new(explorer).spawn().map(|_| ());
     }
     if spawn_as_user(explorer, &[]).is_ok() {
         return Ok(());
     }
-    Command::new("runas.exe").args(["/trustlevel:0x20000", r"C:\Windows\explorer.exe"]).creation_flags(0x0800_0000).status().map(|_| ())
+    Command::new("runas.exe").args(["/trustlevel:0x20000"]).arg(explorer).creation_flags(0x0800_0000).status().map(|_| ())
 }
 
 #[cfg(test)]

@@ -219,7 +219,16 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
     }
-    let _ = run("powershell", &["-NoProfile", "-Command", r#"if (-not (Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { $_.CommandLine -match '(?i)explorer\.exe"?(\s+/NoUACCheck)?\s*$' })) { runas /trustlevel:0x20000 C:\Windows\explorer.exe }"#]);    // The shell is handed back either way. A failed AutoRestartShell write, folder import or service restore keeps the folder (it is what marks the
+    // The shell Explorer back with the user's normal token (an elevated installer must not hand it admin rights; rs-shell is gone
+    // by now, so this is mostly the restricted-token fallback inside), from %SystemRoot%, and up before anything is deleted.
+    if winrust_common::proc::shell_explorers().is_empty() {
+        let started = winrust_common::proc::start_shell_explorer().map_err(|e| e.to_string());
+        let up = started.is_ok() && (0..20).any(|_| { std::thread::sleep(std::time::Duration::from_millis(500)); !winrust_common::proc::shell_explorers().is_empty() });
+        if !up {
+            failed.push(t!("Explorer не запустился", "Explorer did not start", ja: "エクスプローラーを起動できませんでした", pt: "o Explorer não iniciou", zh: "Explorer 未能启动").to_string());
+        }
+    }
+    // The shell is handed back either way. A failed AutoRestartShell write, folder import or service restore keeps the folder (it is what marks the
     // plugin installed, and it holds the .reg backups) and the saved state, so the uninstall can be repeated: deleting them would
     // lose the other file manager's verbs for good and leave Windows' shell recovery switched off.
     for e in [r, services].into_iter().filter_map(Result::err).rev() {
