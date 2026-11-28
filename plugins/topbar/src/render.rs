@@ -1,10 +1,11 @@
 //! `topbar --render <file.png> [classic|floating|dock] [bottom|left|right] [0|1|2] [hover=<element>] [press=<element>]
-//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [tray=2] [apps=8]`
+//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [tray=2] [apps=8] [drag=<app>,<app>,<t>]`
 //!
 //! Draws one frame of the bar through the same renderer as the real one, with the mockup's fake buttons (8 apps, the focused
 //! one lit), onto a plain backdrop, and writes the strip around it to a PNG. It never touches the system taskbar and creates
 //! no window, so it is safe to run next to the user's desktop. `<element>` is a name (gear, search, taskview, start, chevron,
 //! lang, wifi, volume, battery, restart, power, clock) or the number of an app button (1..).
+//! `drag=<app>,<app>,<t>` shows an app button (0..) picked up and carried `t` (0..1) of the way to another's place.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -162,6 +163,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let mut rec_time = None::<String>;
     let mut desk_on = false; // `deskon`: the windows are away, the show-desktop button is lit
     let (mut second, mut same) = (false, false); // a bar on another monitor (1920x1080): the lighter one, or with `same` the whole one
+    let mut drag = None::<(usize, usize, f32)>; // `drag=<app>,<app>,<t>`: an app button carried `t` (0..1) of the way to another's place
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
@@ -174,6 +176,10 @@ pub(crate) unsafe fn render(args: &[String]) {
             Some(("apps", v)) => n_apps = v.parse().unwrap_or(8),
             Some(("unread", v)) => unread = v.parse().unwrap_or(0),
             Some(("rec", v)) => rec_time = Some(v.to_string()),
+            Some(("drag", v)) => {
+                let n: Vec<f32> = v.split(',').filter_map(|n| n.parse().ok()).collect();
+                drag = (n.len() == 3).then(|| (n[0] as usize, n[1] as usize, n[2]));
+            }
             _ => match a.as_str() {
                 "dnd" => dnd = true,
                 "deskon" => desk_on = true,
@@ -202,7 +208,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();
     let screen = if second { (1920.0, 1080.0) } else { (1440.0, 900.0) };
     let (sw, sh) = ((screen.0 * scale).round() as i32, (screen.1 * scale).round() as i32);
-    let view = barui::View {
+    let mut view = barui::View {
         style,
         side,
         size,
@@ -239,8 +245,21 @@ pub(crate) unsafe fn render(args: &[String]) {
         task: open == "taskview",
         jump: None,
         hidden: false,
+        drag: None,
     };
     bar.frame(&view, &still);
+    // a drag under way: the button is where the pointer has carried it, and the list is already in the order a drop would
+    // leave (the bar reorders it as the button passes the others)
+    let carried = drag.filter(|d| d.0 < view.apps.len() && d.1 < view.apps.len()).and_then(|(from, to, t)| {
+        let mid = |i: usize| bar.layout().center_of(i as i32 + 1).map(|c| if side == Side::Bottom { c.0 } else { c.1 });
+        let (a, b) = (mid(from)?, mid(to)?);
+        let pos = a + (b - a) * t;
+        let slot = (0..view.apps.len()).min_by(|&i, &j| (mid(i).unwrap_or(a) - pos).abs().total_cmp(&(mid(j).unwrap_or(a) - pos).abs()))?;
+        let app = view.apps.remove(from);
+        view.apps.insert(slot, app);
+        Some((slot as i32 + 1, pos))
+    });
+    let shown = barui::Live { drag: carried, ..shown };
     bar.frame(&view, &shown); // the targets are set here...
     let p = bar.frame(&view, &barui::Live { now: 110_000, ..shown }); // ...and reached here
 
