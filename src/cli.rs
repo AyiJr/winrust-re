@@ -99,6 +99,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         }
         // every installed plugin in table order (one UAC prompt for all); one that fails does not stop the rest
         ["update", "all"] => {
+            USE_DISK_PAYLOAD.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut failed = false;
             for i in (0..PLUGINS.len()).filter(|&i| PLUGINS[i].actions.is_some() && (PLUGINS[i].installed)()) {
                 match install_plugin(i) {
@@ -114,7 +115,10 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         ["update", n] => match find(n) {
             None => return { say(&tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")); 2 },
             Some(i) if !(PLUGINS[i].installed)() => return { say(&tf!("{n} не установлен (используйте install)", "{n} is not installed (use install)", ja: "{n} はインストールされていません (install を使用してください)", pt: "{n} não está instalado (use install)", zh: "{n} 未安装（请使用 install）")); 2 },
-            Some(i) => install_plugin(i),
+            Some(i) => {
+                USE_DISK_PAYLOAD.store(true, std::sync::atomic::Ordering::Relaxed);
+                install_plugin(i)
+            }
         },
         ["uninstall", n] => match find(n) {
             None => return { say(&tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")); 2 },

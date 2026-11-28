@@ -1,5 +1,5 @@
 // WinRust installer (plugin-launcher.exe): a window in the Obsidian design and a command line that install / remove the plugins.
-// The plugin exes are embedded (payload.txt, build.rs); payload\ next to this exe wins over them. Needs admin (see app.manifest).
+// The plugin exes are embedded (payload.txt, build.rs); `update` takes payload\ next to this exe over them. Needs admin (see app.manifest).
 //   main.rs     the plugin table (PLUGINS) and what the window's `Backend` does with it
 //   install/    what each plugin changes in the system and how it is undone
 //   cli.rs      the command line;  ui/  the window (a winrust-ui app: drawn with Direct2D, tested with no window)

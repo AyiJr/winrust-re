@@ -80,11 +80,18 @@ pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
+/// Only the `update` command (the developer path: the user asked for it by name) reads `payload\`. Any other run, a double-clicked
+/// installer included, uses the embedded copies: a normal user can create `payload\` next to an installer sitting in a folder they
+/// own, and the elevated installer would copy and run what is in it.
+pub(crate) static USE_DISK_PAYLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
 /// target\release layout) wins over the embedded copy. Trust level = the launcher exe's own folder. Two levels up only from
 /// target\release: from C:\Program Files\WinRust it would be C:\payload, which any user may create.
 pub(crate) fn disk_payload() -> Option<PathBuf> {
+    if !USE_DISK_PAYLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     let exe = env::current_exe().ok()?;
     let d = exe.parent()?;
     [Some(d.join("payload")), d.ends_with(r"target\release").then(|| d.join(r"..\..\payload"))].into_iter().flatten().find(|p| p.is_dir())
