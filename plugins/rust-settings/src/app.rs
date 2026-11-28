@@ -694,15 +694,15 @@ impl Settings {
         cx.invalidate();
     }
 
-    fn wifi_disconnect(&mut self, cx: &mut Cx) {
-        os().wifi_disconnect();
+    fn wifi_disconnect(&mut self, iface: &windows_sys::core::GUID, cx: &mut Cx) {
+        os().wifi_disconnect(iface);
         self.follow = Some(anim::now_ms() + FOLLOW_MS);
         self.open = None;
         cx.invalidate();
     }
 
-    fn wifi_forget(&mut self, profile: &str, cx: &mut Cx) {
-        os().wifi_forget(profile);
+    fn wifi_forget(&mut self, profile: &str, iface: &windows_sys::core::GUID, cx: &mut Cx) {
+        os().wifi_forget(profile, Some(iface));
         self.follow = Some(anim::now_ms() + FOLLOW_MS);
         self.open = None;
         cx.invalidate();
@@ -872,8 +872,8 @@ impl Settings {
             RenameCancel,
             WifiConnect(wifi::Net),
             Adapter(String),
-            Forget(String),
-            Disconnect,
+            Forget(String, windows_sys::core::GUID),
+            Disconnect(windows_sys::core::GUID),
             Hidden,
             WuToggle(String, bool),
             WuKb(String),
@@ -903,9 +903,9 @@ impl Settings {
             (Row::Item(_, _, cmd), P_CTL) if !line.busy && !(matches!(cmd, Cmd::BtPair(_)) && self.pairing.is_some()) => Do::Cmd(cmd.clone()),
             (Row::Adapter(a, _), P_BODY) => Do::Adapter(a.name.clone()),
             (Row::Wifi(..), P_BODY) => Do::Toggle,
-            (Row::Wifi(n, _), P_ACT) if n.connected => Do::Disconnect,
+            (Row::Wifi(n, _), P_ACT) if n.connected => Do::Disconnect(n.iface),
             (Row::Wifi(n, _), P_ACT) => Do::WifiConnect(n.clone()),
-            (Row::Wifi(n, _), p) if p == P_ACT + 1 => n.profile.clone().map_or(Do::Nothing, Do::Forget),
+            (Row::Wifi(n, _), p) if p == P_ACT + 1 => n.profile.clone().map_or(Do::Nothing, |p| Do::Forget(p, n.iface)),
             _ => Do::Nothing,
         };
         match act {
@@ -945,8 +945,8 @@ impl Settings {
                 toggle_adapter(&name);
                 self.read_page();
             }
-            Do::Forget(p) => self.wifi_forget(&p, cx),
-            Do::Disconnect => self.wifi_disconnect(cx),
+            Do::Forget(p, iface) => self.wifi_forget(&p, &iface, cx),
+            Do::Disconnect(iface) => self.wifi_disconnect(&iface, cx),
             Do::Hidden => self.connect_hidden(cx),
             Do::WuToggle(id, on) => {
                 crate::wupage::toggle(&id, on);
@@ -1467,7 +1467,7 @@ impl App for Settings {
                         self.give_up = None;
                         if reason != 0 {
                             if new {
-                                os().wifi_forget(&prof); // a wrong password is not kept: the next click asks again
+                                os().wifi_forget(&prof, None); // a wrong password is not kept: the next click asks again
                             }
                             self.say(tf!("Не удалось подключиться к «{}»: {}", "Could not connect to \"{}\": {}", ja: "「{}」に接続できませんでした: {}", pt: "Não foi possível conectar a \"{}\": {}", zh: "无法连接到“{}”：{}", ssid, wifi::reason_text(reason)), cx);
                         }

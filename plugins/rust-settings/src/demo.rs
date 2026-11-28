@@ -717,11 +717,11 @@ impl Os for Demo {
         self.note(format!("wifi_connect {profile}"));
         true
     }
-    fn wifi_disconnect(&self) -> bool {
+    fn wifi_disconnect(&self, _iface: &GUID) -> bool {
         self.note("wifi_disconnect");
         true
     }
-    fn wifi_forget(&self, profile: &str) -> bool {
+    fn wifi_forget(&self, profile: &str, _iface: Option<&GUID>) -> bool {
         self.note(format!("wifi_forget {profile}"));
         true
     }
