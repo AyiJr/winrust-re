@@ -55,6 +55,7 @@ impl Terminal {
             tab.composer.typed(s, ui);
             tab.flow.follow = true;
             tab.flow.sel = None;
+            tab.sel = None;
             self.composer_changed();
         } else if tab.running().is_some() {
             // a program that runs is answered
@@ -75,6 +76,19 @@ impl Terminal {
         let Some(tab) = self.tab() else { return false };
         let (ready, running) = (tab.ready(), tab.running().is_some());
         let plain = !ctrl && !shift && !alt;
+        // selected text of the output: Ctrl+C copies it (rather than stopping what runs), Escape lets go of it
+        if self.picked() {
+            if ctrl && !shift && !alt && vk == 0x43 {
+                return self.copy_picked(cx);
+            }
+            if plain && vk == input::VK_ESCAPE {
+                if let Some(t) = self.tab_mut() {
+                    t.sel = None;
+                }
+                cx.invalidate();
+                return true;
+            }
+        }
         // the keys of the view, whatever the shell is doing
         if plain && (vk == input::VK_PRIOR || vk == input::VK_NEXT) {
             self.flow_page(if vk == input::VK_PRIOR { -1 } else { 1 }, cx);
@@ -246,8 +260,12 @@ impl Terminal {
         cx.invalidate();
     }
 
-    /// Ctrl+C or the copy shortcut in the block view: the composer's selection, else the selected block's output.
+    /// Ctrl+C or the copy shortcut in the block view: the text selected in the output, else the composer's selection, else the selected
+    /// block's output.
     pub fn copy_composed(&mut self, cx: &mut Cx) -> bool {
+        if self.copy_picked(cx) {
+            return true;
+        }
         let Some(t) = self.tab() else { return false };
         let sel = t.composer.tf.selected_text().to_owned();
         if !sel.is_empty() {

@@ -81,6 +81,9 @@ pub struct Geo {
     pub rows: u16,
     /// The blocks in view as the last frame drew them, by the keys that name them: the items of a block are `ID_BLOCK + 8 * index + part`.
     pub keys: Vec<u64>,
+    /// Where the output of each of those blocks was drawn, for selecting its text with the mouse (`None`: no output, or lines the
+    /// terminal wrote itself).
+    pub outs: Vec<Option<OutArea>>,
     /// The input line: where its first character is (DIPs), the room it has.
     pub input: Rect,
     /// How many cells the input line is scrolled to the left (its caret is kept in view).
@@ -93,6 +96,15 @@ pub struct Geo {
     pub tabs: Vec<Rect>,
     pub new_tab: Rect,
     pub picker: Rect,
+}
+
+/// The output of a block on the window: its first line's top left corner and its width, the terminal line it starts at, how many lines
+/// are drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutArea {
+    pub r: Rect,
+    pub first: u64,
+    pub lines: usize,
 }
 
 pub struct Terminal {

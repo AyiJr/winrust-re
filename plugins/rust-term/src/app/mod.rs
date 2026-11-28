@@ -7,6 +7,7 @@
 //!   what the window keeps for it; `select`: the mouse selection of the live grid; `input`: keys and the mouse as a program reads them;
 //!   `actions`: what the shortcuts ask for;
 //! * the block view: `flow` (the blocks as they are shown), `layout` (where they go), `compose` (what the keys and clicks do to it),
+//!   `pick` (selecting the text of the output),
 //!   `composer` (the input line, its history and popup), `complete` (Tab), `suggest` ("Did you mean"), `help` (the terminal's own);
 //! * painting: `draw` (the frame and the caption), `paint_flow`, `paint_composer`, `paint_text`, `grid` (the live grid and the cells of
 //!   the output), `boxes`; `look`: the colours; `events`: the window's side (`winrust-ui`'s `App`);
@@ -36,6 +37,7 @@ pub mod paint_composer;
 pub mod paint_flow;
 pub mod paint_text;
 pub mod pane;
+pub mod pick;
 pub mod select;
 pub mod shells;
 pub mod states;

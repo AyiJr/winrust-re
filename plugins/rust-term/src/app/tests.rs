@@ -886,3 +886,36 @@ fn clear_and_cls_clear_the_blocks_without_the_shell() {
     assert!(w.t.rows_now().is_empty());
     assert_eq!(w.written(0), "echo x\r");
 }
+
+#[test]
+fn a_drag_over_the_output_selects_its_text_and_ctrl_c_copies_it_without_stopping_anything() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("echo two");
+    w.answer("echo two", "alpha beta\r\ngamma\r\n", 0);
+    w.enter("echo three");
+    w.answer("echo three", "delta\r\n", 0);
+    let rows = w.t.rows_now();
+    // where the last frame drew the two outputs: lines of 20 DIPs, cells of 10
+    w.t.geo.bcell = (10.0, 20.0);
+    w.t.geo.outs = vec![Some(OutArea { r: Rect::new(50.0, 100.0, 800.0, 40.0), first: rows[0].first, lines: 2 }), Some(OutArea { r: Rect::new(50.0, 200.0, 800.0, 20.0), first: rows[1].first, lines: 1 })];
+    let mut cx = Cx::default();
+    w.t.pick_down(0, 55.0, 105.0, false);
+    w.t.pick_drag(95.0, 125.0, &mut cx);
+    w.t.pick_up();
+    assert!(w.t.picked());
+    assert!(w.key(0x43, true, false));
+    assert_eq!(w.fake.clip.lock().unwrap().as_deref(), Some("alpha beta\ngamma"));
+    assert!(!w.t.picked(), "the selection is let go of once copied");
+    assert_eq!(w.written(0), "echo two\recho three\r", "Ctrl+C with text selected is a copy, not an interrupt");
+    // a drag that goes on into the next block stays in the one it began in
+    w.t.pick_down(0, 55.0, 105.0, false);
+    w.t.pick_drag(300.0, 210.0, &mut cx);
+    w.t.pick_up();
+    assert!(w.t.copy(&mut cx));
+    assert_eq!(w.fake.clip.lock().unwrap().as_deref(), Some("alpha beta\ngamma"), "not the shell's prompt and echo between the blocks");
+    // a click that does not move selects no text
+    w.t.pick_down(0, 55.0, 105.0, false);
+    w.t.pick_up();
+    assert!(!w.t.picked());
+}

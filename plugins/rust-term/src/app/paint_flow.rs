@@ -13,7 +13,8 @@ use super::draw::{ID_BLOCK, ID_FLOW, ID_START, spinner};
 use super::flow::{Row, State};
 use super::layout::{self, BLOCK_TOP, BLOCK_X, CMD_MIN, HEAD_H, MARK_COL, MORE_H, Metrics, PAD_SIDE, SUG_H};
 use super::look::{self, AMBER, RED, RED_BAR, YEL};
-use super::model::Terminal;
+use super::model::{OutArea, Terminal};
+use super::select::Pos;
 use super::paint_text::{cells_of, mono_line};
 use crate::vt::grid::Cell;
 
@@ -22,6 +23,13 @@ const BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-.01M6 21a3 3 0 1 0 0-.01M18 9c0 6
 const X_MARK: &str = "M7 7l10 10M17 7L7 17";
 const PAUSE: &str = "M7 5v14M17 5v14";
 const WARN: &str = "M12 4L2.8 20h18.4zM12 10v4M12 17h.01";
+
+/// The output lines of a block in view (`None` for a line out of view), the mouse's selection, the columns of the terminal.
+struct Text<'a> {
+    lines: &'a [Option<Vec<Cell>>],
+    span: Option<(Pos, Pos)>,
+    cols: usize,
+}
 
 /// The room the command leaves at the right of its first line for the time, the pill and the buttons.
 const CMD_RESERVE: f32 = 190.0;
@@ -100,7 +108,7 @@ impl Terminal {
         let view_y = sc.offset(f.now);
         let visible: Vec<usize> = (0..items.len()).filter(|&i| items[i].head.unwrap_or(items[i].top) + 40.0 >= view_y - 40.0 && items[i].top <= view_y + area.h + 40.0).collect();
         // the lines in view, copied under the lock for as short as it takes, and the shape of the cursor a program may show in its block
-        let (shape, shots): (u8, Vec<Vec<Option<Vec<Cell>>>>) = {
+        let (shape, span, shots): (u8, Option<(Pos, Pos)>, Vec<Vec<Option<Vec<Cell>>>>) = {
             let term = pane.term.lock().unwrap_or_else(|e| e.into_inner());
             let shots = visible
                 .iter()
@@ -118,7 +126,7 @@ impl Terminal {
                         .collect()
                 })
                 .collect();
-            (term.cursor_shape(), shots)
+            (term.cursor_shape(), pane.sel.filter(|s| !s.is_empty()).map(|s| s.span(&term)), shots)
         };
         self.geo.keys = visible.iter().map(|&i| rows[items[i].row].key).collect();
 
@@ -130,14 +138,17 @@ impl Terminal {
             return;
         }
         let me = &*self;
+        let mut outs = vec![None; visible.len()];
         scroll(c, f, ID_FLOW, area, &mut sc, total, |c, f, view| {
             for (vi, &i) in visible.iter().enumerate() {
                 let (it, r) = (&items[i], &rows[items[i].row]);
                 let id0 = ID_BLOCK + 8 * vi as Id;
                 let rect = Rect::new(area.x + PAD_SIDE, view.at(it.top), bw, it.h);
-                me.paint_block(c, f, view.r, rect, it, r, id0, sel == Some(r.key), &shots[vi], &profile, (cell, px, shape), view.at(it.head.unwrap_or(0.0)));
+                let text = Text { lines: &shots[vi], span, cols };
+                outs[vi] = me.paint_block(c, f, view.r, rect, it, r, id0, sel == Some(r.key), &text, &profile, (cell, px, shape), view.at(it.head.unwrap_or(0.0)));
             }
         });
+        self.geo.outs = outs;
         self.tabs[a].flow.scroll = sc;
     }
 
@@ -160,15 +171,17 @@ impl Terminal {
         c.fill(Rect::new(line, cy, (x + w - line).max(0.0), 1.0), 0.0, ink(0.06));
     }
 
-    /// One block. `rect` is the block's, `head_y` where its folder line is (when it has one).
+    /// One block. `rect` is the block's, `head_y` where its folder line is (when it has one). Returns where its output was drawn, when
+    /// its lines are the terminal's (so that the mouse can select them).
     #[allow(clippy::too_many_arguments)] // the frame, where, what, which items, and how it is drawn
-    fn paint_block(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, clip: Rect, rect: Rect, it: &layout::Item, r: &Row, id0: Id, selected: bool, lines: &[Option<Vec<Cell>>], profile: &Profile, font: ((f32, f32), f32, u8), head_y: f32) {
+    fn paint_block(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, clip: Rect, rect: Rect, it: &layout::Item, r: &Row, id0: Id, selected: bool, text: &Text<'_>, profile: &Profile, font: ((f32, f32), f32, u8), head_y: f32) -> Option<OutArea> {
         let (cell, px, shape) = font;
+        let lines = text.lines;
         if it.head.is_some() {
             Self::paint_head(c, r, rect.x + BLOCK_X, head_y, rect.w - 2.0 * BLOCK_X);
         }
         if rect.y + rect.h < clip.y || rect.y > clip.y + clip.h {
-            return;
+            return None;
         }
         let hot = f.item(id0, rect);
         let cy = rect.y + BLOCK_TOP + CMD_MIN / 2.0;
@@ -251,12 +264,18 @@ impl Terminal {
             }
         }
 
-        // the output
+        // the output, with the part the mouse selected
         let base = rect.y + (it.out_top() - it.top);
+        let own = r.own.is_some();
+        let sel_fill = accent().alpha(look::SELECTION_ALPHA);
         for (k, l) in lines.iter().enumerate() {
             if let Some(cells) = l {
-                super::grid::paint_backgrounds(c, cells, text_x, base + k as f32 * cell.1, cell);
-                self.paint_row(c, cells, text_x, base + k as f32 * cell.1, cell);
+                let y = base + k as f32 * cell.1;
+                super::grid::paint_backgrounds(c, cells, text_x, y, cell);
+                if !own {
+                    super::grid::paint_selection(c, text.span, r.first + k as u64, text.cols, (text_x, y), cell, sel_fill);
+                }
+                self.paint_row(c, cells, text_x, y, cell);
             }
         }
         if let Some((line, col)) = r.cursor
@@ -269,6 +288,7 @@ impl Terminal {
             let cr = Rect::new(text_x + col as f32 * cell.0, base + k as f32 * cell.1, cell.0 * f32::from(under.width.max(1)), cell.1);
             self.paint_cursor(c, f, cr, shape, &under, cell);
         }
+        let area = (!own && it.shown > 0).then(|| OutArea { r: Rect::new(text_x, base, text.cols as f32 * cell.0, it.shown as f32 * cell.1), first: r.first, lines: it.shown });
         if running {
             f.due(f.now + 120);
         }
@@ -304,7 +324,7 @@ impl Terminal {
             let k = c.mono_cell(10.5, 1.0);
             mono_line(c, "Tab", kr.x + 5.0, kr.cy() - k.1 / 2.0, k, 10.5, false, T3);
         }
-
+        area
     }
 
     /// The welcome of a pane with no blocks: the shell, where it is, and the commands to start with.

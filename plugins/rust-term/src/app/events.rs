@@ -72,6 +72,8 @@ impl App for Terminal {
             self.input_down(x, cx.mods.shift);
         } else if id == ID_VIEW {
             self.view_down(b, x, y, cx.mods.ctrl, cx.mods.shift, cx);
+        } else if id >= ID_BLOCK && b == Button::Left && (id - ID_BLOCK) % 8 == 0 {
+            self.pick_down(((id - ID_BLOCK) / 8) as usize, x, y, cx.mods.shift);
         } else if id == ID_BAR && b == Button::Left {
             let top = self.geo.bar.y + self.geo.thumb.0;
             let on_thumb = y >= top && y <= top + self.geo.thumb.1;
@@ -84,11 +86,15 @@ impl App for Terminal {
         cx.invalidate();
     }
 
-    fn double(&mut self, id: Id, _cx: &mut Cx) {
+    fn double(&mut self, id: Id, cx: &mut Cx) {
         if id == ID_INPUT
             && let Some(t) = self.tab_mut()
         {
             t.composer.tf.select_word();
+        } else if id >= ID_BLOCK && (id - ID_BLOCK) % 8 == 0 {
+            let (x, y) = cx.pointer.unwrap_or_default();
+            self.pick_word(((id - ID_BLOCK) / 8) as usize, x, y);
+            cx.invalidate();
         }
     }
 
@@ -102,6 +108,8 @@ impl App for Terminal {
             self.input_drag(x);
         } else if id == ID_VIEW {
             self.view_drag(x, y, cx.mods.ctrl, cx.mods.shift, cx);
+        } else if id >= ID_BLOCK {
+            self.pick_drag(x, y, cx);
         } else if id == ID_BAR {
             self.bar_to(y, self.bar_grab);
             cx.invalidate();
@@ -117,6 +125,9 @@ impl App for Terminal {
         } else if id == ID_VIEW {
             let (x, y) = cx.pointer.unwrap_or_default();
             self.view_up(x, y, cx.mods.ctrl, cx.mods.shift, cx);
+        } else if id >= ID_BLOCK {
+            self.pick_up();
+            cx.invalidate();
         } else if id == ID_BAR
             && let Some(t) = self.tab_mut()
         {
@@ -131,7 +142,8 @@ impl App for Terminal {
             let Some(&key) = self.geo.keys.get(i) else { return };
             match (b, part) {
                 (Button::Right, _) => self.block_menu(key, Rect::new(x, y, 1.0, 1.0), cx),
-                (Button::Left, 0) => self.click_block(key, cx),
+                // a drag that selected text is not a click on the block
+                (Button::Left, 0) if !self.picked() => self.click_block(key, cx),
                 (Button::Left, 1..=3) => self.block_command(key, part - 1, cx),
                 (Button::Left, 4) => self.toggle_block(key, cx),
                 (Button::Left, 5) => {

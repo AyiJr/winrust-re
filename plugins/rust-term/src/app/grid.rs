@@ -62,6 +62,16 @@ pub(super) fn paint_backgrounds(c: &mut Canvas<'_>, cells: &[Cell], x0: f32, y: 
     }
 }
 
+/// The part of line `abs` that the selection `span` covers, `cols` wide, at `at`.
+pub(super) fn paint_selection(c: &mut Canvas<'_>, span: Option<(super::select::Pos, super::select::Pos)>, abs: u64, cols: usize, at: (f32, f32), cell: (f32, f32), fill: Rgba) {
+    let Some(span) = span.filter(|s| abs >= s.0.line && abs <= s.1.line) else { return };
+    let from = if abs == span.0.line { span.0.col } else { 0 };
+    let to = if abs == span.1.line { span.1.col.min(cols - 1) } else { cols - 1 };
+    if from <= to && from < cols {
+        c.fill(Rect::new(at.0 + from as f32 * cell.0, at.1, (to - from + 1) as f32 * cell.0, cell.1), 0.0, fill);
+    }
+}
+
 /// What decides that two cells are written in one run.
 type RunKey = (Rgba, bool, bool, bool, bool);
 
@@ -108,17 +118,7 @@ impl Terminal {
                 let y = view.y + r as f32 * cell.1;
                 let abs = shot.top + r as u64;
                 paint_backgrounds(c, cells, view.x, y, cell);
-                // the selection
-                if let Some(span) = shot.span
-                    && abs >= span.0.line
-                    && abs <= span.1.line
-                {
-                    let from = if abs == span.0.line { span.0.col } else { 0 };
-                    let to = if abs == span.1.line { span.1.col.min(cols - 1) } else { cols - 1 };
-                    if from <= to && from < cols {
-                        c.fill(Rect::new(view.x + from as f32 * cell.0, y, (to - from + 1) as f32 * cell.0, cell.1), 0.0, sel_fill);
-                    }
-                }
+                paint_selection(c, shot.span, abs, cols, (view.x, y), cell, sel_fill);
                 self.paint_row(c, cells, view.x, y, cell);
             }
         });
