@@ -27,6 +27,7 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, Invalida
 mod desktop;
 use desktop::*;
 
+mod natural; // names in natural order (file2 before file10)
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
@@ -102,12 +103,21 @@ fn sort_rows(rows: &mut [Row], col: usize, asc: bool) {
 
 /// [`sort_rows`] with its three settings given (the date headings need `bucket_refresh` or `bucket_set` first).
 fn sort_rows_with(rows: &mut [Row], col: usize, asc: bool, mixed: bool, group: bool) {
-    let key = |r: &Row| r.name.rsplit('\\').next().unwrap_or("").to_lowercase();
-    rows.sort_by(|a, b| {
-        let o = match col { 1 => a.time.cmp(&b.time), 2 => type_text(&a.name, a.dir).cmp(&type_text(&b.name, b.dir)), 3 => a.size.cmp(&b.size), _ => key(a).cmp(&key(b)) };
+    // names compare in natural order (file2 before file10, as Explorer does) on the slice of the name: no allocation per comparison
+    fn key(r: &Row) -> &str { r.name.rsplit('\\').next().unwrap_or("") }
+    // the Type column's text is made once per row, not on every comparison
+    let types: Vec<String> = if col == 2 { rows.iter().map(|r| type_text(&r.name, r.dir)).collect() } else { Vec::new() };
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&i, &j| {
+        let (a, b) = (&rows[i], &rows[j]);
+        let o = match col { 1 => a.time.cmp(&b.time), 2 => types[i].cmp(&types[j]), 3 => a.size.cmp(&b.size), _ => natural::natural_cmp(key(a), key(b)) };
         let dirs = if mixed { std::cmp::Ordering::Equal } else { (!a.dir).cmp(&!b.dir) };
-        dirs.then(if asc { o } else { o.reverse() }).then_with(|| key(a).cmp(&key(b)))
+        dirs.then(if asc { o } else { o.reverse() }).then_with(|| natural::natural_cmp(key(a), key(b)))
     });
+    // the rows move to their places without a clone (a blank row stands in for a moment)
+    let blank = || Row { name: String::new(), dir: false, size: 0, time: 0, icon: -1, hdr: false };
+    let moved: Vec<Row> = order.into_iter().map(|i| std::mem::replace(&mut rows[i], blank())).collect();
+    for (slot, r) in rows.iter_mut().zip(moved) { *slot = r; }
     // grouped by date: the groups are contiguous (the stable sort keeps the order above inside each one)
     if group { rows.sort_by_cached_key(|r| bucket(r.time)); }
 }
@@ -1293,6 +1303,24 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_sort_like_explorer_numbers_by_value_folders_first() {
+        let r = |name: &str, dir: bool, size: u64| super::Row { name: name.into(), dir, size, time: 0, icon: -1, hdr: false };
+        let mut rows = vec![r("file10.txt", false, 1), r("File2.txt", false, 2), r("zdir", true, 0), r("file1.txt", false, 3), r("adir10", true, 0), r("adir9", true, 0)];
+        let names = |rows: &[super::Row]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        super::sort_rows_with(&mut rows, 0, true, false, false);
+        assert_eq!(names(&rows), ["adir9", "adir10", "zdir", "file1.txt", "File2.txt", "file10.txt"]);
+        super::sort_rows_with(&mut rows, 0, false, false, false); // descending: folders still first
+        assert_eq!(names(&rows), ["zdir", "adir10", "adir9", "file10.txt", "File2.txt", "file1.txt"]);
+        super::sort_rows_with(&mut rows, 0, true, true, false); // mixed
+        assert_eq!(names(&rows), ["adir9", "adir10", "file1.txt", "File2.txt", "file10.txt", "zdir"]);
+        super::sort_rows_with(&mut rows, 3, true, false, false); // by size, ties by name
+        assert_eq!(names(&rows), ["adir9", "adir10", "zdir", "file10.txt", "File2.txt", "file1.txt"]);
+        super::sort_rows_with(&mut rows, 2, true, false, false); // by type: all folders alike, then names
+        assert_eq!(names(&rows)[..3], ["adir9", "adir10", "zdir"]);
+        assert_eq!(names(&rows)[3..], ["file1.txt", "File2.txt", "file10.txt"]);
+    }
+
     #[test]
     fn typing_a_name_finds_the_row_not_the_first_one() {
         let rows = [None, Some("Apps"), Some("Documentos"), Some("docs.txt"), None, Some("Música"), Some("zip")];
