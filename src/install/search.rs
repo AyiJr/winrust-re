@@ -75,6 +75,10 @@ pub(crate) fn uninstall() -> Result<(), String> {
     }
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
-    let _ = fs::remove_dir_all(prog_dir());
+    // rs.exe --uninstall is what unregisters the boot tasks that run the installed rs.exe: when it failed the folder stays, or
+    // they would fail at every boot against a deleted exe, and the plugin would stop showing as installed, so no retry
+    if files.is_ok() {
+        let _ = fs::remove_dir_all(prog_dir());
+    }
     files
 }
