@@ -1144,13 +1144,11 @@ impl StartPanel {
                     self.open_folder(slot, true);
                 }
             }
-            Some(Cell::Folder { slot, name, .. }) => {
-                if self.tabs.merge(place, Onto::Folder(slot), &id, "").is_some() {
-                    self.say(tf!("{} теперь в папке «{}»", "{} moved to {}", ja: "{} を「{}」に移動しました", pt: "{} movido para {}", zh: "已将 {} 移到“{}”", app.name, name), None);
-                    self.fill();
-                }
+            Some(Cell::Folder { slot, name, .. }) if self.tabs.merge(place, Onto::Folder(slot), &id, "").is_some() => {
+                self.say(tf!("{} теперь в папке «{}»", "{} moved to {}", ja: "{} を「{}」に移動しました", pt: "{} movido para {}", zh: "已将 {} 移到“{}”", app.name, name), None);
+                self.fill();
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -1489,8 +1487,9 @@ impl StartPanel {
         }
     }
 
-    /// The field a name is typed in, in a chip's place (`.chip-in`) or over a folder's title.
-    fn draw_input(c: &mut Canvas<'_>, f: &Frame<'_>, r: Rect, radius: f32, font: Font, name: &str, all: bool, accent: Rgba, placeholder: &str, centre: bool) {
+    /// The field a name is typed in, in a chip's place (`.chip-in`) or over a folder's title: its radius, font and whether the
+    /// text is centred; the name, whether all of it is selected, and what an empty field says.
+    fn draw_input(c: &mut Canvas<'_>, f: &Frame<'_>, r: Rect, (radius, font, centre): (f32, Font, bool), (name, all, placeholder): (&str, bool, &str), accent: Rgba) {
         c.shadow(r, radius, 8.0, 20.0, Rgba::new(0.0, 0.0, 0.0, 0.3));
         c.fill(r, radius, Rgba::css(16, 17, 24, 0.88));
         c.ring(r, radius, 1.5, accent.accent_text());
@@ -1535,7 +1534,7 @@ impl StartPanel {
                 if let Edit::Rename { tab, name } = &self.edit
                     && tab + 1 == i
                 {
-                    Self::draw_input(c, f, r, 18.0, font, name, self.all, accent, "", false);
+                    Self::draw_input(c, f, r, (18.0, font, false), (name, self.all, ""), accent);
                     continue;
                 }
                 let id = TAB + i as i32;
@@ -1569,7 +1568,7 @@ impl StartPanel {
             }
             if let Edit::NewTab { name, .. } = &self.edit {
                 let placeholder = Self::edit_shown("");
-                Self::draw_input(c, f, add, 18.0, font, name, self.all, accent, placeholder, false);
+                Self::draw_input(c, f, add, (18.0, font, false), (name, self.all, placeholder), accent);
             } else {
                 let hot = f.hover(TAB_ADD, 200, EASE);
                 let over = dragging == Some(Some(Drop::NewTab));
@@ -2195,7 +2194,7 @@ impl StartPanel {
                 let title = Rect::new(b.x + 24.0, b.y + 14.0, b.w - 48.0, 44.0);
                 if let Edit::Folder { name } = &self.edit {
                     let w = (c.measure(name, font).max(70.0) + 32.0).min(title.w - 40.0);
-                    Self::draw_input(c, f, Rect::new(title.cx() - w / 2.0, title.cy() - 18.0, w, 36.0), 10.0, font, name, self.all, accent, "", true);
+                    Self::draw_input(c, f, Rect::new(title.cx() - w / 2.0, title.cy() - 18.0, w, 36.0), (10.0, font, true), (name, self.all, ""), accent);
                 } else {
                     let w = (c.measure(&name, font) + 24.0).min(title.w - 40.0);
                     let r = Rect::new(title.cx() - w / 2.0, title.cy() - 18.0, w, 36.0);
@@ -2675,7 +2674,7 @@ impl Content for StartPanel {
         }
         // with the menu open a click chooses from it, or only closes it
         if self.menu.is_some() {
-            if let Some(Some(MenuRow::Item { act, .. })) = (id >= MENU && id < MENU_DIM).then(|| self.menu.as_ref().and_then(|m| m.rows.get((id - MENU) as usize))) {
+            if let Some(Some(MenuRow::Item { act, .. })) = (MENU..MENU_DIM).contains(&id).then(|| self.menu.as_ref().and_then(|m| m.rows.get((id - MENU) as usize))) {
                 let act = act.clone();
                 self.act(act, cx);
             } else if id != UNDO {
