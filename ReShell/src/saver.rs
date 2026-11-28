@@ -41,9 +41,58 @@ fn powercfg(args: &[&str]) -> String {
     Command::new("powercfg").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
-/// GUID of our scheme from `powercfg /l`, if it exists.
+/// The scheme `on` made (its GUID is kept here): never found by name, or a user's own plan with "SuperSaver" in its name would be
+/// renamed, given the saver's limits and deleted.
+fn scheme_file() -> PathBuf {
+    hz_file().with_file_name("saver_scheme.txt")
+}
+
+/// GUID of our scheme, if it is stored and still in `powercfg /l`.
 fn find_scheme() -> Option<String> {
-    powercfg(&["/l"]).lines().find(|l| l.contains(NAME)).and_then(guid_in)
+    let g = fs::read_to_string(scheme_file()).ok()?.trim().to_owned();
+    (is_guid(&g) && powercfg(&["/l"]).contains(g.as_str())).then_some(g)
+}
+
+/// A volatile key (gone at sign-out or reboot) that says the saver was turned on in this session: the 60 Hz is session-only, the
+/// power plan is not, so after a crash or a reboot the plan would stay the saver's with nothing left to take it off.
+const MARKER: &str = r"Software\WinRust\SaverOn";
+
+fn marker(set: bool) {
+    use windows_sys::Win32::System::Registry::*;
+    let key: Vec<u16> = MARKER.encode_utf16().chain([0]).collect();
+    // SAFETY: plain registry calls on a local key handle.
+    unsafe {
+        if set {
+            let mut h = std::ptr::null_mut();
+            if RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, std::ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, std::ptr::null(), &mut h, std::ptr::null_mut()) == 0 {
+                RegCloseKey(h);
+            }
+        } else {
+            RegDeleteKeyW(HKEY_CURRENT_USER, key.as_ptr());
+        }
+    }
+}
+
+fn marker_set() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let key: Vec<u16> = MARKER.encode_utf16().chain([0]).collect();
+    // SAFETY: plain registry calls on a local key handle.
+    unsafe {
+        let mut h = std::ptr::null_mut();
+        let ok = RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut h) == 0;
+        if ok {
+            RegCloseKey(h);
+        }
+        ok
+    }
+}
+
+/// At logon: a saver left over from an earlier session (plan file there, no marker for this one) is turned off, so the user is not
+/// left on the saver's power plan after a reboot or a crash.
+pub fn recover() {
+    if plan_file().exists() && !marker_set() {
+        run(false);
+    }
 }
 
 fn guid_in(s: &str) -> Option<String> {
@@ -63,7 +112,11 @@ pub fn run(on: bool) -> i32 {
             .filter(|g| is_guid(g) && Some(g) != existing.as_ref() && powercfg(&["/l"]).contains(g.as_str()));
         powercfg(&["/setactive", before.as_deref().unwrap_or(BALANCED)]);
         let _ = fs::remove_file(plan_file());
-        if let Some(g) = existing { powercfg(&["/d", &g]); }
+        if let Some(g) = existing {
+            powercfg(&["/d", &g]);
+            let _ = fs::remove_file(scheme_file());
+        }
+        marker(false);
         if let Some(hz) = fs::read_to_string(hz_file()).ok().and_then(|s| s.trim().parse().ok()) {
             if set_hz(hz) { let _ = fs::remove_file(hz_file()); }
         }
@@ -87,6 +140,7 @@ pub fn run(on: bool) -> i32 {
         Some(g) => g,
         None => { eprintln!("could not create power scheme"); return 1; }
     };
+    let _ = fs::write(scheme_file(), &g); // the one `off` deletes: the scheme we made, found by its GUID
     powercfg(&["/changename", &g, NAME, "Max battery life"]);
     // DC = on battery: CPU 40%, no turbo, passive cooling, screen off 1 min, sleep 10 min, brightness 20%
     for (sub, set, v) in [
@@ -96,6 +150,7 @@ pub fn run(on: bool) -> i32 {
         powercfg(&["/setdcvalueindex", &g, sub, set, v]);
     }
     powercfg(&["/setactive", &g]);
+    marker(true);
     0
 }
 

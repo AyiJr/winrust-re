@@ -16,6 +16,7 @@ fn main() {
             }
             unsafe { windows_sys::Win32::System::Console::FreeConsole() }; // console exe, but the hook needs no window
             std::thread::spawn(watchdog::run); // brings the taskbar back if topbar dies
+            std::thread::spawn(saver::recover); // a saver left from an earlier session (reboot, crash) is turned off
             hotkeys::run() // no args: started by the launcher/Run key
         }
         _ => {
