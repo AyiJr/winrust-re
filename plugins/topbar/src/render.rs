@@ -301,6 +301,10 @@ struct Demo {
     battery: Option<(i32, bool)>,
     media: bool,
     wifi_on: bool,
+    /// `order=<tiles by place>`: the order the user is supposed to have made.
+    order: ui::qs_order::Order,
+    /// `hide=<tiles>`: tiles this pretended machine has nothing for.
+    hidden: Vec<usize>,
 }
 
 impl Demo {
@@ -314,6 +318,9 @@ impl Demo {
             battery: if get("batt") == Some("none") { None } else { Some((num("batt").unwrap_or(98), args.iter().any(|a| a == "charging"))) },
             media: args.iter().any(|a| a == "media"),
             wifi_on: !args.iter().any(|a| a == "wifioff"),
+            // the tiles named come first, in that order; the rest follow as the design has them (what a saved file means)
+            order: get("order").map_or(ui::qs_order::DEFAULT, |v| ui::qs_order::parse(&v.split(',').filter_map(|n| ui::qs_order::IDS.get(n.parse::<usize>().ok()?).copied()).collect::<Vec<_>>().join("\n"))),
+            hidden: get("hide").map_or(Vec::new(), |v| v.split(',').filter_map(|n| n.parse().ok()).collect()),
         }
     }
 }
@@ -326,7 +333,7 @@ impl qp::Host for Demo {
         let on_text = ["Home network", "On", "On", "On", "On", "On", "On", "On", "Win+P"];
         // Dark style is on while the mode is dark, whatever `on=` says
         let on = |i: usize| if i == 5 { !i18n::style::light() } else { self.on.contains(&i) };
-        let tiles = (0..9).map(|i| qp::Tile { on: on(i), status: (if on(i) { on_text[i] } else { status[i] }).into() }).collect();
+        let tiles = (0..9).map(|i| qp::Tile { on: on(i), status: (if on(i) { on_text[i] } else { status[i] }).into(), hidden: self.hidden.contains(&i) }).collect();
         qp::State {
             tiles,
             vol: self.vol,
@@ -337,6 +344,9 @@ impl qp::Host for Demo {
         }
     }
 
+    fn order(&mut self) -> ui::qs_order::Order {
+        self.order
+    }
     fn tile(&mut self, _i: usize, _cx: &mut ui::panel::Cx) {}
     fn volume(&mut self, _percent: i32) {}
     fn mute(&mut self) {}
@@ -405,7 +415,9 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 ///
 /// `quick` and `wifi` also take the state of the mockup's fake machine: `on=<tiles, 0..8>` `vol=<n>` `muted` `bright=<n>`
 /// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt) or `menu=<ssid>` (the context
-/// menu); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
+/// menu); `quick` also takes the order of the tiles: `order=<tiles by place>` (the rest follow as the design has them),
+/// `hide=<tiles>` (tiles the machine has nothing for) and `drag=<tile>,<slot>,<t>` (that tile picked up and carried `t`,
+/// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
 ///
 /// `settings` takes a page (main, colors, templates, lang, bar, reset, adv, upd, rollback) and, besides the above, `lang=<en|ru|ja|pt|zh>`,
 /// `open=<colour row>`, `upd=busy|done`, `tpl=<n>` sample templates, `tiled`, `del`, `size=<0|1|2>`, `op=<percent>`, `hide`,
@@ -422,6 +434,7 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 /// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
 pub(crate) unsafe fn render_panel(args: &[String]) {
     use ui::panel::{Anchor, Popup};
+    ui::qs_order::headless(); // a picture is not the user's panel: the order they saved is neither read nor changed
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let Some(file) = args.first() else { return };
     let what = args.get(1).map_or("tray", String::as_str).to_string();
@@ -697,9 +710,12 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         let content: Box<dyn ui::panel::Content> = if what == "quick" || what == "wifi" {
             let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k).and_then(|v| v.strip_prefix('=')));
             let panel = qp::QuickPanel::new(Box::new(Demo::from(args)), side, what == "wifi");
-            Box::new(match (get("ask"), get("menu")) {
-                (Some(ssid), _) => panel.asking(ssid),
-                (_, Some(ssid)) => panel.with_menu(ssid),
+            // `drag=<tile>,<slot>,<t>`: tile picked up and carried `t` (0..1) of the way to that slot
+            let drag = get("drag").map(|v| v.split(',').filter_map(|n| n.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 3);
+            Box::new(match (get("ask"), get("menu"), drag) {
+                (Some(ssid), ..) => panel.asking(ssid),
+                (_, Some(ssid), _) => panel.with_menu(ssid),
+                (_, _, Some(d)) => panel.dragging(d[0] as usize, d[1] as usize, d[2]),
                 _ => panel,
             })
         } else if what == "popups" {
