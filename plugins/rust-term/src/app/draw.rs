@@ -1,0 +1,271 @@
+//! One frame of the window, in the design's sizes (Terminal.v2.html), DIPs: the caption with the tabs, the grid, and under it the strip
+//! that says what the session is (the shell's chip, the folder, the branch, what runs or how it ended). `grid` paints the output.
+use winrust_ui::frame::{Frame, Id};
+use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
+use winrust_ui::widgets::caption::window_buttons;
+use winrust_ui::widgets::look::{T1, T2, T3, T4, accent, focus_ring};
+
+use super::backend::Profile;
+use super::look::{self, BAR, PANE};
+use super::model::{LINE, Terminal};
+
+pub const CAPTION_H: f32 = 46.0;
+/// The strip under the grid: 8 above, the 30 of the card, 8 below.
+pub const FOOTER_H: f32 = 46.0;
+/// The grid's margin: left, top, and the room on the right for the scroll bar.
+pub const PAD_L: f32 = 18.0;
+pub const PAD_T: f32 = 8.0;
+pub const BAR_W: f32 = 20.0;
+
+pub const ID_VIEW: Id = 1;
+pub const ID_BAR: Id = 2;
+pub const ID_NEWTAB: Id = 300;
+pub const ID_PICKER: Id = 301;
+pub const ID_TAB: Id = 400;
+pub const ID_TAB_X: Id = 500;
+pub const MAX_TABS: usize = 64;
+
+const CLOSE_X: &str = "M6 6l12 12M18 6L6 18";
+const PLUS: &str = "M12 5v14M5 12h14";
+const CHEVRON: &str = "M6 9l6 6 6-6";
+const BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-.01M6 21a3 3 0 1 0 0-.01M18 9c0 6-12 3-12 9";
+
+const fn ink(a: f32) -> Rgba {
+    Rgba::white(a)
+}
+
+/// A turning ring: the design's spinner, `r` big, a quarter of it in the accent. It turns with the clock and asks for the frame after it.
+fn spinner(c: &mut Canvas<'_>, f: &mut Frame<'_>, at: (f32, f32), r: f32, w: f32) {
+    c.arc(at, r, 0.0, 360.0, w, ink(0.15));
+    let turn = (f.now % 800) as f32 / 800.0 * 360.0;
+    c.arc(at, r, turn - 90.0, 90.0, w, accent());
+    f.due(f.now + 60);
+}
+
+/// `text` cut to `max` characters from the left with an ellipsis (a path: the end is what matters).
+fn tail(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_owned();
+    }
+    let keep = max.saturating_sub(1);
+    let skip = n - keep;
+    std::iter::once('\u{2026}').chain(text.chars().skip(skip)).collect()
+}
+
+/// The folder as the strip writes it: the home folder is `~`.
+fn short_path(path: &str, home: &str) -> String {
+    let h = home.trim_end_matches(['\\', '/']);
+    if !h.is_empty() && path.len() >= h.len() && path[..h.len()].eq_ignore_ascii_case(h) && matches!(path[h.len()..].chars().next(), None | Some('\\' | '/')) {
+        format!("~{}", &path[h.len()..])
+    } else {
+        path.to_owned()
+    }
+}
+
+impl Terminal {
+    /// One frame.
+    pub fn paint(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
+        let (w, h) = f.size;
+        c.fill(Rect::new(0.0, 0.0, w, h), 0.0, PANE);
+        let cell = c.mono_cell(self.px, LINE);
+        self.geo.cell = cell;
+        let room = Rect::new(PAD_L, CAPTION_H + PAD_T, (w - PAD_L - BAR_W).max(cell.0 * 2.0), (h - CAPTION_H - PAD_T - FOOTER_H).max(cell.1));
+        let cols = (room.w / cell.0).floor().max(2.0) as u16;
+        let rows = (room.h / cell.1).floor().max(1.0) as u16;
+        self.fit(cols, rows);
+        if let Some(script) = self.script.take() {
+            script(self);
+        }
+        let view = Rect::new(room.x, room.y, f32::from(cols) * cell.0, f32::from(rows) * cell.1);
+        self.geo.view = view;
+        self.paint_grid(c, f, view);
+        self.paint_footer(c, f, Rect::new(0.0, h - FOOTER_H, w, FOOTER_H));
+        self.paint_caption(c, f, w);
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the caption: the tabs
+
+    fn paint_caption(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, w: f32) {
+        let bar = Rect::new(0.0, 0.0, w, CAPTION_H);
+        c.fill(bar, 0.0, BAR);
+        let btns_x = window_buttons(c, f, bar);
+        let x0 = 10.0;
+        let avail = (btns_x - 8.0 - x0 - 50.0 - 2.0).max(60.0);
+        let n = self.tabs.len().min(MAX_TABS);
+        let labels: Vec<String> = self.tabs.iter().take(n).map(|t| t.label(&self.home)).collect();
+        let natural: Vec<f32> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let font = Font::new(13.0, if i == self.active { 600 } else { 500 });
+                (9.0 + 16.0 + 8.0 + c.measure(l, font) + 8.0 + 22.0 + 4.0).min(220.0)
+            })
+            .collect();
+        let total: f32 = natural.iter().sum::<f32>() + 2.0 * n.saturating_sub(1) as f32;
+        let k = if total > avail { (avail - 2.0 * n.saturating_sub(1) as f32) / natural.iter().sum::<f32>() } else { 1.0 };
+        self.geo.tabs.clear();
+        let mut x = x0;
+        for i in 0..n {
+            let tw = (natural[i] * k).max(44.0);
+            let r = Rect::new(x, 7.0, tw, 32.0);
+            self.geo.tabs.push(r);
+            let on = i == self.active;
+            let hot = f.item(ID_TAB + i as Id, r);
+            let xr = Rect::new(r.x + r.w - 4.0 - 22.0, r.cy() - 11.0, 22.0, 22.0);
+            let xhot = f.item(ID_TAB_X + i as Id, xr);
+            f.hand();
+            f.tip(close_tip());
+            let hv = hot.hover.max(xhot.hover);
+            c.fill(r, 9.0, if on { ink(0.10) } else { ink(0.06 * hv) });
+            let tab = &self.tabs[i];
+            let badge = (r.x + 9.0 + 8.0, r.cy());
+            if tab.running().is_some() {
+                spinner(c, f, badge, 6.5, 2.0);
+            } else {
+                chip_glyph(c, &tab.profile, badge, 16.0);
+            }
+            let label_w = (tw - 9.0 - 16.0 - 8.0 - 8.0 - 22.0 - 4.0).max(0.0);
+            let font = Font::new(13.0, if on { 600 } else { 500 });
+            c.text_fit(&labels[i], Rect::new(r.x + 33.0, r.y, label_w, r.h), font, if on { T1 } else { T2 }, Align::Start);
+            let show = if on { 1.0 } else { hv };
+            if show > 0.0 {
+                c.fill(xr, 6.0, ink(0.12 * xhot.hover * show));
+                c.icon(CLOSE_X, (xr.cx(), xr.cy()), 10.0, 2.8, T3.fade(show), 0.0);
+            }
+            if hot.focus {
+                c.ring(r.inset(-1.0), 10.0, 2.0, focus_ring());
+            }
+            x += tw + 2.0;
+        }
+        // the new tab button and, beside it, the shell picker: one control of two halves
+        let plus = Rect::new(x + 2.0, 8.0, 30.0, 30.0);
+        let pick = Rect::new(plus.x + 30.0, 8.0, 20.0, 30.0);
+        self.geo.new_tab = plus;
+        self.geo.picker = pick;
+        let hot = f.item(ID_NEWTAB, plus);
+        f.hand();
+        f.tip(format!("New tab \u{b7} {} (Ctrl+Shift+T)", self.profiles.get(self.default).map_or("", |p| p.name.as_str())));
+        c.transformed(plus.cx(), plus.cy(), 1.0 - 0.06 * hot.press, 0.0, 0.0, |c| {
+            c.fill(plus, 8.0, ink(0.08 * hot.hover));
+            c.icon(PLUS, (plus.cx(), plus.cy()), 14.0, 2.4, T2, 0.0);
+        });
+        let hot = f.item(ID_PICKER, pick);
+        f.hand();
+        f.tip("Choose a shell");
+        c.fill(pick, 8.0, ink(0.08 * hot.hover.max(f32::from(f.menu_open()))));
+        c.icon(CHEVRON, (pick.cx(), pick.cy()), 10.0, 3.0, T3, 0.0);
+        // phase 2: the "Commands" button of the design stands left of the window buttons, and opens the palette
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the strip under the grid
+
+    fn paint_footer(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let card = Rect::new(r.x + 10.0, r.y + 8.0, r.w - 20.0, 30.0);
+        c.fill(card, 12.0, ink(0.035));
+        c.ring(card, 12.0, 1.0, ink(0.06));
+        let (chip, soft) = (look::chip(tab.profile.kind), look::chip(tab.profile.kind).soft);
+        let mono = c.mono_cell(11.5, 1.0);
+        let mono_y = card.cy() - mono.1 / 2.0;
+
+        // the shell's chip: its two letters and its name
+        let glyph_cell = c.mono_cell(11.0, 1.0);
+        let gw = glyph_cell.0 * tab.profile.glyph().chars().count() as f32;
+        let name_font = Font::new(11.0, 500);
+        let nw = c.measure(&tab.profile.name, name_font).ceil();
+        let wide = card.w > 560.0;
+        let chip_w = 7.0 + gw + if wide { 6.0 + nw } else { 0.0 } + 7.0;
+        let chip_r = Rect::new(card.x + 12.0, card.cy() - 10.0, chip_w, 20.0);
+        c.fill(chip_r, 6.0, soft);
+        let ink_chip = chip.fg.mix(T1, 0.45);
+        c.mono_text(tab.profile.glyph(), chip_r.x + 7.0, card.cy() - glyph_cell.1 / 2.0, glyph_cell, 11.0, true, false, ink_chip);
+        if wide {
+            c.text(&tab.profile.name, Rect::new(chip_r.x + 7.0 + gw + 6.0, chip_r.y, nw + 2.0, chip_r.h), name_font, ink_chip, Align::Start);
+        }
+        f.item(-9999, chip_r);
+        f.tip(tab.profile.name.clone());
+
+        // the right end first: what runs, or how the session ended, or what to try
+        let right = card.x + card.w - 12.0;
+        let mut left_end = right;
+        if let Some(code) = tab.exit {
+            let (text, tone) = if tab.failed.is_some() { ("Did not start".to_owned(), true) } else if code == 0 { ("Ended".to_owned(), false) } else { (format!("Exit {code}"), true) };
+            let font = Font::new(12.0, 500);
+            let hint_font = Font::new(11.5, 400);
+            let hint = "Enter starts it again \u{b7} Ctrl+Shift+W closes the tab";
+            let hw = c.measure(hint, hint_font).ceil();
+            if card.w > 760.0 {
+                c.text(hint, Rect::new(right - hw, card.y, hw, card.h), hint_font, T4, Align::Start);
+                left_end -= hw + 12.0;
+            }
+            let pw = c.measure(&text, font).ceil() + 14.0 + 16.0;
+            let pill = Rect::new(left_end - pw, card.cy() - 10.0, pw, 20.0);
+            let ink_p = if tone { look::RED } else { T2 };
+            c.fill(pill, 6.0, if tone { Rgba::css(229, 72, 77, 0.14) } else { ink(0.08) });
+            c.icon(if tone { "M7 7l10 10M17 7L7 17" } else { "M7 5v14M17 5v14" }, (pill.x + 12.0, pill.cy()), 11.0, 2.6, ink_p, 0.0);
+            c.text(&text, Rect::new(pill.x + 22.0, pill.y, pw - 22.0, pill.h), font, ink_p, Align::Start);
+            left_end = pill.x - 10.0;
+        } else if tab.running().is_some() {
+            let kbd = "Ctrl+C";
+            let kbd_cell = c.mono_cell(11.0, 1.0);
+            let kw = kbd_cell.0 * kbd.len() as f32 + 12.0;
+            let kr = Rect::new(right - kw, card.cy() - 9.0, kw, 18.0);
+            c.ring(kr, 5.0, 1.0, ink(0.14));
+            c.mono_text(kbd, kr.x + 6.0, kr.cy() - kbd_cell.1 / 2.0, kbd_cell, 11.0, false, false, T3);
+            let label = "Running";
+            let font = Font::new(12.0, 400);
+            let lw = c.measure(label, font).ceil();
+            c.text(label, Rect::new(kr.x - 8.0 - lw, card.y, lw, card.h), font, T2, Align::Start);
+            spinner(c, f, (kr.x - 8.0 - lw - 8.0 - 6.5, card.cy()), 6.0, 2.0);
+            left_end = kr.x - 8.0 - lw - 8.0 - 13.0 - 10.0;
+        } else {
+            let hint = match tab.profile.kind {
+                super::backend::Kind::Cmd => "Tab completes \u{b7} \u{2191} history \u{b7} F7 history list",
+                _ => "Tab completes \u{b7} \u{2191} history \u{b7} Ctrl+R search",
+            };
+            let font = Font::new(11.5, 400);
+            let hw = c.measure(hint, font).ceil();
+            if card.w > 760.0 {
+                c.text(hint, Rect::new(right - hw, card.y, hw, card.h), font, T4, Align::Start);
+                left_end -= hw + 12.0;
+            }
+        }
+
+        // the folder and the branch between them
+        let mut x = chip_r.x + chip_r.w + 10.0;
+        let cwd = tab.cwd.as_deref().map(|p| short_path(p, &self.home)).or_else(|| tab.folder.as_ref().map(|p| short_path(&p.to_string_lossy(), &self.home)));
+        if let Some(path) = cwd {
+            let branch = tab.branch.as_deref();
+            let branch_w = branch.map_or(0.0, |b| 17.0 + mono.0 * b.chars().count() as f32 + 10.0);
+            let room = (left_end - x - branch_w).max(0.0);
+            let max = (room / mono.0).floor() as usize;
+            let shown = tail(&path, max);
+            c.mono_text(&shown, x, mono_y, mono, 11.5, false, false, T2);
+            x += mono.0 * shown.chars().count() as f32 + 10.0;
+            if let Some(b) = branch
+                && x + branch_w - 10.0 <= left_end + 1.0
+            {
+                c.icon(BRANCH, (x + 6.0, card.cy()), 12.0, 2.0, T3, 0.0);
+                c.mono_text(b, x + 17.0, mono_y, mono, 11.5, false, false, T3);
+            }
+        }
+    }
+}
+
+fn close_tip() -> &'static str {
+    "Close tab (Ctrl+Shift+W)"
+}
+
+/// A shell's chip: its plate and its letters, `size` big (the tab's badge and the picker's rows).
+fn chip_glyph(c: &mut Canvas<'_>, p: &Profile, at: (f32, f32), size: f32) {
+    let col = look::chip(p.kind).bg;
+    let plate = Rect::new(at.0 - size / 2.0, at.1 - size / 2.0, size, size);
+    c.fill(plate, 4.0, look::plain(col));
+    let g = p.glyph();
+    let cell = c.mono_cell(8.5, 1.0);
+    let w = cell.0 * g.chars().count() as f32;
+    c.mono_text(g, at.0 - w / 2.0, at.1 - cell.1 / 2.0, cell, 8.5, true, false, Rgba::pure_white(1.0));
+}

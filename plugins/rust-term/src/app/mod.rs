@@ -1,0 +1,107 @@
+//! WinRust Terminal: a window of `winrust-ui` in the Obsidian design (Terminal.v2.html) on the terminal core of this crate: tabs in the
+//! caption, a grid painted with DirectWrite, a strip under it that says what the session is.
+//!
+//! * `model`: the state and what a key, a click or a message does to it, with no window; `tab`: one session and its view; `select`: the
+//!   mouse selection; `input`: keys and the mouse as a program reads them; `actions`: what the shortcuts ask for;
+//! * `draw` and `grid`: painting; `look`: the colours; `events`: the window's side (`winrust-ui`'s `App`);
+//! * `backend`: what touches the machine; `live`: the real one, `shells`: finding the shells; `demo`: the made-up machine of the design
+//!   and the states `--render` shows.
+//!
+//! Next steps have their places: the command palette and the find bar are `Action`s and an overlay painted after `paint_grid`; the actions
+//! of a block (copy command, copy output, run again) are drawn at the right end of its command row (`paint_blocks`) from
+//! `Tab::blocks`; the settings are the fields of `Terminal` that the keys already change (`px`, `default`).
+pub mod actions;
+pub mod backend;
+pub mod boxes;
+pub mod demo;
+pub mod draw;
+pub mod events;
+pub mod grid;
+pub mod input;
+pub mod live;
+pub mod look;
+pub mod model;
+pub mod select;
+pub mod shells;
+pub mod tab;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use winrust_ui::core::place_path;
+use winrust_ui::frame::Cx;
+use winrust_ui::window::{Options, run};
+
+use model::Terminal;
+
+/// The command line: `rs-term.exe [-d <folder>] [profile]`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// The folder the first tab starts in.
+    pub dir: Option<PathBuf>,
+    /// A shell by the name the picker knows it by: `pwsh`, `powershell`, `cmd`, `wsl` or the name of a distribution.
+    pub profile: Option<String>,
+}
+
+impl Launch {
+    #[must_use]
+    pub fn parse(args: &[String]) -> Self {
+        let mut l = Self::default();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if a == "-d" || a == "--dir" {
+                l.dir = it.next().map(PathBuf::from);
+            } else if let Some(d) = a.strip_prefix("--dir=") {
+                l.dir = Some(PathBuf::from(d));
+            } else if !a.starts_with('-') && l.profile.is_none() {
+                l.profile = Some(a.clone());
+            }
+        }
+        l
+    }
+}
+
+/// The window: opens the first tab as asked and runs until the window is closed. The device is made while the shell starts.
+pub fn open(l: Launch) -> i32 {
+    winrust_ui::gfx::fast_start();
+    let be = live::Real::new();
+    let mut t = Terminal::new(Arc::clone(&be) as Arc<dyn backend::Backend>, (1160.0, 740.0));
+    let by_name = |t: &Terminal, w: &str| t.profiles.iter().position(|p| p.matches(w) || (w.eq_ignore_ascii_case("wsl") && p.kind == backend::Kind::Wsl));
+    let mut profile = None;
+    if let Some(w) = l.profile.as_deref() {
+        profile = by_name(&t, w);
+        if profile.is_none() {
+            // it may be a distribution, which is listed a moment after the start
+            be.wait_for_wsl(4_000);
+            t.refresh_profiles();
+            profile = by_name(&t, w);
+        }
+    }
+    t.open_tab(profile, l.dir, &mut Cx::default());
+    run(Box::new(t), Options { class: "WinRustTerminal", size: (1160.0, 740.0), icon: 1, place_file: place_path("rs-term") })
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    fn parse(s: &[&str]) -> Launch {
+        Launch::parse(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_folder_and_a_shell() {
+        assert_eq!(parse(&[]), Launch::default());
+        assert_eq!(parse(&["-d", r"C:\src", "pwsh"]), Launch { dir: Some(PathBuf::from(r"C:\src")), profile: Some("pwsh".into()) });
+        assert_eq!(parse(&["wsl", "--dir=D:\\x"]), Launch { dir: Some(PathBuf::from("D:\\x")), profile: Some("wsl".into()) });
+        assert_eq!(parse(&["--dir", "E:\\"]).dir, Some(PathBuf::from("E:\\")));
+    }
+
+    #[test]
+    fn a_flag_that_is_not_ours_is_not_a_shell() {
+        assert_eq!(parse(&["--bogus"]).profile, None);
+        assert_eq!(parse(&["-d"]).dir, None);
+    }
+}

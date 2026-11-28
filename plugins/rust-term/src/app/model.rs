@@ -1,0 +1,625 @@
+//! The terminal window's state and what a key, a click or a message does to it, with no window: tabs, their sessions, selection, the
+//! scrollback, the clipboard. `draw` paints it, `events` is the window's side (`winrust-ui`'s `App`), `live` and `demo` are the two backends.
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+use winrust_ui::frame::{Button, Cx};
+use winrust_ui::gfx::Rect;
+
+use super::actions::Action;
+use super::backend::{Backend, Profile, Spawn, Wake};
+use super::events::Hook;
+use super::input::{self, Held, key_bytes, mouse_is_the_program_s, mouse_report, wheel_arrows};
+use super::select::{Pos, Selection};
+use super::tab::Tab;
+use crate::keys;
+use crate::vt::term::Mouse;
+
+/// The text size of the design (`fsz`), and how far the keys move it.
+pub const DEFAULT_PX: f32 = 13.0;
+pub const MIN_PX: f32 = 10.0;
+pub const MAX_PX: f32 = 24.0;
+/// A row is this many times the face's own line height: more than a console's, as the design's output (1.54) is, less than a
+/// document's, so that box drawing still meets from row to row.
+pub const LINE: f32 = 1.12;
+
+/// Messages of the session threads to the window (`WM_APP + n`); the tab's id travels in `wp`.
+pub const MSG_OUTPUT: u32 = 0x8000 + 1;
+/// The list of shells grew (the WSL distributions were listed).
+pub const MSG_PROFILES: u32 = 0x8000 + 2;
+
+/// Tag of the shell picker's menu.
+pub const TAG_PICKER: u32 = 1;
+
+/// The clicks that follow each other within this many milliseconds on the same cell are a double and a triple click.
+const MULTI_CLICK_MS: u64 = 500;
+
+/// Where things are in the window, as the last frame drew them (DIPs): the pointer is turned into a cell with it.
+#[derive(Clone, Debug, Default)]
+pub struct Geo {
+    /// The grid: the top left corner of its first cell, and the room the columns and rows take.
+    pub view: Rect,
+    pub cell: (f32, f32),
+    pub cols: u16,
+    pub rows: u16,
+    /// The scroll bar's strip and the thumb in it (`y`, height), when there is a bar.
+    pub bar: Rect,
+    pub thumb: (f32, f32),
+    pub tabs: Vec<Rect>,
+    pub new_tab: Rect,
+    pub picker: Rect,
+}
+
+pub struct Terminal {
+    pub be: Arc<dyn Backend>,
+    pub profiles: Vec<Profile>,
+    /// The profile a new tab opens with (an index into `profiles`).
+    pub default: usize,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub px: f32,
+    pub geo: Geo,
+    /// The window, for the threads that post to it; 0 until it exists.
+    pub hwnd: Arc<AtomicIsize>,
+    pub next_id: u32,
+    /// The last key or output, on the frame clock: the cursor blinks for a while after it, then stays on.
+    pub active_at: u64,
+    clicks: (u64, Pos, u8),
+    wheel_acc: f32,
+    /// The window's home folder, for the tab labels.
+    pub home: String,
+    /// The mouse button a program in the console holds (reported again as motion).
+    held: Option<u8>,
+    /// How far down the thumb of the scroll bar the pointer holds it.
+    pub bar_grab: f32,
+    /// What `--render` opens before its picture (a state of the design that shows a menu).
+    pub hook: Hook,
+    /// Run once, after the first frame has fixed the grid's size: what a render feeds into the made-up sessions, so that it lands on
+    /// the grid it is shown on.
+    pub script: Option<Script>,
+}
+
+/// What a render runs once, on the window.
+pub type Script = Box<dyn FnOnce(&mut Terminal)>;
+
+/// How many columns and rows a window of this size holds (for the first tab, which starts before there is a window to measure).
+#[must_use]
+pub fn estimate_grid(win: (f32, f32), px: f32) -> (u16, u16) {
+    let cell = (px * 0.6, (px * 1.3 * LINE).round());
+    let (w, h) = (win.0 - super::draw::PAD_L - super::draw::BAR_W, win.1 - super::draw::CAPTION_H - super::draw::FOOTER_H - super::draw::PAD_T);
+    ((w / cell.0).floor().clamp(20.0, 500.0) as u16, (h / cell.1).floor().clamp(5.0, 200.0) as u16)
+}
+
+impl Terminal {
+    #[must_use]
+    pub fn new(be: Arc<dyn Backend>, win: (f32, f32)) -> Self {
+        let profiles = be.profiles();
+        let home = be.home().to_string_lossy().into_owned();
+        let (cols, rows) = estimate_grid(win, DEFAULT_PX);
+        let geo = Geo { cols, rows, cell: (DEFAULT_PX * 0.6, (DEFAULT_PX * 1.3 * LINE).round()), ..Geo::default() };
+        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // tabs
+
+    /// What the session's thread calls: one message for the tab, however much output came, until the window has read it.
+    fn wake_for(&self, id: u32, awake: Arc<AtomicBool>) -> Wake {
+        let hwnd = Arc::clone(&self.hwnd);
+        Arc::new(move || {
+            let h = hwnd.load(Ordering::SeqCst);
+            if h != 0 && !awake.swap(true, Ordering::SeqCst) {
+                winrust_ui::window::post(h, MSG_OUTPUT, id as usize, 0);
+            }
+        })
+    }
+
+    /// Opens a tab with the profile at `profile` (the default when `None`), in `folder` (the home folder when `None`) and makes it the
+    /// current one. A shell that cannot be started still gets its tab, which says why.
+    pub fn open_tab(&mut self, profile: Option<usize>, folder: Option<PathBuf>, cx: &mut Cx) {
+        let Some(p) = self.profiles.get(profile.unwrap_or(self.default)).or_else(|| self.profiles.first()).cloned() else {
+            cx.toast("No shell found", None);
+            return;
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let folder = folder.or_else(|| Some(PathBuf::from(&self.home)).filter(|h| !h.as_os_str().is_empty()));
+        let awake = Arc::new(AtomicBool::new(false));
+        let tab = self.start(id, p, folder, awake);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.active_at = winrust_ui::anim::now_ms();
+        cx.invalidate();
+    }
+
+    fn start(&mut self, id: u32, profile: Profile, folder: Option<PathBuf>, awake: Arc<AtomicBool>) -> Tab {
+        let size = (self.geo.cols, self.geo.rows);
+        let spawn = Spawn { profile: profile.clone(), cwd: folder.clone(), cols: size.0, rows: size.1 };
+        match self.be.spawn(&spawn, self.wake_for(id, Arc::clone(&awake))) {
+            Ok(shell) => Tab::new(id, profile, Some(shell), size, folder, awake),
+            Err(e) => {
+                let mut tab = Tab::new(id, profile, None, size, folder, awake);
+                tab.exit = Some(1);
+                {
+                    let mut t = tab.term.lock().unwrap_or_else(|x| x.into_inner());
+                    t.feed(format!("\x1b[31mCould not start {}\x1b[0m\r\n{e}\r\n", tab.profile.name).as_bytes());
+                }
+                tab.failed = Some(e);
+                tab
+            }
+        }
+    }
+
+    /// Starts the shell of an ended tab again, in the folder it was started in.
+    pub fn restart(&mut self, cx: &mut Cx) {
+        let Some(i) = self.tabs.get(self.active).map(|_| self.active) else { return };
+        let (id, profile, folder, awake) = {
+            let t = &self.tabs[i];
+            (t.id, t.profile.clone(), t.folder.clone(), Arc::clone(&t.awake))
+        };
+        let tab = self.start(id, profile, folder, awake);
+        self.tabs[i] = tab;
+        cx.invalidate();
+    }
+
+    pub fn close_tab(&mut self, i: usize, cx: &mut Cx) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        // the session is dropped with the tab: its process is ended and its reader thread joined
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            cx.close_window();
+            return;
+        }
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
+        }
+        self.clicks.2 = 0;
+        cx.invalidate();
+    }
+
+    pub fn go_tab(&mut self, i: usize, cx: &mut Cx) {
+        if i < self.tabs.len() && i != self.active {
+            self.active = i;
+            self.active_at = winrust_ui::anim::now_ms();
+            cx.invalidate();
+        }
+    }
+
+    #[must_use]
+    pub fn tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
+    }
+
+    fn index_of(&self, id: u32) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// A session has something new (a message of its thread): the output is taken in, an ended shell closes its tab (or says how it ended).
+    pub fn output(&mut self, id: u32, cx: &mut Cx) {
+        let Some(i) = self.index_of(id) else { return };
+        let now = self.be.now_ms();
+        self.tabs[i].seen();
+        let folder_changed = self.tabs[i].sync(now);
+        if folder_changed {
+            let dir = self.tabs[i].cwd.clone();
+            self.tabs[i].branch = dir.and_then(|d| self.be.branch(std::path::Path::new(&d)));
+        }
+        if i == self.active {
+            self.active_at = winrust_ui::anim::now_ms();
+        }
+        // a shell that ended well closes its tab, as the design's `exit` does; one that failed stays and says so
+        if self.tabs[i].exit == Some(0) && self.tabs[i].shell.is_some() {
+            self.close_tab(i, cx);
+            return;
+        }
+        cx.invalidate();
+    }
+
+    /// All tabs take in what their sessions did (the window just came to exist: output may have come before it could be told).
+    pub fn output_all(&mut self, cx: &mut Cx) {
+        let ids: Vec<u32> = self.tabs.iter().map(|t| t.id).collect();
+        for id in ids {
+            self.output(id, cx);
+        }
+    }
+
+    /// The list of shells grew: the picker shows the new ones.
+    pub fn refresh_profiles(&mut self) {
+        self.profiles = self.be.profiles();
+        self.default = self.default.min(self.profiles.len().saturating_sub(1));
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the grid's geometry
+
+    /// The window's size changed or the text did: the grid the pane holds is now `cols` × `rows`, and the current tab's console takes
+    /// it. Other tabs are resized when they are shown.
+    pub fn fit(&mut self, cols: u16, rows: u16) {
+        let (cols, rows) = (cols.max(2), rows.max(1));
+        self.geo.cols = cols;
+        self.geo.rows = rows;
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.size != (cols, rows)
+        {
+            tab.size = (cols, rows);
+            if let Some(s) = &tab.shell
+                && tab.exit.is_none()
+            {
+                s.resize(cols, rows);
+            }
+            tab.last_end = tab.term.lock().unwrap_or_else(|e| e.into_inner()).end_line();
+            tab.scroll = tab.scroll.min(tab.max_scroll());
+        }
+    }
+
+    /// The first absolute line the view of the current tab shows.
+    #[must_use]
+    pub fn top_line(&self) -> u64 {
+        let Some(tab) = self.tab() else { return 0 };
+        let t = tab.term.lock().unwrap_or_else(|e| e.into_inner());
+        t.end_line().saturating_sub(t.grid().rows() as u64).saturating_sub(tab.scroll as u64)
+    }
+
+    /// The cell under a point of the window (clamped to the grid) as a place in the output.
+    #[must_use]
+    pub fn pos_at(&self, x: f32, y: f32) -> Pos {
+        let g = &self.geo;
+        let col = (((x - g.view.x) / g.cell.0.max(1.0)).floor().max(0.0) as usize).min(usize::from(g.cols).saturating_sub(1));
+        let row = (((y - g.view.y) / g.cell.1.max(1.0)).floor().max(0.0) as usize).min(usize::from(g.rows).saturating_sub(1));
+        Pos { line: self.top_line() + row as u64, col }
+    }
+
+    /// The row and column of a point, for a mouse report.
+    fn cell_rc(&self, x: f32, y: f32) -> (usize, usize) {
+        let g = &self.geo;
+        let col = (((x - g.view.x) / g.cell.0.max(1.0)).floor().max(0.0) as usize).min(usize::from(g.cols).saturating_sub(1));
+        let row = (((y - g.view.y) / g.cell.1.max(1.0)).floor().max(0.0) as usize).min(usize::from(g.rows).saturating_sub(1));
+        (row, col)
+    }
+
+    pub fn zoom(&mut self, d: i8, cx: &mut Cx) {
+        let to = match d {
+            0 => DEFAULT_PX,
+            d => (self.px + f32::from(d)).clamp(MIN_PX, MAX_PX),
+        };
+        if (to - self.px).abs() > f32::EPSILON {
+            self.px = to;
+            cx.toast(format!("Text size {}", to as u32), None);
+        }
+        cx.invalidate();
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // what is typed
+
+    #[must_use]
+    pub fn alt_screen(&self) -> bool {
+        self.tab().is_some_and(|t| t.term.lock().unwrap_or_else(|e| e.into_inner()).grid().is_alt())
+    }
+
+    fn app_cursor(&self) -> bool {
+        self.tab().is_some_and(|t| t.term.lock().unwrap_or_else(|e| e.into_inner()).app_cursor())
+    }
+
+    /// Text to the program (typed, or what an IME composed).
+    pub fn type_text(&mut self, s: &str, cx: &mut Cx) {
+        let Some(tab) = self.tab_mut() else { return };
+        if tab.exit.is_some() || s.is_empty() {
+            return;
+        }
+        tab.typed();
+        tab.write(s.as_bytes());
+        self.active_at = winrust_ui::anim::now_ms();
+        cx.invalidate();
+    }
+
+    /// A key down: true when the window used it (the shortcuts of `actions`, Enter that copies the selection, what the program reads).
+    pub fn press(&mut self, vk: u32, ctrl: bool, shift: bool, alt: bool, cx: &mut Cx) -> bool {
+        if let Some(a) = super::actions::shortcut(vk, ctrl, shift, alt, self.alt_screen()) {
+            self.run(a, cx);
+            return true;
+        }
+        let Some(tab) = self.tab() else { return false };
+        let plain = !ctrl && !shift && !alt;
+        let has_sel = tab.sel.is_some_and(|s| !s.is_empty());
+        if plain && vk == input::VK_RETURN && has_sel {
+            self.copy(cx);
+            if let Some(t) = self.tab_mut() {
+                t.sel = None;
+            }
+            return true;
+        }
+        if plain && vk == input::VK_ESCAPE && has_sel {
+            if let Some(t) = self.tab_mut() {
+                t.sel = None;
+            }
+            cx.invalidate();
+            return true;
+        }
+        if tab.exit.is_some() {
+            if plain && vk == input::VK_RETURN {
+                self.restart(cx);
+            }
+            return !matches!(vk, 0x10..=0x12);
+        }
+        let app = self.app_cursor();
+        let Some(bytes) = key_bytes(vk, ctrl, shift, alt, app) else { return false };
+        if let Some(tab) = self.tab_mut() {
+            tab.typed();
+            tab.write(&bytes);
+        }
+        self.active_at = winrust_ui::anim::now_ms();
+        cx.invalidate();
+        true
+    }
+
+    pub fn run(&mut self, a: Action, cx: &mut Cx) {
+        match a {
+            Action::NewTab(p) => {
+                // a new tab opens where the current one is
+                let folder = self.tab().and_then(|t| t.cwd.clone().map(PathBuf::from).or_else(|| t.folder.clone()));
+                self.open_tab(p, folder, cx);
+            }
+            Action::CloseTab => self.close_tab(self.active, cx),
+            Action::NextTab if !self.tabs.is_empty() => self.go_tab((self.active + 1) % self.tabs.len(), cx),
+            Action::PrevTab if !self.tabs.is_empty() => self.go_tab((self.active + self.tabs.len() - 1) % self.tabs.len(), cx),
+            Action::GoTab(i) => self.go_tab(i, cx),
+            Action::Copy => {
+                self.copy(cx);
+            }
+            Action::Paste => self.paste(cx),
+            Action::Zoom(d) => self.zoom(d, cx),
+            Action::ScrollPage(d) => {
+                let rows = i64::from(self.geo.rows.max(2) - 1);
+                if let Some(t) = self.tab_mut() {
+                    t.scroll_by(-i64::from(d) * rows);
+                }
+                cx.invalidate();
+            }
+            Action::ScrollTop => {
+                if let Some(t) = self.tab_mut() {
+                    t.scroll = t.max_scroll();
+                }
+                cx.invalidate();
+            }
+            Action::ScrollBottom => {
+                if let Some(t) = self.tab_mut() {
+                    t.scroll = 0;
+                }
+                cx.invalidate();
+            }
+            Action::SelectAll => {
+                if let Some(t) = self.tab_mut() {
+                    let (first, end) = {
+                        let term = t.term.lock().unwrap_or_else(|e| e.into_inner());
+                        (term.first_line(), term.end_line())
+                    };
+                    let mut s = Selection::start(Pos { line: first, col: 0 });
+                    s.head = Pos { line: end.saturating_sub(1), col: usize::MAX / 2 };
+                    t.sel = Some(s);
+                }
+                cx.invalidate();
+            }
+            Action::NextTab | Action::PrevTab => {}
+        }
+    }
+
+    /// Puts the selected text on the clipboard; true when there was any.
+    pub fn copy(&mut self, cx: &mut Cx) -> bool {
+        let Some(tab) = self.tab() else { return false };
+        let Some(sel) = tab.sel.filter(|s| !s.is_empty()) else { return false };
+        let text = sel.text(&tab.term.lock().unwrap_or_else(|e| e.into_inner()));
+        if text.is_empty() {
+            return false;
+        }
+        let lines = text.lines().count();
+        self.be.set_clipboard(&text);
+        cx.toast(if lines > 1 { format!("Copied \u{b7} {lines} lines") } else { "Copied".to_owned() }, None);
+        true
+    }
+
+    /// Writes the clipboard's text to the program: as a bracketed paste when it asked for one, with the end-of-paste mark taken out of
+    /// the text (so a pasted text cannot end its own bracket and run what follows).
+    pub fn paste(&mut self, cx: &mut Cx) {
+        let Some(text) = self.be.clipboard().filter(|t| !t.is_empty()) else { return };
+        let Some(tab) = self.tab_mut() else { return };
+        if tab.exit.is_some() {
+            return;
+        }
+        let bracketed = tab.term.lock().unwrap_or_else(|e| e.into_inner()).bracketed_paste();
+        tab.typed();
+        tab.write(&keys::paste(&text, bracketed));
+        self.active_at = winrust_ui::anim::now_ms();
+        cx.invalidate();
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the mouse on the grid
+
+    /// The program asked for mouse reports and Shift is not held.
+    fn program_mouse(&self, shift: bool) -> bool {
+        self.tab().is_some_and(|t| mouse_is_the_program_s(&t.term.lock().unwrap_or_else(|e| e.into_inner()), shift))
+    }
+
+    fn report(&mut self, button: u8, press: bool, motion: bool, x: f32, y: f32, held: Held) {
+        let (row, col) = self.cell_rc(x, y);
+        let sgr = self.tab().is_some_and(|t| t.term.lock().unwrap_or_else(|e| e.into_inner()).sgr_mouse());
+        if let Some(bytes) = mouse_report(button, press, motion, held, row, col, sgr)
+            && let Some(t) = self.tab()
+        {
+            t.write(&bytes);
+        }
+    }
+
+    /// The pointer went down on the grid.
+    pub fn view_down(&mut self, b: Button, x: f32, y: f32, ctrl: bool, shift: bool, cx: &mut Cx) {
+        if self.tab().is_none() {
+            return;
+        }
+        let alt = cx.alt;
+        if self.program_mouse(shift) {
+            let n = match b {
+                Button::Left => 0,
+                Button::Middle => 1,
+                Button::Right => 2,
+            };
+            self.held = Some(n);
+            self.report(n, true, false, x, y, Held { ctrl, shift: false, alt });
+            return;
+        }
+        match b {
+            Button::Right => {
+                // a selection is copied and let go of, no selection pastes: Windows Terminal's right click
+                if self.tab().is_some_and(|t| t.sel.is_some_and(|s| !s.is_empty())) {
+                    self.copy(cx);
+                    if let Some(t) = self.tab_mut() {
+                        t.sel = None;
+                    }
+                } else {
+                    self.paste(cx);
+                }
+                cx.invalidate();
+            }
+            Button::Middle => {}
+            Button::Left => {
+                if ctrl && let Some(uri) = self.link_at(x, y) {
+                    self.be.open_link(&uri);
+                    return;
+                }
+                let at = self.pos_at(x, y);
+                let now = self.be.now_ms();
+                let again = now.saturating_sub(self.clicks.0) < MULTI_CLICK_MS && self.clicks.1 == at && self.clicks.2 > 0;
+                let n = if again { self.clicks.2 % 3 + 1 } else { 1 };
+                self.clicks = (now, at, n);
+                let Some(tab) = self.tab_mut() else { return };
+                if shift && let Some(s) = tab.sel.as_mut() {
+                    s.head = at;
+                    tab.dragging = true;
+                    cx.invalidate();
+                    return;
+                }
+                let term = Arc::clone(&tab.term);
+                let t = term.lock().unwrap_or_else(|e| e.into_inner());
+                tab.sel = Some(match n {
+                    2 => Selection::word(&t, at),
+                    3 => Selection::line(at),
+                    _ => Selection::start(at),
+                });
+                tab.dragging = true;
+                cx.invalidate();
+            }
+        }
+    }
+
+    /// The pointer moved with the button held that went down on the grid.
+    pub fn view_drag(&mut self, x: f32, y: f32, ctrl: bool, shift: bool, cx: &mut Cx) {
+        if let Some(n) = self.held {
+            let mode = self.tab().map(|t| t.term.lock().unwrap_or_else(|e| e.into_inner()).mouse());
+            if matches!(mode, Some(Mouse::Drag | Mouse::Motion)) {
+                self.report(n, true, true, x, y, Held { ctrl, shift, alt: cx.alt });
+            }
+            return;
+        }
+        if !self.tab().is_some_and(|t| t.dragging) {
+            return;
+        }
+        // above or below the grid the output scrolls under the pointer
+        let (top, bottom) = (self.geo.view.y, self.geo.view.y + f32::from(self.geo.rows) * self.geo.cell.1);
+        if let Some(t) = self.tab_mut() {
+            if y < top {
+                t.scroll_by(1);
+            } else if y > bottom {
+                t.scroll_by(-1);
+            }
+        }
+        let at = self.pos_at(x, y);
+        if let Some(t) = self.tab_mut()
+            && let Some(s) = t.sel.as_mut()
+        {
+            s.drag(at);
+        }
+        cx.invalidate();
+    }
+
+    pub fn view_up(&mut self, x: f32, y: f32, ctrl: bool, shift: bool, cx: &mut Cx) {
+        if let Some(n) = self.held.take() {
+            self.report(n, false, false, x, y, Held { ctrl, shift, alt: cx.alt });
+            return;
+        }
+        if let Some(t) = self.tab_mut() {
+            t.dragging = false;
+            // a click that did not move selects nothing
+            if t.sel.is_some_and(|s| s.is_empty()) {
+                t.sel = None;
+            }
+        }
+        cx.invalidate();
+    }
+
+    /// The wheel over the grid, `dy` notches (positive: up): a program that asked for the mouse gets it, a full-screen one gets arrows,
+    /// the scrollback moves otherwise, and Ctrl+wheel changes the text size.
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, ctrl: bool, shift: bool, cx: &mut Cx) {
+        if self.tab().is_none() || dy == 0.0 {
+            return;
+        }
+        if ctrl {
+            self.wheel_acc += dy;
+            let n = self.wheel_acc.trunc();
+            self.wheel_acc -= n;
+            if n != 0.0 {
+                self.zoom(n.signum() as i8, cx);
+            }
+            return;
+        }
+        let notches = dy.abs().ceil().max(1.0) as u32;
+        if self.program_mouse(shift) {
+            for _ in 0..notches {
+                self.report(if dy > 0.0 { 64 } else { 65 }, true, false, x, y, Held { ctrl, shift: false, alt: cx.alt });
+            }
+            return;
+        }
+        if self.alt_screen() {
+            let app = self.app_cursor();
+            if let Some(t) = self.tab() {
+                t.write(&wheel_arrows(dy > 0.0, notches, app));
+            }
+            return;
+        }
+        self.wheel_acc += dy * 3.0;
+        let n = self.wheel_acc.trunc();
+        self.wheel_acc -= n;
+        if let Some(t) = self.tab_mut() {
+            t.scroll_by(n as i64);
+        }
+        cx.invalidate();
+    }
+
+    /// The thumb of the scroll bar was pressed or dragged to the window's `y`: the view goes where the thumb is.
+    pub fn bar_to(&mut self, y: f32, grab: f32) {
+        let (ty, th) = (self.geo.bar.y, self.geo.bar.h);
+        let thumb = self.geo.thumb.1;
+        let free = (th - thumb).max(1.0);
+        let frac = ((y - ty - grab) / free).clamp(0.0, 1.0);
+        if let Some(t) = self.tab_mut() {
+            let max = t.max_scroll() as f32;
+            t.scroll = ((1.0 - frac) * max).round() as usize;
+        }
+    }
+
+    /// The link under a cell of the view, if it has one.
+    #[must_use]
+    pub fn link_at(&self, x: f32, y: f32) -> Option<String> {
+        let tab = self.tab()?;
+        let at = self.pos_at(x, y);
+        let t = tab.term.lock().unwrap_or_else(|e| e.into_inner());
+        let cell = t.line(at.line)?.get(at.col)?;
+        t.link(cell.pen.link).map(str::to_owned)
+    }
+}
