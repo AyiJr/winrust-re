@@ -60,6 +60,8 @@ pub const ID_TAB_X: Id = 60; // 60..100
 pub const ID_CRUMB: Id = 100; // 100..140
 pub const ID_SIDE: Id = 200; // the sidebar's scroll area; 201 its bar
 pub const ID_PLACE: Id = 210; // 210..300
+/// How many rows Quick access can have: the ids of ID_PLACE up to ID_PC.
+pub const MAX_PLACES: usize = (ID_PC - ID_PLACE) as usize;
 pub const ID_PC: Id = 300;
 pub const ID_DRIVE: Id = 310; // 310..350
 pub const ID_EJECT: Id = 350; // 350..390

@@ -364,6 +364,8 @@ pub fn places() -> Places {
             quick.push(Place { title, path: p, icon: IconKind::Folder(None), pinned: true });
         }
     }
+    // the rows of Quick access have ids 210 and up, and 300 is This PC: the 91st pin would open This PC and the next ones the drives
+    quick.truncate(super::model::MAX_PLACES);
     Places { quick, drives: drives() }
 }
 

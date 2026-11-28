@@ -858,6 +858,13 @@ fn this_pc_sorts_its_drives_and_has_the_drives_menu() {
 }
 
 #[test]
+fn the_rows_of_quick_access_never_reach_the_id_of_this_pc() {
+    // the click handler maps ID_PLACE..ID_PLACE + 90 to places, and ID_PC is the next id after the last one
+    assert_eq!(MAX_PLACES, 90);
+    assert!(ID_PLACE + MAX_PLACES as Id <= ID_PC);
+}
+
+#[test]
 fn a_watcher_reload_keeps_a_folders_size_only_while_its_time_is_the_same() {
     let mut t = T::new("images");
     let (dir, w) = (t.fm.dir.clone(), t.row("Screenshots"));
