@@ -148,6 +148,20 @@ pub fn kill_shell_explorers() {
     shell_explorers().into_iter().for_each(kill);
 }
 
+/// Whether the bar (window class `topbar`) is there AND answers. A bar blocked in its message loop still owns the window, and
+/// has already hidden the system taskbar: counting it as up leaves the user with a bar that does not click and no taskbar.
+/// SMTO_ABORTIFHUNG makes a hung window fail at once; a slow but live one gets 3 s. Callers act only on repeated failures.
+pub fn bar_responsive() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    let class: Vec<u16> = "topbar".encode_utf16().chain([0]).collect();
+    // SAFETY: a window lookup and a message with no pointers.
+    unsafe {
+        let bar = FindWindowW(class.as_ptr(), std::ptr::null());
+        let mut r = 0usize;
+        !bar.is_null() && SendMessageTimeoutW(bar, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, &mut r) != 0
+    }
+}
+
 /// Whether this process runs with an elevated (administrator) token.
 pub fn elevated() -> bool {
     use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
