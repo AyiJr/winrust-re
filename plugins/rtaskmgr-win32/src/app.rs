@@ -878,15 +878,26 @@ impl Tm {
         self.say(&msg, dot);
     }
 
-    /// Switches a thing of the Speed page (a profile, the cache, a tweak); the Defender one asks first.
+    /// Switches a thing of the Speed page (a profile, the cache, a tweak); the Defender one and the VBS one ask first.
     pub fn boost_set(&mut self, id: boost::Id, on: bool, cx: &mut Cx) {
-        if on && id == boost::Id::Defender {
+        if on && (id == boost::Id::Defender || id == boost::Id::Vbs) {
             self.ask = Some(Ask::Boost(id));
+            let (title, text) = if id == boost::Id::Vbs {
+                (
+                    t!("Виртуализация и целостность памяти", "Virtualization and memory integrity", ja: "仮想化とメモリ整合性", pt: "Virtualização e integridade de memória", zh: "虚拟化和内存完整性"),
+                    t!("Безопасность на основе виртуализации и целостность памяти выключатся после перезагрузки: вредоносному драйверу будет проще попасть в ядро. Включить?", "Virtualization-based security and memory integrity turn off after a reboot: a malicious driver gets into the kernel more easily. Turn on?", ja: "再起動後に仮想化ベースのセキュリティとメモリ整合性がオフになり、悪意のあるドライバーがカーネルに入り込みやすくなります。有効にしますか?", pt: "A segurança baseada em virtualização e a integridade de memória serão desligadas após reiniciar: um driver malicioso entra no kernel com mais facilidade. Ativar?", zh: "重启后将关闭基于虚拟化的安全性和内存完整性：恶意驱动更容易进入内核。要开启吗？"),
+                )
+            } else {
+                (
+                    t!("Исключения Defender", "Defender exclusions", ja: "Defender の除外", pt: "Exclusões do Defender", zh: "Defender 排除项"),
+                    t!("Defender перестанет проверять кэши сборки и библиотеки игр (cargo, npm, pip, Steam, Epic…). Вредоносный файл в этих папках не будет найден при открытии. Включить?", "Defender will stop scanning build caches and game libraries (cargo, npm, pip, Steam, Epic…). A malicious file in those folders will not be caught when opened. Enable?", ja: "Defender はビルド キャッシュとゲーム ライブラリ (cargo、npm、pip、Steam、Epic…) のスキャンを停止します。これらのフォルダー内の悪意のあるファイルは、開いても検出されません。有効にしますか?", pt: "O Defender vai deixar de verificar caches de compilação e bibliotecas de jogos (cargo, npm, pip, Steam, Epic…). Um arquivo malicioso nessas pastas não será detectado ao ser aberto. Ativar?", zh: "Defender 将不再扫描编译缓存和游戏库（cargo、npm、pip、Steam、Epic…）。这些文件夹中的恶意文件在被打开时不会被拦截。要启用吗？"),
+                )
+            };
             cx.dialog(
                 TAG_BOOST,
                 Dialog::new(
-                    t!("Исключения Defender", "Defender exclusions", ja: "Defender の除外", pt: "Exclusões do Defender", zh: "Defender 排除项"),
-                    t!("Defender перестанет проверять кэши сборки и библиотеки игр (cargo, npm, pip, Steam, Epic…). Вредоносный файл в этих папках не будет найден при открытии. Включить?", "Defender will stop scanning build caches and game libraries (cargo, npm, pip, Steam, Epic…). A malicious file in those folders will not be caught when opened. Enable?", ja: "Defender はビルド キャッシュとゲーム ライブラリ (cargo、npm、pip、Steam、Epic…) のスキャンを停止します。これらのフォルダー内の悪意のあるファイルは、開いても検出されません。有効にしますか?", pt: "O Defender vai deixar de verificar caches de compilação e bibliotecas de jogos (cargo, npm, pip, Steam, Epic…). Um arquivo malicioso nessas pastas não será detectado ao ser aberto. Ativar?", zh: "Defender 将不再扫描编译缓存和游戏库（cargo、npm、pip、Steam、Epic…）。这些文件夹中的恶意文件在被打开时不会被拦截。要启用吗？"),
+                    title,
+                    text,
                     &[t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"), t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用")],
                 )
                 .icon(crate::look::I_SHIELD, true),
