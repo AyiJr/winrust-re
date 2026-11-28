@@ -329,6 +329,26 @@ struct ButtonDrag {
     pin: usize, // the pin's place in PINS now (it changes as the button moves)
     start: (i32, i32),
     moved: bool,
+    /// The bar it is dragged on, where the pointer is now (client pixels) and how far along the bar the pointer was from
+    /// the middle of the button when it took it: the button is drawn under the pointer as it was taken.
+    hwnd: HWND,
+    at: (i32, i32),
+    grip: i32,
+}
+
+impl ButtonDrag {
+    /// The middle of the carried button, in client pixels of its bar.
+    fn carried(&self, vert: bool) -> (i32, i32) {
+        if vert { (self.at.0, self.at.1 - self.grip) } else { (self.at.0 - self.grip, self.at.1) }
+    }
+}
+
+/// The pinned button being carried along `bar`, for its painter: the key of the slot it holds now and where its middle is
+/// along the bar (window-local DIPs). Nothing until the press has become a drag.
+fn carried_button(bar: &bars::BarCx) -> Option<(i32, f32)> {
+    let (pin, at) = BUTTON_DRAG.with_borrow(|d| d.as_ref().filter(|d| d.moved && d.hwnd == bar.hwnd).map(|d| (d.pin, d.carried(vert()))))?;
+    let slot = bar.btns.borrow().iter().position(|b| BTNS.with_borrow(|v| v.get(b.idx).and_then(|x| x.pin)) == Some(pin))?;
+    Some((slot as i32 + 1, (if vert() { at.1 } else { at.0 }) as f32 / bar.scale.get()))
 }
 
 thread_local! {
@@ -1877,6 +1897,7 @@ unsafe fn build_live(bar: &bars::BarCx) -> barui::Live {
         task: open(ui::panel::Id::Task),
         jump: if open(ui::panel::Id::Jump) { JL_KEY.get() } else { None },
         hidden: bar.fs.get() || (i18n::style::autohide() && bar.desk_hide.get()),
+        drag: carried_button(bar),
     }
 }
 
@@ -2863,9 +2884,12 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if (px - d.start.0).abs() >= bar.dp(4.0) || (py - d.start.1).abs() >= bar.dp(4.0) {
                     d.moved = true;
                 }
-                d.moved.then_some(d.pin)
+                d.at = (px, py);
+                d.moved.then_some((d.pin, d.carried(vert())))
             });
-            if let Some(pin) = dragging {
+            if let Some((pin, (cx, cy))) = dragging {
+                // it takes the place of the button its middle is over: what is seen to cover a slot is what takes it
+                let h = hit(&bar, cx, cy);
                 if let Some(to) = pin_of_key(h).filter(|&to| to != pin)
                     && reorder_pins(pin, to)
                 {
@@ -2938,7 +2962,9 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 && let Some(pin) = pin_of_key(h)
             {
                 // held, not clicked yet: it is a click when it comes up without a drag
-                BUTTON_DRAG.set(Some(ButtonDrag { pin, start: (px, py), moved: false }));
+                let mid = bar.ui.borrow().as_ref().and_then(|u| u.layout().center_of(h)).map_or(if vert() { py } else { px }, |(cx, cy)| bar.dp(if vert() { cy } else { cx }));
+                let grip = if vert() { py } else { px } - mid;
+                BUTTON_DRAG.set(Some(ButtonDrag { pin, start: (px, py), moved: false, hwnd, at: (px, py), grip }));
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, null(), 0);
                 return 0;

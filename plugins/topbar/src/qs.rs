@@ -402,7 +402,7 @@ impl qp::Host for Live {
         };
         let (bt, air, acc, eco) = (crate::quick::bluetooth(), crate::quick::airplane(), crate::quick::accessibility_on(), crate::quick::energy_saver());
         let (hot, night) = (crate::quick::hotspot(), crate::quick::night_light());
-        let tile = |on: bool, status: String| qp::Tile { status, on };
+        let tile = |on: bool, status: String| qp::Tile { status, on, hidden: false };
         let tiles = vec![
             tile(q >= 0, wsub),
             tile(bt == Some(true), onoff(bt)),
@@ -425,6 +425,14 @@ impl qp::Host for Live {
             battery: (pct >= 0).then_some((pct, ac)),
             audio: Rc::clone(&self.audio),
         }
+    }
+
+    fn order(&mut self) -> ui::qs_order::Order {
+        ui::qs_order::load()
+    }
+
+    fn reorder(&mut self, order: &ui::qs_order::Order) {
+        ui::qs_order::save(order);
     }
 
     fn tile(&mut self, i: usize, cx: &mut ui::panel::Cx) {
