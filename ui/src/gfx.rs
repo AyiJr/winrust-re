@@ -2173,7 +2173,10 @@ impl Canvas<'_> {
             let target = rt.CreateCompatibleRenderTarget(Some(&size), None, None, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok()?;
             target.BeginDraw();
             target.Clear(Some(&Rgba::TRANSPARENT.d2d()));
-            shape(&target)?;
+            if shape(&target).is_none() {
+                let _ = target.EndDraw(None, None); // a target is not left in the middle of a draw
+                return None;
+            }
             target.EndDraw(None, None).ok()?;
             let input = target.GetBitmap().ok()?;
 
