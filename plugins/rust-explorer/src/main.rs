@@ -273,11 +273,27 @@ fn paste(h: HWND, dir: &PathBuf) {
     let Some((paths, cut)) = sh::clip_get() else { return };
     let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
     if fast && !jobs::busy() {
-        jobs::copy(h as isize, paths, dir.clone(), cut);
-    } else {
-        let _ = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir);
+        // the clipboard is emptied when the move has arrived (cut_finished, from WM_JOB), not before: a failed or cancelled move keeps its cut
+        if cut { *PENDING_CUT.lock().unwrap() = paths.clone(); }
+        if !jobs::copy(h as isize, paths, dir.clone(), cut) { PENDING_CUT.lock().unwrap().clear(); }
+    } else if sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir).is_ok() && cut {
+        sh::clip_clear();
     }
-    if cut { sh::clip_clear(); }
+}
+
+/// What a cut handed to our own copier: the clipboard is emptied only when that job ended well and still holds the same cut.
+static PENDING_CUT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a finished move empties the clipboard: it did not fail, and the clipboard still holds the cut that was moved (a new Ctrl+C
+/// or Ctrl+X made while the job ran is not to be wiped).
+fn clears_cut(pending: &[PathBuf], ok: bool, clip: Option<(Vec<PathBuf>, bool)>) -> bool {
+    ok && !pending.is_empty() && clip.is_some_and(|(paths, cut)| cut && paths == pending)
+}
+
+/// The copier's job ended (WM_JOB), `ok` = with no error: empties the clipboard of a cut that arrived.
+pub(crate) fn cut_finished(ok: bool) {
+    let pending = std::mem::take(&mut *PENDING_CUT.lock().unwrap());
+    if clears_cut(&pending, ok, if pending.is_empty() { None } else { sh::clip_get() }) { sh::clip_clear(); }
 }
 
 const MENU_ZIP: u32 = 0x9001;
@@ -1219,6 +1235,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_APP => { reload(h); 0 }
             WM_JOB => {
                 let err = *Box::from_raw(wp as *mut Option<String>);
+                cut_finished(err.is_none());
                 reload(h);
                 if let Some(e) = err { MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
                 0
@@ -1313,6 +1330,19 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cut_empties_the_clipboard_only_when_the_move_arrived_and_the_clipboard_is_still_that_cut() {
+        let p = |s: &str| PathBuf::from(s);
+        let cut = Some((vec![p(r"C:\a"), p(r"C:\b")], true));
+        let pending = [p(r"C:\a"), p(r"C:\b")];
+        assert!(super::clears_cut(&pending, true, cut.clone()));
+        assert!(!super::clears_cut(&pending, false, cut.clone()), "a failed or cancelled move keeps the cut");
+        assert!(!super::clears_cut(&[], true, cut), "not a cut of ours");
+        assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\a"), p(r"C:\b")], false))), "it was copied again meanwhile");
+        assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\z")], true))), "something else was cut meanwhile");
+        assert!(!super::clears_cut(&pending, true, None));
+    }
+
     #[test]
     fn names_sort_like_explorer_numbers_by_value_folders_first() {
         let r = |name: &str, dir: bool, size: u64| super::Row { name: name.into(), dir, size, time: 0, icon: -1, hdr: false };
