@@ -207,6 +207,7 @@ pub(crate) unsafe fn render(args: &[String]) {
         side,
         size,
         align_left: args.iter().any(|a| a == "alignl"),
+        start_left: args.iter().any(|a| a == "startl"),
         screen,
         full: !second || same,
         op,
@@ -560,6 +561,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         side,
         size: 1,
         align_left: false,
+        start_left: false,
         screen: (screen_w, screen_h),
         full: true,
         op: 0.85,
@@ -1125,7 +1127,7 @@ fn demo_switcher(scale: f32, screen: (i32, i32), n_wins: usize, per_monitor: boo
         .collect();
     // A deterministic window image exercises the same snapshot drawing path as a captured window.
     if let Some(icon) = demo_snapshot() { crate::snapshots::insert(4, Rc::new(OwnedIcon(icon)), 480, 270); }
-    Box::new(Switcher::new(scale, (0, 0, screen.0, screen.1), cards, per_monitor, Switch { selected: || 1, point: |_| {}, pick: |_| {} }))
+    Box::new(Switcher::new(scale, (0, 0, screen.0, screen.1), cards, per_monitor, Switch { selected: || 1, point: |_| {}, pick: |_| {}, focus: || false }))
 }
 
 fn demo_snapshot() -> Option<Hi> {

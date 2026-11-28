@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, ClientToScreen, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::{ChangeWindowMessageFilterEx, IsIconic, MSGFLT_ALLOW, PostMessageW, SW_RESTORE, SendMessageW, SetForegroundWindow, ShowWindow, WM_APP, WM_APPCOMMAND, WM_COPYDATA, WM_LBUTTONUP, WM_NCDESTROY, WM_TIMER},
+        WindowsAndMessaging::{ChangeWindowMessageFilterEx, IsIconic, KillTimer, MSGFLT_ALLOW, PostMessageW, SW_RESTORE, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, WM_APP, WM_APPCOMMAND, WM_COPYDATA, WM_DEVICECHANGE, WM_LBUTTONUP, WM_NCDESTROY, WM_TIMER},
     },
 };
 use winrust_common::{deskmenu, filemenu, t, tf};
@@ -45,6 +45,9 @@ pub const MSG_WATCH: u32 = WM_APP + 21;
 pub const MSG_FORWARD: u32 = WM_APP + 20;
 /// Posted to wake the subclass so that it runs what was queued.
 const MSG_WAKE: u32 = WM_APP + 60;
+/// The timer that waits for a plugged-in drive to settle: a drive's arrival is several messages, and the first of them comes before
+/// the volume can be asked how full it is.
+const DRIVES_TIMER: usize = 0x4452;
 
 /// How many pictures the worker has brought to a window (what the self-test looks at).
 static PICTURES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -181,6 +184,19 @@ unsafe extern "system" fn subclass(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
             }
             _ => {}
         }
+    }
+    // a drive came or went (the device tree changed, a volume arrived or was removed): the sidebar lists the drives again (#186)
+    if m == WM_DEVICECHANGE && matches!(wp, 0x0007 | 0x8000 | 0x8004) {
+        // SAFETY: a timer on our own window, one for the whole burst.
+        unsafe { SetTimer(h, DRIVES_TIMER, 500, None) };
+    }
+    if m == WM_TIMER && wp == DRIVES_TIMER {
+        // SAFETY: our own timer and window.
+        unsafe {
+            KillTimer(h, DRIVES_TIMER);
+            PostMessageW(h, MSG_PLACES, 0, 0);
+        }
+        return 0;
     }
     if m == WM_NCDESTROY {
         // SAFETY: removes the subclass this function was installed as.

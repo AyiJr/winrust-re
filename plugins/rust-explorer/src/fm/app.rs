@@ -358,7 +358,14 @@ impl App for Fm {
     fn click(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
         if let Some(i) = self.row_at_id(id) {
             match b {
-                Button::Left => self.list.lift(i),
+                Button::Left => {
+                    self.list.lift(i);
+                    // single-click mode: the press that was no drag and no Ctrl / Shift selection opens the row (#139)
+                    if self.be.single_click() && !cx.mods.ctrl && !cx.mods.shift && !self.dragging && self.ren.is_none() {
+                        self.open_row(i, false, cx);
+                        self.settle(cx);
+                    }
+                }
                 Button::Middle => {
                     if self.rows.get(i).is_some_and(|r| r.dir) {
                         self.open_row(i, true, cx);
@@ -457,6 +464,9 @@ impl App for Fm {
                     self.open_folder_menu_at_pointer(x, y, cx);
                 } else if let Some(ColItem::Title(k)) = col_of(ID_COLS, id) {
                     self.sort_by(k, cx);
+                } else if b == Button::Left && id != ID_PV_BODY && !cx.mods.ctrl && !cx.mods.shift && self.be.single_click() {
+                    // single-click mode: a click on empty space goes up one folder, as a double click does otherwise (#139)
+                    self.up(cx);
                 }
             }
             _ => {
@@ -470,6 +480,10 @@ impl App for Fm {
     }
 
     fn double(&mut self, id: Id, cx: &mut Cx) {
+        // in single-click mode the first click of a double click has done it all; the second must not open what is now under it
+        if self.be.single_click() {
+            return;
+        }
         if let Some(i) = self.row_at_id(id) {
             if self.ren.is_none() {
                 self.open_row(i, false, cx);

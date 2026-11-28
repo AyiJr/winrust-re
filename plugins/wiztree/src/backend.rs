@@ -9,10 +9,11 @@ use std::{
 };
 
 use windows_sys::Win32::{
+    Foundation::CloseHandle,
     Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW},
     UI::{
         Shell::{IsUserAnAdmin, ShellExecuteW},
-        WindowsAndMessaging::SW_SHOWNORMAL,
+        WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL},
     },
 };
 use winrust_common::mft::{self, Rec, ROOT};
@@ -63,6 +64,56 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn from_wide(b: &[u16]) -> String {
     String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
+}
+
+/// The token's elevation type: 3 is the split token Explorer gives, which a UAC request raises. Anything else without admin
+/// rights cannot be raised from here: a standard user (1), or the "basic user" token `runas /trustlevel` derives from an
+/// elevated one (WinRust starts the bar, the search and what they open with it), which still says 2 (full). From that one
+/// a UAC request quietly starts another copy without rights.
+fn elevation() -> i32 {
+    use windows_sys::Win32::{Security::{GetTokenInformation, TokenElevationType, TOKEN_QUERY}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
+    let (mut token, mut kind, mut len) = (null_mut(), 0i32, 0u32);
+    // SAFETY: plain queries; the out-parameters are locals, the handle is closed.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return 1;
+        }
+        let ok = GetTokenInformation(token, TokenElevationType, (&mut kind as *mut i32).cast(), 4, &mut len) != 0;
+        CloseHandle(token);
+        if ok { kind } else { 1 }
+    }
+}
+
+/// Explorer is the shell (not WinRust's file manager): it can start a program with its own token.
+fn explorer_is_shell() -> bool {
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain queries; the buffer is as long as is said, the handle is closed.
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), &mut pid);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let (mut buf, mut len) = ([0u16; 520], 520u32);
+        let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        ok && from_wide(&buf[..len as usize]).to_lowercase().ends_with(r"\explorer.exe")
+    }
+}
+
+/// Explorer starts programs without arguments: the copy it starts finds them here (written a moment before).
+fn note_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"WinRust\disk-start.txt"))
+}
+
+/// The arguments the copy started through Explorer was meant to get: only a note written within the last 30 s counts.
+pub fn take_note() -> Option<Vec<String>> {
+    let path = note_path()?;
+    let fresh = path.metadata().ok()?.modified().ok()?.elapsed().is_ok_and(|e| e.as_secs() < 30);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    fresh.then(|| text.split_whitespace().map(String::from).collect())
 }
 
 /// The machine.
@@ -123,8 +174,17 @@ impl Backend for Real {
 
     fn restart_elevated(&self, drive: char) -> bool {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+        let via_shell = std::env::args().any(|a| a == "--via-shell");
+        if elevation() != 3 && !via_shell && explorer_is_shell() && let Some(note) = note_path() {
+            // a token UAC cannot raise: Explorer starts a copy with its own, and that one asks
+            let _ = note.parent().map(std::fs::create_dir_all);
+            if std::fs::write(&note, format!("{drive}: --via-shell")).is_ok() && std::process::Command::new("explorer.exe").arg(&exe).spawn().is_ok() {
+                return true;
+            }
+        }
+        // the copy it starts is told it is the elevated one, so that it never asks again (see `main`)
         // SAFETY: NUL-terminated strings that live for the call.
-        let r = unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe).as_ptr(), wide(&format!("{drive}:")).as_ptr(), null(), SW_SHOWNORMAL) };
+        let r = unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe).as_ptr(), wide(&format!("{drive}: --elevated")).as_ptr(), null(), SW_SHOWNORMAL) };
         r as usize > 32
     }
 

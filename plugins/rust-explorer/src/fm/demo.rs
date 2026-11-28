@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
 };
 
@@ -156,11 +156,13 @@ pub struct Fake {
     /// Every call the window made on the machine, in order, as a line of text.
     pub calls: Mutex<Vec<String>>,
     era: AtomicU32,
+    /// Windows' single-click option, as a test sets it.
+    pub single: AtomicBool,
 }
 
 impl Default for Fake {
     fn default() -> Self {
-        Self { fs: Mutex::new(tree()), drives: Mutex::new(drive_list()), pins: Mutex::new(vec![p(r"C:\Projects")]), flags: Mutex::new((false, true)), job: Mutex::new(None), calls: Mutex::new(Vec::new()), era: AtomicU32::new(1) }
+        Self { fs: Mutex::new(tree()), drives: Mutex::new(drive_list()), pins: Mutex::new(vec![p(r"C:\Projects")]), flags: Mutex::new((false, true)), job: Mutex::new(None), calls: Mutex::new(Vec::new()), era: AtomicU32::new(1), single: AtomicBool::new(false) }
     }
 }
 
@@ -328,6 +330,10 @@ impl Backend for Fake {
 
     fn era(&self) -> u32 {
         self.era.load(Relaxed)
+    }
+
+    fn single_click(&self) -> bool {
+        self.single.load(Relaxed)
     }
 
     fn run(&self, _owner: isize, d: Do) {

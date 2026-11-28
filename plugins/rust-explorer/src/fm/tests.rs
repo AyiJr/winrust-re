@@ -834,6 +834,29 @@ fn a_double_click_on_empty_space_goes_up_and_a_double_click_on_a_row_opens_it() 
 }
 
 #[test]
+fn in_single_click_mode_a_click_opens_a_row_and_a_click_on_empty_space_goes_up() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut t = T::new("folder");
+    t.fake.single.store(true, Relaxed);
+    let i = t.row("Projects");
+    // a Ctrl click only extends the selection
+    let mut cx = t.cx(false);
+    cx.mods = Mods { ctrl: true, shift: false };
+    t.fm.down(row_id(ID_LIST, i), Button::Left, 10.0, 10.0, &mut cx);
+    t.fm.click(row_id(ID_LIST, i), Button::Left, 10.0, 10.0, &mut cx);
+    assert_eq!(t.dir(), r"C:\");
+    t.click(row_id(ID_LIST, i), Button::Left);
+    assert_eq!(t.dir(), r"C:\Projects");
+    // the double click that follows opens nothing more
+    let mut cx = Cx::default();
+    let j = t.row(&t.names()[0].clone());
+    t.fm.double(row_id(ID_LIST, j), &mut cx);
+    assert_eq!(t.dir(), r"C:\Projects");
+    t.click(ID_LIST, Button::Left);
+    assert_eq!(t.dir(), r"C:\");
+}
+
+#[test]
 fn the_empty_folder_and_the_empty_search_have_a_button_that_makes_or_clears() {
     let mut t = T::new("empty");
     assert!(t.fm.rows.is_empty());

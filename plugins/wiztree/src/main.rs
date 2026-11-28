@@ -35,11 +35,15 @@ fn main() {
     if let Some(code) = check::cli(&args).or_else(|| winrust_ui::render::cli(&args, demo::demo, &demo::STATES)) {
         quit(code as u32);
     }
-    let letter = args.first().and_then(|a| a.chars().next()).filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase());
+    // Explorer starts a program without arguments: a copy started that way finds them in a note the one before it wrote
+    let args = if args.is_empty() { backend::take_note().unwrap_or_default() } else { args };
+    let letter = args.iter().find(|a| a.len() == 2 && a.ends_with(':')).and_then(|a| a.chars().next()).filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase());
     let be: Arc<dyn Backend> = Arc::new(Real);
     // the file table needs administrator rights: ask once through UAC and let the elevated copy do the work; if the user says no,
-    // the window opens and says what it needs
-    if !be.is_admin() && be.restart_elevated(letter.unwrap_or('C')) {
+    // the window opens and says what it needs. The copy that UAC started (`--elevated`) never asks again: on a PC that elevates
+    // without a prompt, one that could not be raised started the next one forever (the cursor spun, nothing opened); it opens
+    // the same window, whose card offers the other ways (#146).
+    if !be.is_admin() && !args.iter().any(|a| a == "--elevated") && be.restart_elevated(letter.unwrap_or('C')) {
         quit(0);
     }
     let app = app::Disk::new(be, letter);

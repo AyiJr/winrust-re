@@ -40,6 +40,7 @@ mod recent;
 mod ui;
 mod vdesk;
 mod wins;
+mod wmi;
 mod render;
 mod selftest;
 mod bars;
@@ -132,6 +133,7 @@ static SWITCHING: AtomicBool = AtomicBool::new(false); // Alt+Tab switcher open 
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
+const TILE_WINDOWS: u32 = WM_APP + 23; // posted by the keyboard hook: Ctrl+Alt+T = the gear menu's "Tile the windows"
 const SYNC_BARS: u32 = WM_APP + 22; // posted by a bar when its monitor's scale changed: the main bar makes the bars match the monitors
 const WIN_NUM: u32 = WM_APP + 15; // posted by the keyboard hook: Win+1..9 (wp 0..8) = the n-th button of the bar
 const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our power-user menu (start_menu)
@@ -321,6 +323,41 @@ fn btn_at(key: i32) -> Option<(Option<usize>, Vec<HWND>, HICON)> {
     BTNS.with_borrow(|v| v.get(bb.idx).map(|x| (x.pin, bb.wins, x.icon)))
 }
 
+/// A pinned app button held with the left button: dragging it over another pinned button moves it there (#73). The click is
+/// done when the button comes up without a drag.
+struct ButtonDrag {
+    pin: usize, // the pin's place in PINS now (it changes as the button moves)
+    start: (i32, i32),
+    moved: bool,
+}
+
+thread_local! {
+    static BUTTON_DRAG: RefCell<Option<ButtonDrag>> = const { RefCell::new(None) };
+}
+
+/// Where `from` goes when it is moved to `to`: the others shift by one. false when nothing moves.
+fn move_item<T>(items: &mut [T], from: usize, to: usize) -> bool {
+    if from >= items.len() || to >= items.len() || from == to {
+        return false;
+    }
+    if from < to { items[from..=to].rotate_left(1) } else { items[to..=from].rotate_right(1) }
+    true
+}
+
+/// The pin behind app button `key` of the bar being served, if it is a pinned one.
+fn pin_of_key(key: i32) -> Option<usize> {
+    btn_at(key).and_then(|b| b.0)
+}
+
+/// Moves pin `from` to the place of pin `to`, keeps the order and lays the buttons out again.
+fn reorder_pins(from: usize, to: usize) -> bool {
+    if !PINS.with_borrow_mut(|p| move_item(p, from, to)) {
+        return false;
+    }
+    refresh_buttons();
+    true
+}
+
 /// Where a bar element is, for the panel that belongs to it (`NONE`: the bar as a whole), in device pixels with the bar at rest.
 unsafe fn anchor(key: i32) -> Option<ui::panel::Anchor> {
     anchor_of(&*bars::cur()?, key)
@@ -478,7 +515,8 @@ unsafe fn place(hwnd: HWND) {
     // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
     let w = bars::work_rect(mon.rect, side, r);
     set_work_area(RECT { left: w.0, top: w.1, right: w.2, bottom: w.3 }, mon.id);
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    // No raise here: the bar is topmost from its creation on. Raising it again (this runs on every display change, which a game
+    // switching into fullscreen causes) put it over the game and knocked that out of fullscreen, in a loop (#197).
     redraw(hwnd);
 }
 
@@ -1054,6 +1092,25 @@ fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) -> String {
     if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer.to_string() } else { exe.to_string() }
 }
 
+/// `...\app-1.0.9001\discord.exe` without the version folder: Squirrel apps (Discord, Slack...) move on every update.
+fn unversioned(exe: &str) -> String {
+    exe.split('\\').filter(|p| !p.strip_prefix("app-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))).collect::<Vec<_>>().join("\\")
+}
+
+/// A window of `exe` (with AppUserModelID `id`) belongs to a pin of another exe (#198): the same AppUserModelID, a pin of
+/// Squirrel's launcher (`Update.exe --processStart App.exe`) or of an older version folder. All lower-case but `args`.
+fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str, id: &str) -> bool {
+    if !aumid.is_empty() && aumid == id {
+        return true;
+    }
+    let args = args.to_lowercase();
+    if let (Some(dir), Some(at)) = (target.strip_suffix("\\update.exe"), args.find("--processstart")) {
+        let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
+        return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
+    }
+    !exe.is_empty() && unversioned(target) == unversioned(exe)
+}
+
 fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
@@ -1069,10 +1126,10 @@ fn refresh_buttons() {
         // takes any window of its exe
         let pin = PINS.with_borrow(|p| {
             let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == exe).collect();
-            if mine.is_empty() {
-                return None;
-            }
             let id = unsafe { win_meta(w).0 };
+            if mine.is_empty() {
+                return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, &exe, &id));
+            }
             mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
         });
         match pin {
@@ -1272,7 +1329,7 @@ unsafe fn press(key: i32) {
 /// A maximized window does not: the bar's reserved strip keeps it below the bar.
 unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     let fg = GetForegroundWindow();
-    if fg.is_null() || bars::of(fg).is_some() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
+    if fg.is_null() || bars::of(fg).is_some() || IsWindowVisible(fg) == 0 {
         return false;
     }
     let mut cls = [0u16; 64];
@@ -1280,22 +1337,39 @@ unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "topbar_panel") {
         return false; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
-    let mut r: RECT = zeroed();
-    GetWindowRect(fg, &mut r);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     GetMonitorInfoW(hm, &mut mi);
-    let m = mi.rcMonitor;
+    if hm as isize != bar.mon.get().id {
+        return false;
+    }
+    // A fullscreen game brought back with Alt+Tab gets the foreground while still minimized and only then switches the screen
+    // over: if the bar stayed on top then, the game lost fullscreen again. The window that was fullscreen counts as such
+    // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen (#197).
+    let mut quns = 0;
+    if SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
+        return true;
+    }
+    if IsIconic(fg) != 0 {
+        return fg as isize == FS_WND.get();
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(fg, &mut r);
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
-    hm as isize == bar.mon.get().id && covers_monitor(r, m, caption, IsZoomed(fg) != 0)
+    let fs = covers_monitor(r, mi.rcMonitor, caption, IsZoomed(fg) != 0);
+    if fs {
+        FS_WND.set(fg as isize);
+    }
+    fs
 }
 
 /// A framed maximized window overhangs the monitor by its border and is not fullscreen (#88); but a game in "borderless
-/// window" mode that keeps its caption style while sized exactly to the monitor (Dota 2 and others) is.
+/// window" mode that keeps its caption style while sized to the monitor (SDL, GLFW, Dota 2 and others) is. Such a window
+/// can sit a pixel past the monitor edge (Minecraft: 1921 wide on a 1920 monitor), so it has to "cover", not "equal".
 fn covers_monitor(r: RECT, m: RECT, caption: bool, zoomed: bool) -> bool {
-    if caption {
-        return !zoomed && (r.left, r.top, r.right, r.bottom) == (m.left, m.top, m.right, m.bottom);
+    if caption && zoomed {
+        return false; // a framed maximized window: not a game (#88)
     }
     r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
 }
@@ -1362,7 +1436,7 @@ unsafe fn fs_update(_hwnd: HWND) {
     let now = now_ms();
     let (mut any_fs, mut poll) = (false, i18n::style::autohide() || dock());
     for bar in bars::all() {
-        let fs = fullscreen_now(&bar);
+        let fs = fs_settled(&bar, fullscreen_now(&bar));
         // desktop in front: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
         let (m, shown) = (bar.rect(), bar.visible());
         // the hot zone is a 6 dip strip at the edge; while the bar is out, the pointer over it keeps it there
@@ -1390,7 +1464,7 @@ unsafe fn fs_update(_hwnd: HWND) {
         any_fs |= fs;
         // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, desktop, bar away); otherwise
         // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-        poll |= desktop_now(&bar) || bar.desk_hide.get();
+        poll |= desktop_now(&bar) || bar.desk_hide.get() || FS_OFF.with_borrow(|off| off.contains_key(&(bar.hwnd as isize)));
     }
     FULLSCREEN.store(any_fs, Relaxed);
     if FS_POLL.replace(poll) != poll {
@@ -1404,6 +1478,30 @@ unsafe fn fs_update(_hwnd: HWND) {
 
 thread_local! {
     static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
+    static FS_WND: Cell<isize> = const { Cell::new(0) }; // the window last seen fullscreen (fullscreen_now)
+    static FS_OFF: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // per bar: when a fullscreen window was last missing, ms
+}
+
+/// A game switching into fullscreen leaves the screen without any foreground window for a moment, again and again until it
+/// settles: the bar must not come back in that moment (it would land on top and knock the game out of fullscreen, which then
+/// tries again, in a loop). So a bar returns only once fullscreen has been gone for 1.5 s without a break.
+unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
+    let now = now_ms();
+    FS_OFF.with_borrow_mut(|off| {
+        if now_fs {
+            off.remove(&(bar.hwnd as isize));
+            return true;
+        }
+        if !bar.fs.get() {
+            return false;
+        }
+        let since = *off.entry(bar.hwnd as isize).or_insert(now);
+        if now.saturating_sub(since) < 1500 {
+            return true;
+        }
+        off.remove(&(bar.hwnd as isize));
+        false
+    })
 }
 
 /// The dock is in the way of the window in front (one dragged down under it): it hides like over the
@@ -1426,6 +1524,22 @@ unsafe fn dock_covered(bar: &bars::BarCx) -> bool {
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
 unsafe fn force_fg(hw: HWND) {
     winrust_common::fg::force(hw);
+}
+
+/// Switches to a window (Alt+Tab, its button, a preview, a menu). A minimized one goes through SwitchToThisWindow, the call
+/// Windows' own Alt+Tab makes: it activates and restores in one step. Restoring first and activating after made a fullscreen
+/// game get the foreground, lose it to the previous window and get it again; it then gave up on fullscreen (stayed black) (#197).
+pub(crate) unsafe fn bring(w: HWND) {
+    if IsIconic(w) != 0 {
+        SwitchToThisWindow(w, 1);
+        if GetForegroundWindow() == w {
+            return;
+        }
+    }
+    force_fg(w);
+    if IsIconic(w) != 0 {
+        ShowWindow(w, SW_RESTORE);
+    }
 }
 
 /// Fills `r` (right / bottom exclusive) in colour `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased
@@ -1703,6 +1817,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         side: i18n::style::side(),
         size: i18n::style::bar_size(),
         align_left: i18n::style::align_left(),
+        start_left: i18n::style::start_left(),
         screen: (mon.w() as f32 / s, mon.h() as f32 / s),
         full,
         op: i18n::style::bar_opacity() as f32 / 100.0,
@@ -2004,11 +2119,7 @@ unsafe fn jump_list(h: i32) {
     let pick = move |p: Pick| unsafe {
         match p {
             Pick::Window(w) => {
-                let w = w as HWND;
-                if IsIconic(w) != 0 {
-                    ShowWindow(w, SW_RESTORE);
-                }
-                force_fg(w);
+                bring(w as HWND);
             }
             Pick::CloseWindow(w) => close_window(w as HWND),
             Pick::Recent(i) => paths.get(i).iter().for_each(|p| open(&wide(p))),
@@ -2108,16 +2219,12 @@ unsafe fn lnk_args(lnk: &[u16]) -> String {
 
 /// What a running process was started with, minus the exe (e.g. `--profile-directory="Profile 2"`).
 fn proc_args(pid: u32) -> String {
-    use std::os::windows::process::CommandExt;
     if pid == 0 {
         return String::new();
     }
-    // the PEB first (microseconds); PowerShell (about a second) only for a process that cannot be opened for reading
-    let cl = winrust_common::proc::cmdline(pid).map(|c| c.trim().to_string()).unwrap_or_else(|| {
-        let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8;(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
-        let out = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).creation_flags(NO_WINDOW).output();
-        out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
-    });
+    // the PEB first (microseconds); WMI only for a process that cannot be opened for reading
+    let cl = winrust_common::proc::cmdline(pid).or_else(|| wmi::string(r"root\cimv2", &format!("SELECT CommandLine FROM Win32_Process WHERE ProcessId={pid}"), "CommandLine"));
+    let cl = cl.map(|c| c.trim().to_string()).unwrap_or_default();
     let rest = match cl.strip_prefix('"') {
         Some(r) => r.split_once('"').map_or("", |x| x.1),
         None => cl.split_once(' ').map_or("", |x| x.1),
@@ -2397,10 +2504,7 @@ unsafe fn win_num(n: usize) {
     if wins.len() == 1 && i.is_some() {
         ShowWindow(w, SW_MINIMIZE);
     } else {
-        if IsIconic(w) != 0 {
-            ShowWindow(w, SW_RESTORE);
-        }
-        force_fg(w);
+        bring(w);
     }
 }
 
@@ -2473,10 +2577,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                     if wins.contains(&fg) && IsIconic(fg) == 0 {
                         ShowWindow(fg, SW_MINIMIZE);
                     } else {
-                        if IsIconic(w) != 0 {
-                            ShowWindow(w, SW_RESTORE);
-                        }
-                        SetForegroundWindow(w);
+                        bring(w);
                     }
                 }
                 _ => {}
@@ -2615,6 +2716,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             place_if_moved(hwnd);
         }
         WM_TIMER if wp == 12 => peek_tick(hwnd),
+        WM_TIMER if wp == wins::SW_CLIP_TIMER => { ClipCursor(null()); } // the Alt+Tab switcher lets the pointer out of a game's clip (#194)
         WM_TIMER if wp == 9 => preview_tick(hwnd),
         WM_TIMER if wp == 10 => reopen(hwnd),
         WM_TIMER if wp == 11 => vdesk::step(hwnd),
@@ -2705,6 +2807,26 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_MOUSEMOVE => {
             let Some(bar) = bars::of(hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
             let h = hit(&bar, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+            // a pinned button is being dragged: it follows the pointer over the other pinned buttons (a gap or another kind of
+            // button leaves it where it is)
+            let dragging = BUTTON_DRAG.with_borrow_mut(|d| {
+                let d = d.as_mut()?;
+                let (px, py) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+                if (px - d.start.0).abs() >= bar.dp(4.0) || (py - d.start.1).abs() >= bar.dp(4.0) {
+                    d.moved = true;
+                }
+                d.moved.then_some(d.pin)
+            });
+            if let Some(pin) = dragging {
+                if let Some(to) = pin_of_key(h).filter(|&to| to != pin)
+                    && reorder_pins(pin, to)
+                {
+                    BUTTON_DRAG.with_borrow_mut(|d| d.iter_mut().for_each(|d| d.pin = to));
+                }
+                hide_tip(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             let before = bar.hot.replace(h);
@@ -2763,6 +2885,16 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if h != NONE {
                 press(h);
             }
+            if msg == WM_LBUTTONDOWN
+                && h >= 1
+                && let Some(pin) = pin_of_key(h)
+            {
+                // held, not clicked yet: it is a click when it comes up without a drag
+                BUTTON_DRAG.set(Some(ButtonDrag { pin, start: (px, py), moved: false }));
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
             if h == NONE && msg == WM_RBUTTONDOWN {
                 // right click on an empty spot
                 if let Some(a) = menus::anchor_at(x) {
@@ -2774,6 +2906,27 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 click(h, msg == WM_LBUTTONDOWN, msg == WM_MBUTTONDOWN);
             }
             InvalidateRect(hwnd, null(), 0);
+        }
+        WM_LBUTTONUP => {
+            if let Some(drag) = BUTTON_DRAG.take() {
+                ReleaseCapture();
+                if drag.moved {
+                    save_pin_order();
+                } else if let Some(bar) = bars::of(hwnd) {
+                    // no drag: the click the press was holding back, if the pointer is still on the same button
+                    let h = hit(&bar, (lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
+                    if h >= 1 && pin_of_key(h) == Some(drag.pin) {
+                        click(h, true, false);
+                    }
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        // the capture went elsewhere (a menu, another window): a button that was moved keeps its place
+        WM_CAPTURECHANGED => {
+            if BUTTON_DRAG.take().is_some_and(|d| d.moved) {
+                save_pin_order();
+            }
         }
         CALLBACK => {
             if wp == ABN_FULLSCREENAPP as usize {
@@ -2796,6 +2949,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             SYNC_PENDING.set(false);
             bars::sync();
         }
+        TILE_WINDOWS => tile_windows(),
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {
@@ -2940,6 +3094,7 @@ fn run() {
         apps::set_icon_px(bar_icon_px());
         thread::spawn(apps::load);
         qs::read_audio_soon(); // quick settings opens with the sound devices already read
+        thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
         thread::spawn(winrust_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page
         let hi = GetModuleHandleW(null());
         let class = wide("topbar");
@@ -3022,6 +3177,24 @@ fn run() {
 }
 
 #[cfg(test)]
+mod pin_match_tests {
+    use super::pin_of_other_exe;
+
+    #[test]
+    fn windows_find_their_pin_across_exes() {
+        let up = r"c:\users\a\appdata\local\discord\update.exe";
+        let app = r"c:\users\a\appdata\local\discord\app-1.0.9002\discord.exe";
+        assert!(pin_of_other_exe(up, "--processStart Discord.exe", "", app, ""));
+        assert!(pin_of_other_exe(up, "--processStart=\"Discord.exe\"", "", app, ""));
+        assert!(pin_of_other_exe(r"c:\users\a\appdata\local\discord\app-1.0.9001\discord.exe", "", "", app, ""));
+        assert!(pin_of_other_exe(r"c:\x\launcher.exe", "", "com.app", app, "com.app"));
+        assert!(!pin_of_other_exe(up, "--processStart Slack.exe", "", app, ""));
+        assert!(!pin_of_other_exe(r"c:\x\launcher.exe", "", "", app, ""));
+        assert!(!pin_of_other_exe("", "", "", app, ""));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn windows_settings_is_told_apart_from_other_store_apps() {
@@ -3070,11 +3243,24 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_pin_takes_the_place_it_is_dropped_on_and_the_others_shift() {
+        let mut pins = vec!['a', 'b', 'c', 'd'];
+        assert!(super::move_item(&mut pins, 0, 2));
+        assert_eq!(pins, ['b', 'c', 'a', 'd']);
+        assert!(super::move_item(&mut pins, 3, 0));
+        assert_eq!(pins, ['d', 'b', 'c', 'a']);
+        assert!(!super::move_item(&mut pins, 1, 1), "onto itself: nothing moves");
+        assert!(!super::move_item(&mut pins, 1, 4), "past the end: nothing moves");
+    }
+
+    #[test]
     fn borderless_games_count_as_fullscreen() {
         use super::{RECT, covers_monitor};
         let m = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         assert!(covers_monitor(m, m, false, false)); // plain borderless / exclusive fullscreen
         assert!(covers_monitor(m, m, true, false)); // borderless window that kept its caption style
+        // Minecraft (SDL_app): caption style, not maximized, sized one pixel past the monitor — still fullscreen
+        assert!(covers_monitor(RECT { left: 0, top: 0, right: 1921, bottom: 1080 }, m, true, false));
         assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, true)); // framed maximized window (#88)
         assert!(!covers_monitor(m, m, true, true)); // a maximized window is never a game
         assert!(!covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1032 }, m, false, false)); // leaves the bar's strip

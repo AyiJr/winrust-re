@@ -13,6 +13,7 @@
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
 use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, thread, time::{Duration, Instant}};
 use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_WIN, RegisterHotKey}, WindowsAndMessaging::*}}};
+use winrust_common::reg;
 
 const WINLOGON: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -30,27 +31,17 @@ fn reg(args: &[&str]) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// Commands from `reg query <Run key>` output: "    Name    REG_SZ    command line".
-fn parse_run(out: &str) -> Vec<String> {
-    parse_run_named(out).into_iter().map(|(_, c)| c).collect()
-}
+type Values = [(String, u32, Vec<u8>)];
 
-/// (value name, command) pairs from `reg query <Run key>` output.
-fn parse_run_named(out: &str) -> Vec<(String, String)> {
-    out.lines().filter_map(|l| {
-        let (n, v) = l.split_once("    REG_EXPAND_SZ").or_else(|| l.split_once("    REG_SZ"))?;
-        Some((n.trim().to_string(), v.trim().to_string())).filter(|(_, v)| !v.is_empty())
-    }).collect()
+/// (value name, command) pairs of a Run key's values (`reg::values`); empty commands are left out.
+fn parse_run_named(vals: &Values) -> Vec<(String, String)> {
+    vals.iter().filter_map(|(n, ty, b)| Some((n.clone(), reg::text(*ty, b)?.trim().to_string())).filter(|(_, v)| !v.is_empty())).collect()
 }
 
 /// Names (lowercase) the user turned off in Task Manager's Startup tab: under StartupApproved each entry is a
 /// REG_BINARY whose first byte is even when enabled (02, 06) and odd when disabled (03, 07). Explorer skips those.
-fn parse_disabled(out: &str) -> std::collections::HashSet<String> {
-    out.lines().filter_map(|l| {
-        let (n, v) = l.split_once("    REG_BINARY")?;
-        let first = u8::from_str_radix(v.trim().get(..2)?, 16).ok()?;
-        (first & 1 == 1).then(|| n.trim().to_lowercase())
-    }).collect()
+fn parse_disabled(vals: &Values) -> std::collections::HashSet<String> {
+    vals.iter().filter(|(_, ty, b)| *ty == 3 && b.first().is_some_and(|f| f & 1 == 1)).map(|(n, _, _)| n.to_lowercase()).collect()
 }
 
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
@@ -80,7 +71,7 @@ fn exe_path(cmd: &str) -> Option<String> {
 /// Everything the shell should start at logon (commands for `cmd /c start ""`).
 fn autostart() -> Vec<String> {
     let mut v = vec![];
-    let off = |key: String| reg(&["query", &key]).map(|o| parse_disabled(&o)).unwrap_or_default();
+    let off = |key: String| parse_disabled(&reg::values(&key));
     // each Run key with the StartupApproved list Task Manager keeps for it; 32-bit programs register under WOW6432Node
     let runs = [
         (r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run", format!(r"HKLM\{APPROVED}\Run")),
@@ -89,7 +80,7 @@ fn autostart() -> Vec<String> {
     ];
     for (key, approved) in runs {
         let disabled = off(approved);
-        v.extend(reg(&["query", key]).map(|o| parse_run_named(&o)).unwrap_or_default().into_iter().filter(|(n, _)| !disabled.contains(&n.to_lowercase())).map(|(_, c)| c));
+        v.extend(parse_run_named(&reg::values(key)).into_iter().filter(|(n, _)| !disabled.contains(&n.to_lowercase())).map(|(_, c)| c));
     }
     let dirs = [
         (std::env::var("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs\Startup")), format!(r"HKCU\{APPROVED}\StartupFolder")),
@@ -129,6 +120,46 @@ fn find_exe(name: &str) -> PathBuf {
 /// The bar's window exists and answers (see `proc::bar_responsive`): a hung bar has hidden the taskbar and does nothing, so
 /// it must count as down. Every caller already waits for several failed looks in a row before it acts.
 fn bar_up() -> bool { winrust_common::proc::bar_responsive() }
+
+/// Explorer is not the shell, so the dialogs it normally places (Windows' "How do you want to open this file?" chooser,
+/// Properties, ...) can be created at (0,0) or off the monitor and get clipped (#191). Pull a shown top-level window back
+/// inside its monitor when it sticks out. Small windows only, so a maximized or full-screen one is never touched.
+unsafe fn keep_inside(h: HWND) {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL};
+    unsafe {
+        if h.is_null() || IsWindowVisible(h) == 0 || IsIconic(h) != 0 || IsZoomed(h) != 0 { return; }
+        if GetAncestor(h, GA_ROOT) != h { return; } // top-level only: a child's rectangle is relative to its parent
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut r) == 0 || r.right <= r.left || r.bottom <= r.top { return; }
+        // not on any monitor at all = parked there on purpose; a tool or no-activate window (bars, popups sliding in) is no dialog
+        if MonitorFromWindow(h, MONITOR_DEFAULTTONULL).is_null() { return; }
+        if GetWindowLongW(h, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 { return; }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 { return; }
+        let a = mi.rcWork;
+        if r.right - r.left > a.right - a.left || r.bottom - r.top > a.bottom - a.top { return; } // bigger than the screen: not a stray dialog
+        let x = r.left.min(a.right - (r.right - r.left)).max(a.left);
+        let y = r.top.min(a.bottom - (r.bottom - r.top)).max(a.top);
+        if (x, y) != (r.left, r.top) {
+            SetWindowPos(h, ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Keeps stray dialogs on screen for sessions without Explorer. A WinEvent hook, not a poll: nothing runs until a window
+/// shows, and only that window is looked at. Installed on its own thread, which pumps the messages the hook needs.
+fn watch_stray_windows() {
+    use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
+    unsafe extern "system" fn on_show(_hook: *mut std::ffi::c_void, _event: u32, h: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
+        if id_object == OBJID_WINDOW && id_child == CHILDID_SELF as i32 { unsafe { keep_inside(h) }; }
+    }
+    thread::spawn(|| unsafe {
+        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, ptr::null_mut(), Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT);
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
+    });
+}
 
 /// A minimized window left on screen (or minimized before the hide setting was applied) shows as a caption stub on
 /// the desktop: park it where Windows itself parks hidden minimized windows.
@@ -237,6 +268,7 @@ fn log(msg: &str) {
 fn run_shell() {
     unsafe { windows_sys::Win32::System::Console::FreeConsole() };
     log("start");
+    watch_stray_windows(); // Explorer is gone here: keep its dialogs (the "open this file" chooser) on screen (#191)
     // without explorer a minimized window is drawn as a little caption stub on the desktop (apps started with
     // --minimized left grey rectangles over the icons): hide them, the bar lists the windows anyway
     let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, iWidth: 0, iHorzGap: 0, iVertGap: 0, iArrange: ARW_HIDE as i32 };
@@ -396,6 +428,7 @@ fn overlay() {
     unsafe { windows_sys::Win32::System::Console::FreeConsole() };
     let replace = replace_on();
     log(&format!("overlay start (replace explorer: {replace})"));
+    if replace { watch_stray_windows(); } // Explorer is ended below: keep its dialogs on screen (#191)
     let wp = thread::spawn(wallpaper_bmp); // the BMP the desktop window paints; the system wallpaper stays Explorer's
     if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
     // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
@@ -517,7 +550,7 @@ fn main() {
         ["--overlay"] => { overlay(); 0 }
         ["--wallpaper"] => { refresh_wallpaper(); 0 }
         ["--dry-run"] => {
-            println!("wallpaper: {:?}", reg(&["query", r"HKCU\Control Panel\Desktop", "/v", "WallPaper"]).map(|o| parse_run(&o)));
+            println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
             autostart().iter().for_each(|c| println!("autostart: {c}"));
             println!("topbar: {} ({})", find_exe("topbar.exe").display(), if find_exe("topbar.exe").exists() { "found" } else { "MISSING" });
             println!("explorer ran this session's autostart: {}", startup_run());
@@ -546,7 +579,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{exe_path, may_end_explorer, parse_run, to_bmp};
+    use super::{exe_path, may_end_explorer, to_bmp};
     use std::time::Duration;
     #[test]
     fn converts_a_jpeg_to_bmp() {
@@ -617,16 +650,18 @@ mod tests {
         assert!(exe_path(r"%windir%\system32\z.exe").unwrap().to_lowercase().ends_with(r"system32\z.exe"));
     }
     #[test]
-    fn parses_reg_query_lines() {
-        let out = "\nHKEY_CURRENT_USER\\X\n    Foo    REG_SZ    foo.exe --x\n    Bar    REG_EXPAND_SZ    %APPDATA%\\bar.exe\n    Empty    REG_SZ    \n";
-        assert_eq!(parse_run(out), ["foo.exe --x", "%APPDATA%\\bar.exe"]);
-        // a name with spaces stays whole
-        assert_eq!(super::parse_run_named("    Steam Client    REG_SZ    \"C:\\s\\steam.exe\" -silent\n"), [("Steam Client".to_string(), "\"C:\\s\\steam.exe\" -silent".to_string())]);
+    fn reads_run_values() {
+        let sz = |n: &str, ty: u32, s: &str| (n.to_string(), ty, s.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>());
+        let vals = [sz("Foo", 1, "foo.exe --x"), sz("Bar", 2, "%APPDATA%\\bar.exe"), sz("Empty", 1, " "), ("Bin".into(), 3, vec![1, 2])];
+        let named = super::parse_run_named(&vals);
+        assert_eq!(named.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["foo.exe --x", "%APPDATA%\\bar.exe"]);
+        assert_eq!(super::parse_run_named(&[sz("Steam Client", 1, "\"C:\\s\\steam.exe\" -silent")]), [("Steam Client".to_string(), "\"C:\\s\\steam.exe\" -silent".to_string())]);
     }
     #[test]
     fn reads_task_managers_disabled_entries() {
-        let out = "\nHKEY_CURRENT_USER\\...\\StartupApproved\\Run\n    Discord    REG_BINARY    030000006A1B2C3D4E5F6071\n    OneDrive    REG_BINARY    020000000000000000000000\n    Spotify Web    REG_BINARY    07000000FFFFFFFF00000000\n    Odd    REG_BINARY    06\n    Junk    REG_BINARY    \n";
-        let off = super::parse_disabled(out);
+        let b = |n: &str, d: &[u8]| (n.to_string(), 3u32, d.to_vec());
+        let out = [b("Discord", &[3, 0, 0, 0, 0x6A]), b("OneDrive", &[2, 0, 0, 0]), b("Spotify Web", &[7, 0, 0, 0, 0xFF]), b("Odd", &[6]), b("Junk", &[]), ("Sz".into(), 1, vec![3, 0])];
+        let off = super::parse_disabled(&out);
         assert!(off.contains("discord") && off.contains("spotify web"));
         assert!(!off.contains("onedrive") && !off.contains("odd") && !off.contains("junk"));
     }

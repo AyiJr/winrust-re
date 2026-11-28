@@ -169,6 +169,10 @@ pub trait Backend: Send + Sync {
     fn tool(&self, name: &str) -> bool;
     /// The listing counter: a new listing makes what workers were asked for before stale.
     fn era(&self) -> u32;
+    /// Windows' "single-click to open an item" folder option (#139): a click opens, a click on empty space goes up.
+    fn single_click(&self) -> bool {
+        false
+    }
     fn run(&self, owner: isize, d: Do);
 }
 
@@ -300,6 +304,14 @@ impl Backend for Real {
 
     fn era(&self) -> u32 {
         crate::GEN.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn single_click(&self) -> bool {
+        use windows_sys::Win32::UI::Shell::{SHELLFLAGSTATE, SHGetSettings, SSF_DOUBLECLICKINWEBVIEW};
+        // SAFETY: a plain query into a zeroed struct of ours.
+        let mut f: SHELLFLAGSTATE = unsafe { std::mem::zeroed() };
+        unsafe { SHGetSettings(&mut f, SSF_DOUBLECLICKINWEBVIEW) };
+        f._bitfield & 0x20 == 0 // fDoubleClickInWebView, the 6th flag
     }
 
     fn run(&self, owner: isize, d: Do) {

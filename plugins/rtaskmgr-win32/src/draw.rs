@@ -153,7 +153,7 @@ pub struct Tweak {
     pub kind: TwKind,
 }
 
-pub static TWEAKS: LazyLock<[Tweak; 5]> = LazyLock::new(|| {
+pub static TWEAKS: LazyLock<[Tweak; 7]> = LazyLock::new(|| {
     [
         Tweak {
             id: boost::Id::Shell,
@@ -194,6 +194,22 @@ pub static TWEAKS: LazyLock<[Tweak; 5]> = LazyLock::new(|| {
             sub: t!("Около 170 рекламных и трекерных доменов через файл hosts", "About 170 ad and tracker domains, via the hosts file", ja: "hosts ファイル経由で約 170 の広告・トラッカー ドメイン", pt: "Cerca de 170 domínios de anúncios e rastreadores, via arquivo hosts", zh: "通过 hosts 文件屏蔽约 170 个广告和跟踪域名"),
             desc: t!("Около 170 рекламных и трекерных доменов никуда не ведут через файл hosts. Домены Microsoft не трогаются.", "About 170 ad and tracker domains lead nowhere through the hosts file. Microsoft domains are left alone.", ja: "約 170 の広告・トラッカー ドメインは hosts ファイルによりどこにも接続されません。Microsoft のドメインはそのままです。", pt: "Cerca de 170 domínios de anúncios e rastreadores não levam a lugar nenhum pelo arquivo hosts. Os domínios da Microsoft não são alterados.", zh: "约 170 个广告和跟踪域名通过 hosts 文件无法访问。Microsoft 域名不受影响。"),
             kind: TwKind::Plain,
+        },
+        Tweak {
+            id: boost::Id::Background,
+            icon: I_TW_BG,
+            title: t!("Меньше фоновой работы", "Less background work", ja: "バックグラウンド処理を減らす", pt: "Menos trabalho em segundo plano", zh: "减少后台活动"),
+            sub: t!("Приложения Store не работают в фоне, без раздачи обновлений и задержки автозагрузки", "Store apps stay out of the background, no update sharing, no startup delay", ja: "ストア アプリのバックグラウンド実行、更新の共有、スタートアップの遅延をなくします", pt: "Apps da Store fora do segundo plano, sem compartilhar atualizações e sem atraso na inicialização", zh: "商店应用不在后台运行，不分享更新，启动无延迟"),
+            desc: t!("Приложения Store не работают в фоне (закрытые не присылают уведомлений), Windows не раздаёт обновления другим компьютерам через ваш интернет, программы автозагрузки стартуют без задержки ~10 с.", "Store apps stay out of the background (closed ones send no notifications), Windows does not share updates with other PCs over your connection, startup apps start without the ~10 s delay.", ja: "ストア アプリをバックグラウンドで実行せず (閉じたアプリは通知を送りません)、Windows は回線経由で他の PC と更新を共有せず、スタートアップ アプリは約 10 秒の遅延なしで起動します。", pt: "Apps da Store ficam fora do segundo plano (os fechados não enviam notificações), o Windows não compartilha atualizações com outros PCs pela sua conexão e os apps de inicialização abrem sem o atraso de ~10 s.", zh: "商店应用不在后台运行（已关闭的应用不发送通知），Windows 不通过你的网络向其他电脑分享更新，启动应用不再延迟约 10 秒。"),
+            kind: TwKind::Admin,
+        },
+        Tweak {
+            id: boost::Id::Vbs,
+            icon: I_TW_VBS,
+            title: t!("Выключить VBS и целостность памяти", "Turn off VBS and memory integrity", ja: "VBS とメモリ整合性をオフ", pt: "Desligar VBS e integridade de memória", zh: "关闭 VBS 和内存完整性"),
+            sub: t!("Игры быстрее на 5–10%, защита ядра слабее; спрашивает перед включением", "Games 5-10% faster, weaker kernel protection; asks first", ja: "ゲームが 5～10% 速くなりますが、カーネルの保護は弱くなります。事前に確認します", pt: "Jogos 5-10% mais rápidos, kernel menos protegido; pergunta antes", zh: "游戏快 5-10%，内核防护变弱；开启前会询问"),
+            desc: t!("Игры обычно на 5–10% быстрее, но защита ядра от вредоносных драйверов слабее (и Credential Guard, если он был). После перезагрузки. Не действует, если VBS закреплён в UEFI.", "Games are usually 5-10% faster, but the kernel is less protected from malicious drivers (and Credential Guard is off, if it was on). After a reboot. Has no effect when VBS is locked in UEFI.", ja: "ゲームは通常 5～10% 速くなりますが、悪意のあるドライバーからのカーネル保護は弱くなります (Credential Guard も無効)。再起動後に有効。UEFI で VBS がロックされている場合は効果がありません。", pt: "Jogos costumam ficar 5-10% mais rápidos, mas o kernel fica menos protegido contra drivers maliciosos (e o Credential Guard é desligado, se estava ativo). Após reiniciar. Sem efeito se o VBS estiver travado na UEFI.", zh: "游戏通常快 5-10%，但内核对恶意驱动的防护变弱（若启用了 Credential Guard 也会关闭）。重启后生效。若 VBS 在 UEFI 中锁定则无效。"),
+            kind: TwKind::Reboot,
         },
     ]
 });
