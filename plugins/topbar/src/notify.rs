@@ -816,6 +816,14 @@ pub fn app_name(exe: &str) -> String {
         return n;
     }
     // reads in flight are bounded (a disk that does not answer): past that, the file's name now and another try with the next balloon
+    if ASKED.with_borrow(|a| a.len() >= 8) {
+        // a read that finished but whose post to the bar failed (the bar's window was not made yet) still holds its place: its
+        // answer is taken into the cache here, which frees the place
+        let done = std::mem::take(&mut *NAMES_DONE.lock().unwrap_or_else(|e| e.into_inner()));
+        for (exe, name) in done {
+            remember_name(&exe, name);
+        }
+    }
     if ASKED.with_borrow_mut(|a| a.len() < 8 && a.insert(exe.to_string())) {
         let (exe, bar) = (exe.to_string(), crate::BAR.load(std::sync::atomic::Ordering::Relaxed));
         let spawned = std::thread::Builder::new().name("app-name".into()).spawn({
