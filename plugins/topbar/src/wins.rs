@@ -78,10 +78,7 @@ unsafe fn win_cards(wins: &[HWND]) -> Vec<WinCard> {
 
 /// A click on a card: the window comes to the front (restored if it was minimized).
 unsafe fn show(w: HWND) {
-    if IsIconic(w) != 0 {
-        ShowWindow(w, SW_RESTORE);
-    }
-    force_fg(w);
+    crate::bring(w);
 }
 
 /// A window was closed from a panel: after a moment the panel is laid out again without it.

@@ -467,7 +467,8 @@ unsafe fn place(hwnd: HWND) {
     // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
     let w = bars::work_rect(mon.rect, side, r);
     set_work_area(RECT { left: w.0, top: w.1, right: w.2, bottom: w.3 }, mon.id);
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    // No raise here: the bar is topmost from its creation on. Raising it again (this runs on every display change, which a game
+    // switching into fullscreen causes) put it over the game and knocked that out of fullscreen, in a loop (#197).
     redraw(hwnd);
 }
 
@@ -1245,7 +1246,7 @@ unsafe fn press(key: i32) {
 /// A maximized window does not: the bar's reserved strip keeps it below the bar.
 unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     let fg = GetForegroundWindow();
-    if fg.is_null() || bars::of(fg).is_some() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
+    if fg.is_null() || bars::of(fg).is_some() || IsWindowVisible(fg) == 0 {
         return false;
     }
     let mut cls = [0u16; 64];
@@ -1253,15 +1254,31 @@ unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "topbar_panel") {
         return false; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
-    let mut r: RECT = zeroed();
-    GetWindowRect(fg, &mut r);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     GetMonitorInfoW(hm, &mut mi);
-    let m = mi.rcMonitor;
+    if hm as isize != bar.mon.get().id {
+        return false;
+    }
+    // A fullscreen game brought back with Alt+Tab gets the foreground while still minimized and only then switches the screen
+    // over: if the bar stayed on top then, the game lost fullscreen again. The window that was fullscreen counts as such
+    // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen (#197).
+    let mut quns = 0;
+    if SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
+        return true;
+    }
+    if IsIconic(fg) != 0 {
+        return fg as isize == FS_WND.get();
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(fg, &mut r);
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
-    hm as isize == bar.mon.get().id && covers_monitor(r, m, caption, IsZoomed(fg) != 0)
+    let fs = covers_monitor(r, mi.rcMonitor, caption, IsZoomed(fg) != 0);
+    if fs {
+        FS_WND.set(fg as isize);
+    }
+    fs
 }
 
 /// A framed maximized window overhangs the monitor by its border and is not fullscreen (#88); but a game in "borderless
@@ -1336,7 +1353,7 @@ unsafe fn fs_update(_hwnd: HWND) {
     let now = now_ms();
     let (mut any_fs, mut poll) = (false, i18n::style::autohide() || dock());
     for bar in bars::all() {
-        let fs = fullscreen_now(&bar);
+        let fs = fs_settled(&bar, fullscreen_now(&bar));
         // desktop in front: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
         let (m, shown) = (bar.rect(), bar.visible());
         // the hot zone is a 6 dip strip at the edge; while the bar is out, the pointer over it keeps it there
@@ -1364,7 +1381,7 @@ unsafe fn fs_update(_hwnd: HWND) {
         any_fs |= fs;
         // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, desktop, bar away); otherwise
         // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-        poll |= desktop_now(&bar) || bar.desk_hide.get();
+        poll |= desktop_now(&bar) || bar.desk_hide.get() || FS_OFF.with_borrow(|off| off.contains_key(&(bar.hwnd as isize)));
     }
     FULLSCREEN.store(any_fs, Relaxed);
     if FS_POLL.replace(poll) != poll {
@@ -1378,6 +1395,30 @@ unsafe fn fs_update(_hwnd: HWND) {
 
 thread_local! {
     static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
+    static FS_WND: Cell<isize> = const { Cell::new(0) }; // the window last seen fullscreen (fullscreen_now)
+    static FS_OFF: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // per bar: when a fullscreen window was last missing, ms
+}
+
+/// A game switching into fullscreen leaves the screen without any foreground window for a moment, again and again until it
+/// settles: the bar must not come back in that moment (it would land on top and knock the game out of fullscreen, which then
+/// tries again, in a loop). So a bar returns only once fullscreen has been gone for 1.5 s without a break.
+unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
+    let now = now_ms();
+    FS_OFF.with_borrow_mut(|off| {
+        if now_fs {
+            off.remove(&(bar.hwnd as isize));
+            return true;
+        }
+        if !bar.fs.get() {
+            return false;
+        }
+        let since = *off.entry(bar.hwnd as isize).or_insert(now);
+        if now.saturating_sub(since) < 1500 {
+            return true;
+        }
+        off.remove(&(bar.hwnd as isize));
+        false
+    })
 }
 
 /// The dock is in the way of the window in front (one dragged down under it): it hides like over the
@@ -1400,6 +1441,22 @@ unsafe fn dock_covered(bar: &bars::BarCx) -> bool {
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
 unsafe fn force_fg(hw: HWND) {
     winrust_common::fg::force(hw);
+}
+
+/// Switches to a window (Alt+Tab, its button, a preview, a menu). A minimized one goes through SwitchToThisWindow, the call
+/// Windows' own Alt+Tab makes: it activates and restores in one step. Restoring first and activating after made a fullscreen
+/// game get the foreground, lose it to the previous window and get it again; it then gave up on fullscreen (stayed black) (#197).
+pub(crate) unsafe fn bring(w: HWND) {
+    if IsIconic(w) != 0 {
+        SwitchToThisWindow(w, 1);
+        if GetForegroundWindow() == w {
+            return;
+        }
+    }
+    force_fg(w);
+    if IsIconic(w) != 0 {
+        ShowWindow(w, SW_RESTORE);
+    }
 }
 
 /// Fills `r` (right / bottom exclusive) in colour `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased
@@ -1969,11 +2026,7 @@ unsafe fn jump_list(h: i32) {
     let pick = move |p: Pick| unsafe {
         match p {
             Pick::Window(w) => {
-                let w = w as HWND;
-                if IsIconic(w) != 0 {
-                    ShowWindow(w, SW_RESTORE);
-                }
-                force_fg(w);
+                bring(w as HWND);
             }
             Pick::CloseWindow(w) => close_window(w as HWND),
             Pick::Recent(i) => paths.get(i).iter().for_each(|p| open(&wide(p))),
@@ -2362,10 +2415,7 @@ unsafe fn win_num(n: usize) {
     if wins.len() == 1 && i.is_some() {
         ShowWindow(w, SW_MINIMIZE);
     } else {
-        if IsIconic(w) != 0 {
-            ShowWindow(w, SW_RESTORE);
-        }
-        force_fg(w);
+        bring(w);
     }
 }
 
@@ -2438,10 +2488,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                     if wins.contains(&fg) && IsIconic(fg) == 0 {
                         ShowWindow(fg, SW_MINIMIZE);
                     } else {
-                        if IsIconic(w) != 0 {
-                            ShowWindow(w, SW_RESTORE);
-                        }
-                        SetForegroundWindow(w);
+                        bring(w);
                     }
                 }
                 _ => {}
