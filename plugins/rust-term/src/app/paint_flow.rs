@@ -1,0 +1,328 @@
+//! Painting the block view: the scrolled list of blocks (`layout` says where each goes) or, with none, the welcome with its starter chips.
+//! A block is the design's `.blk`: the command in bold with the mark before it, the time and what became of it at the right, the buttons
+//! that appear under the pointer, the output in the colours the program wrote it in, a button for long output and, for a mistyped
+//! command, what it probably was meant to be.
+use winrust_ui::frame::{Frame, Id};
+use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
+use winrust_ui::widgets::look::{T1, T2, T3, T4, accent};
+use winrust_ui::widgets::scroll::scroll;
+
+use super::backend::{Kind, Profile};
+use super::compose::MENU;
+use super::draw::{ID_BLOCK, ID_FLOW, ID_START, spinner};
+use super::flow::{Row, State};
+use super::layout::{self, BLOCK_TOP, BLOCK_X, CMD_MIN, HEAD_H, MARK_COL, MORE_H, Metrics, PAD_SIDE, SUG_H};
+use super::look::{self, AMBER, RED, RED_BAR, YEL};
+use super::model::Terminal;
+use super::paint_text::{cells_of, mono_line};
+use crate::vt::grid::Cell;
+
+const FOLDER: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+const BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-.01M6 21a3 3 0 1 0 0-.01M18 9c0 6-12 3-12 9";
+const X_MARK: &str = "M7 7l10 10M17 7L7 17";
+const PAUSE: &str = "M7 5v14M17 5v14";
+const WARN: &str = "M12 4L2.8 20h18.4zM12 10v4M12 17h.01";
+
+/// The room the command leaves at the right of its first line for the time, the pill and the buttons.
+const CMD_RESERVE: f32 = 190.0;
+/// The commands the welcome offers.
+pub const STARTERS: [&str; 4] = ["help", "ls", "git status", "cargo build"];
+
+const fn ink(a: f32) -> Rgba {
+    Rgba::white(a)
+}
+
+/// The mark before a command: the design's `❯`, the shell's own for a Linux or a classic one.
+#[must_use]
+pub fn mark(p: &Profile) -> &'static str {
+    match p.kind {
+        Kind::Wsl => "$",
+        Kind::Cmd => ">",
+        _ => "\u{276f}",
+    }
+}
+
+/// What a block's pill says, and how it looks: the words, the icon, the plate and the ink.
+fn pill_of(r: &Row) -> Option<(String, &'static str, Rgba, Rgba)> {
+    match r.state {
+        State::Failed(code) => Some((format!("Exit {code}"), X_MARK, Rgba::css(229, 72, 77, 0.14), RED)),
+        State::Stopped => Some(("Stopped".to_owned(), PAUSE, ink(0.08), T2)),
+        State::Ok if r.warns > 0 => Some((format!("{} warning{}", r.warns, if r.warns == 1 { "" } else { "s" }), WARN, Rgba::css(242, 204, 107, 0.13), YEL)),
+        _ => None,
+    }
+}
+
+/// The colour of the time at the block's right.
+fn tail_ink(r: &Row) -> Rgba {
+    match r.state {
+        State::Failed(_) | State::Stopped => RED,
+        State::Ok if r.warns > 0 => AMBER,
+        _ => T4,
+    }
+}
+
+/// The bar along the block's left edge.
+fn bar_of(r: &Row) -> Option<Rgba> {
+    match r.state {
+        State::Running => Some(accent()),
+        State::Failed(_) => Some(RED_BAR),
+        State::Ok if r.warns > 0 => Some(Rgba::css(242, 204, 107, 0.7)),
+        _ => None,
+    }
+}
+
+impl Terminal {
+    /// The blocks of the current pane in `area` (the pane's top down to the composer).
+    pub fn paint_flow(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect) {
+        let (cell, px, home, cols) = (self.geo.bcell, self.px, self.home.clone(), usize::from(self.geo.cols));
+        let a = self.active;
+        let Some(tab) = self.tabs.get_mut(a) else { return };
+        let pane = tab.pane_mut();
+        let bw = area.w - 2.0 * PAD_SIDE;
+        let cmd_cols = (((bw - 2.0 * BLOCK_X - MARK_COL - CMD_RESERVE) / cell.0).floor().max(8.0)) as usize;
+        let rows = {
+            let term = pane.term.lock().unwrap_or_else(|e| e.into_inner());
+            pane.flow.rows(&pane.blocks, &term, &home)
+        };
+        let (items, total) = layout::layout(&rows, &Metrics { lh: cell.1, cmd_cols });
+        let mut sc = std::mem::take(&mut pane.flow.scroll);
+        sc.set_extent(total, area.h);
+        if let Some(key) = pane.flow.reveal.take() {
+            if let Some(it) = items.iter().find(|it| rows[it.row].key == key) {
+                let top = it.head.unwrap_or(it.top);
+                sc.ensure_visible(top, it.top + it.h - top, f.now);
+            }
+        } else if pane.flow.follow {
+            sc.scroll_to(f32::MAX / 4.0, f.now);
+            sc.settle();
+        }
+        let sel = pane.flow.sel;
+        let profile = pane.profile.clone();
+        let welcome = rows.is_empty().then(|| pane.cwd.clone().or_else(|| pane.folder.as_ref().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default());
+        let ready = pane.ready();
+        let view_y = sc.offset(f.now);
+        let visible: Vec<usize> = (0..items.len()).filter(|&i| items[i].head.unwrap_or(items[i].top) + 40.0 >= view_y - 40.0 && items[i].top <= view_y + area.h + 40.0).collect();
+        // the lines in view, copied under the lock for as short as it takes
+        let shots: Vec<Vec<Option<Vec<Cell>>>> = {
+            let term = pane.term.lock().unwrap_or_else(|e| e.into_inner());
+            visible
+                .iter()
+                .map(|&i| {
+                    let (it, r) = (&items[i], &rows[items[i].row]);
+                    (0..it.shown)
+                        .map(|k| {
+                            let y = it.out_top() + k as f32 * cell.1;
+                            (y + cell.1 >= view_y && y <= view_y + area.h).then(|| term.line(r.first + k as u64).map(|l| l[..l.len().min(cols)].to_vec()).unwrap_or_default())
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        self.geo.keys = visible.iter().map(|&i| rows[items[i].row].key).collect();
+
+        if let Some(cwd) = welcome {
+            f.item(ID_FLOW, area);
+            self.paint_welcome(c, f, area, &profile, &cwd, ready);
+            sc.set_extent(0.0, area.h);
+            self.tabs[a].flow.scroll = sc;
+            return;
+        }
+        let me = &*self;
+        scroll(c, f, ID_FLOW, area, &mut sc, total, |c, f, view| {
+            for (vi, &i) in visible.iter().enumerate() {
+                let (it, r) = (&items[i], &rows[items[i].row]);
+                let id0 = ID_BLOCK + 8 * vi as Id;
+                let rect = Rect::new(area.x + PAD_SIDE, view.at(it.top), bw, it.h);
+                me.paint_block(c, f, view.r, rect, it, r, id0, sel == Some(r.key), &shots[vi], &profile, (cell, px), view.at(it.head.unwrap_or(0.0)));
+            }
+        });
+        self.tabs[a].flow.scroll = sc;
+    }
+
+    /// The folder line over a block.
+    fn paint_head(c: &mut Canvas<'_>, r: &Row, x: f32, y: f32, w: f32) {
+        let Some((cwd, branch)) = &r.header else { return };
+        let mono = c.mono_cell(11.5, 1.0);
+        let cy = y + HEAD_H / 2.0;
+        c.icon(FOLDER, (x + 6.0, cy), 12.0, 2.0, T3, 0.0);
+        let mut at = x + 20.0;
+        let n = mono_line(c, cwd, at, cy - mono.1 / 2.0, mono, 11.5, false, T2);
+        at += n as f32 * mono.0;
+        if let Some(b) = branch {
+            at += 12.0;
+            c.icon(BRANCH, (at + 6.0, cy), 12.0, 2.0, T3, 0.0);
+            at += 20.0;
+            at += mono_line(c, b, at, cy - mono.1 / 2.0, mono, 11.5, false, T3) as f32 * mono.0;
+        }
+        let line = at + 14.0;
+        c.fill(Rect::new(line, cy, (x + w - line).max(0.0), 1.0), 0.0, ink(0.06));
+    }
+
+    /// One block. `rect` is the block's, `head_y` where its folder line is (when it has one).
+    #[allow(clippy::too_many_arguments)] // the frame, where, what, which items, and how it is drawn
+    fn paint_block(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, clip: Rect, rect: Rect, it: &layout::Item, r: &Row, id0: Id, selected: bool, lines: &[Option<Vec<Cell>>], profile: &Profile, font: ((f32, f32), f32), head_y: f32) {
+        let (cell, px) = font;
+        if it.head.is_some() {
+            Self::paint_head(c, r, rect.x + BLOCK_X, head_y, rect.w - 2.0 * BLOCK_X);
+        }
+        if rect.y + rect.h < clip.y || rect.y > clip.y + clip.h {
+            return;
+        }
+        let hot = f.item(id0, rect);
+        let cy = rect.y + BLOCK_TOP + CMD_MIN / 2.0;
+        let right = rect.x + rect.w - BLOCK_X;
+
+        // what is at the right end: the time and the pill, or that it runs
+        let tail_font = Font::new(12.0, 400).tabular();
+        let tail = r.tail();
+        let tw = c.measure(&tail, tail_font).ceil();
+        let left;
+        let running = r.state == State::Running;
+        let kbd_cell = c.mono_cell(11.0, 1.0);
+        let kbd_w = kbd_cell.0 * 6.0 + 12.0;
+        let pill = pill_of(r);
+        let pill_w = pill.as_ref().map(|(t, ..)| c.measure(t, Font::new(12.0, 500)).ceil() + 7.0 + 11.0 + 5.0 + 7.0);
+        if running {
+            left = right - kbd_w - 8.0 - c.measure("Running", Font::new(12.0, 400)).ceil() - 8.0 - 13.0;
+        } else {
+            left = right - tw - pill_w.map_or(0.0, |w| w + 8.0);
+        }
+        // the buttons stand left of that, shown while the block is under the pointer or selected
+        let acts_x = left - 10.0 - 3.0 * 26.0 - 2.0 * 2.0;
+        let seen = hot.hover.max(f32::from(selected));
+        let mut hover = hot.hover;
+        let mut act_hot = [0.0f32; 3];
+        if seen > 0.01 {
+            for k in 0..3 {
+                let br = Rect::new(acts_x + k as f32 * 28.0, rect.y + BLOCK_TOP, 26.0, 24.0);
+                let h = f.item(id0 + 1 + k as Id, br);
+                f.hand();
+                f.tip(MENU[k].0);
+                act_hot[k] = h.hover;
+                hover = hover.max(h.hover);
+            }
+        }
+        let shown_acts = hover.max(f32::from(selected));
+
+        // the plate, the hairline, the bar
+        if selected {
+            c.fill(rect, 10.0, accent().alpha(0.07));
+            c.ring(rect, 10.0, 1.0, accent().alpha(0.35));
+        } else {
+            c.fill(rect, 10.0, ink(0.025 * hover));
+            if it.sep {
+                c.fill(Rect::new(rect.x + BLOCK_X, rect.y - 2.0, rect.w - 2.0 * BLOCK_X, 1.0), 0.0, ink(0.055 * (1.0 - hover)));
+            }
+        }
+        if let Some(bar) = bar_of(r) {
+            c.fill(Rect::new(rect.x + 2.0, rect.y + 12.0, 2.0, (rect.h - 24.0).max(2.0)), 1.0, bar);
+        }
+
+        // the mark and the command
+        let failed = matches!(r.state, State::Failed(_));
+        let text_x = rect.x + BLOCK_X + MARK_COL;
+        let first_y = rect.y + BLOCK_TOP + if it.cmd.len() == 1 { (CMD_MIN - cell.1) / 2.0 } else { 0.0 };
+        mono_line(c, mark(profile), rect.x + BLOCK_X, first_y, cell, px, true, if failed { RED } else { accent() });
+        for (k, line) in it.cmd.iter().enumerate() {
+            mono_line(c, line, text_x, first_y + k as f32 * cell.1, cell, px, true, T1);
+        }
+
+        // the buttons
+        if seen > 0.01 {
+            for k in 0..3 {
+                let br = Rect::new(acts_x + k as f32 * 28.0, rect.y + BLOCK_TOP, 26.0, 24.0);
+                c.fill(br, 6.0, ink(0.08 * act_hot[k]));
+                c.icon(MENU[k].1, (br.cx(), br.cy()), 13.0, 2.0, T3.mix(T1, act_hot[k]).fade(shown_acts), 0.0);
+            }
+        }
+
+        // the right end
+        if running {
+            let kr = Rect::new(right - kbd_w, cy - 9.0, kbd_w, 18.0);
+            c.ring(kr, 5.0, 1.0, ink(0.14));
+            mono_line(c, "Ctrl+C", kr.x + 6.0, kr.cy() - kbd_cell.1 / 2.0, kbd_cell, 11.0, false, T3);
+            let lw = c.measure("Running", Font::new(12.0, 400)).ceil();
+            c.text("Running", Rect::new(kr.x - 8.0 - lw, cy - 10.0, lw, 20.0), Font::new(12.0, 400), T2, Align::Start);
+            spinner(c, f, (kr.x - 8.0 - lw - 8.0 - 6.5, cy), 6.5, 2.2);
+        } else {
+            c.text(&tail, Rect::new(right - tw, cy - 10.0, tw, 20.0), tail_font, tail_ink(r), Align::Start);
+            if let (Some((text, icon, plate, inkc)), Some(pw)) = (pill, pill_w) {
+                let pr = Rect::new(right - tw - 8.0 - pw, cy - 10.0, pw, 20.0);
+                c.fill(pr, 6.0, plate);
+                c.icon(icon, (pr.x + 7.0 + 5.5, pr.cy()), 11.0, 2.6, inkc, 0.0);
+                c.text(&text, Rect::new(pr.x + 7.0 + 11.0 + 5.0, pr.y, pr.w, pr.h), Font::new(12.0, 500), inkc, Align::Start);
+            }
+        }
+
+        // the output
+        let base = rect.y + (it.out_top() - it.top);
+        for (k, l) in lines.iter().enumerate() {
+            if let Some(cells) = l {
+                self.paint_row(c, cells, text_x, base + k as f32 * cell.1, cell);
+            }
+        }
+        if running {
+            f.due(f.now + 120);
+        }
+
+        // "Show N more lines"
+        if it.button {
+            let label = if it.hidden > 0 { format!("Show {} more lines", it.hidden) } else { "Show less".to_owned() };
+            let font = Font::new(12.0, 400);
+            let w = c.measure(&label, font).ceil() + 16.0;
+            let br = Rect::new(text_x, rect.y + (it.button_top(cell.1) - it.top), w, MORE_H);
+            let h = f.item(id0 + 4, br);
+            f.hand();
+            c.fill(br, 6.0, ink(0.05 + 0.04 * h.hover));
+            c.text(&label, Rect::new(br.x + 8.0, br.y, w, br.h), font, T2.mix(T1, h.hover), Align::Start);
+        }
+
+        // "Did you mean"
+        if let Some(sug) = r.sug.as_deref().filter(|_| it.sug) {
+            let y = rect.y + (it.sug_top(cell.1) - it.top);
+            let font = Font::new(12.0, 400);
+            let lw = c.measure("Did you mean", font).ceil();
+            c.text("Did you mean", Rect::new(text_x, y, lw, SUG_H), font, T3, Align::Start);
+            let m = c.mono_cell(12.5, 1.0);
+            let kw = c.mono_cell(10.5, 1.0).0 * 3.0 + 10.0;
+            let w = 10.0 + cells_of(sug) as f32 * m.0 + 8.0 + kw + 6.0;
+            let chip = Rect::new(text_x + lw + 8.0, y, w, SUG_H);
+            let h = f.item(id0 + 5, chip);
+            f.hand();
+            c.fill(chip, 7.0, accent().alpha(0.14 + 0.08 * h.hover));
+            mono_line(c, sug, chip.x + 10.0, chip.cy() - m.1 / 2.0, m, 12.5, false, T1);
+            let kr = Rect::new(chip.x + chip.w - 6.0 - kw, chip.cy() - 8.0, kw, 16.0);
+            c.fill(kr, 4.0, ink(0.08));
+            let k = c.mono_cell(10.5, 1.0);
+            mono_line(c, "Tab", kr.x + 5.0, kr.cy() - k.1 / 2.0, k, 10.5, false, T3);
+        }
+
+    }
+
+    /// The welcome of a pane with no blocks: the shell, where it is, and the commands to start with.
+    fn paint_welcome(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect, p: &Profile, cwd: &str, ready: bool) {
+        let x = area.x + PAD_SIDE + 12.0;
+        let y = area.y + layout::PAD_TOP + 10.0;
+        let plate = Rect::new(x, y, 28.0, 28.0);
+        c.fill(plate, 7.0, look::plain(look::chip(p.kind).bg));
+        let g = c.mono_cell(11.0, 1.0);
+        let gw = g.0 * p.glyph().chars().count() as f32;
+        c.mono_text(p.glyph(), plate.cx() - gw / 2.0, plate.cy() - g.1 / 2.0, g, 11.0, true, false, Rgba::pure_white(1.0));
+        c.text(&p.name, Rect::new(x + 38.0, y, 400.0, 16.0), Font::new(13.5, 600), T1, Align::Start);
+        c.text(cwd, Rect::new(x + 38.0, y + 16.0, area.w - 100.0, 14.0), Font::new(12.0, 400), T3, Align::Start);
+        let ty = y + 28.0 + 10.0;
+        c.text("Start with one of these, or type your own", Rect::new(x, ty, 500.0, 16.0), Font::new(12.0, 400), T3, Align::Start);
+        let mut cx = x;
+        let chip_cell = c.mono_cell(12.0, 1.0);
+        for (i, s) in STARTERS.iter().enumerate() {
+            let w = 20.0 + cells_of(s) as f32 * chip_cell.0;
+            let r = Rect::new(cx, ty + 16.0 + 10.0, w, 28.0);
+            let h = f.item(ID_START + i as Id, r);
+            f.hand();
+            c.fill(r, 8.0, ink(if ready { 0.06 + 0.04 * h.hover } else { 0.04 }));
+            mono_line(c, s, r.x + 10.0, r.cy() - chip_cell.1 / 2.0, chip_cell, 12.0, false, if ready { T1 } else { T3 });
+            cx += w + 6.0;
+        }
+
+    }
+}

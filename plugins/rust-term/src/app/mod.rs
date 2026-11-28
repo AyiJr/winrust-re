@@ -13,16 +13,27 @@
 pub mod actions;
 pub mod backend;
 pub mod boxes;
+pub mod compose;
+pub mod complete;
+pub mod composer;
 pub mod demo;
 pub mod draw;
 pub mod events;
+pub mod flow;
 pub mod grid;
 pub mod input;
 pub mod live;
+pub mod layout;
 pub mod look;
 pub mod model;
+pub mod paint_composer;
+pub mod paint_flow;
+pub mod paint_text;
+pub mod pane;
 pub mod select;
 pub mod shells;
+pub mod states;
+pub mod suggest;
 pub mod tab;
 #[cfg(test)]
 mod tests;
@@ -45,6 +56,12 @@ pub struct Launch {
     pub profile: Option<String>,
 }
 
+/// The folder of `-d`. A folder written with a closing backslash inside quotes (`-d "C:\My Files\"`) reaches the program as
+/// `C:\My Files"`, because Windows reads `\"` as a quote: a quote at the end is not part of the name.
+fn folder_arg(d: &str) -> PathBuf {
+    PathBuf::from(d.trim_end_matches('"'))
+}
+
 impl Launch {
     #[must_use]
     pub fn parse(args: &[String]) -> Self {
@@ -52,9 +69,9 @@ impl Launch {
         let mut it = args.iter();
         while let Some(a) = it.next() {
             if a == "-d" || a == "--dir" {
-                l.dir = it.next().map(PathBuf::from);
+                l.dir = it.next().map(|d| folder_arg(d));
             } else if let Some(d) = a.strip_prefix("--dir=") {
-                l.dir = Some(PathBuf::from(d));
+                l.dir = Some(folder_arg(d));
             } else if !a.starts_with('-') && l.profile.is_none() {
                 l.profile = Some(a.clone());
             }
@@ -97,6 +114,14 @@ mod launch_tests {
         assert_eq!(parse(&["-d", r"C:\src", "pwsh"]), Launch { dir: Some(PathBuf::from(r"C:\src")), profile: Some("pwsh".into()) });
         assert_eq!(parse(&["wsl", "--dir=D:\\x"]), Launch { dir: Some(PathBuf::from("D:\\x")), profile: Some("wsl".into()) });
         assert_eq!(parse(&["--dir", "E:\\"]).dir, Some(PathBuf::from("E:\\")));
+    }
+
+    #[test]
+    fn a_folder_with_spaces_is_one_argument() {
+        // what the bar's "Open in Terminal" starts: rs-term.exe -d "C:\Users\Some One\Desktop"
+        assert_eq!(parse(&["-d", r"C:\Users\Some One\Desktop"]).dir, Some(PathBuf::from(r"C:\Users\Some One\Desktop")));
+        assert_eq!(parse(&["-d", r#"C:\Users\Some One\Desktop\""#]).dir, Some(PathBuf::from(r"C:\Users\Some One\Desktop\")));
+        assert_eq!(parse(&[]).dir, None, "the bar's Terminal item passes nothing: the home folder");
     }
 
     #[test]

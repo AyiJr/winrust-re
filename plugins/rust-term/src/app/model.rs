@@ -6,11 +6,14 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use winrust_ui::frame::{Button, Cx};
 use winrust_ui::gfx::Rect;
+use winrust_ui::widgets::field_model::Clip;
 
 use super::actions::Action;
 use super::backend::{Backend, Profile, Spawn, Wake};
+use super::complete::Disk;
 use super::events::Hook;
 use super::input::{self, Held, key_bytes, mouse_is_the_program_s, mouse_report, wheel_arrows};
+use super::pane::{Make, Pane};
 use super::select::{Pos, Selection};
 use super::tab::Tab;
 use crate::keys;
@@ -29,8 +32,39 @@ pub const MSG_OUTPUT: u32 = 0x8000 + 1;
 /// The list of shells grew (the WSL distributions were listed).
 pub const MSG_PROFILES: u32 = 0x8000 + 2;
 
-/// Tag of the shell picker's menu.
+/// Tag of the shell picker's menu, and of the menu of a block.
 pub const TAG_PICKER: u32 = 1;
+pub const TAG_BLOCK: u32 = 2;
+
+/// The block view's text is a face of this many times its own line height (the design's 1.54 over the face's 1.3): taller than the live
+/// grid's rows, as a document's lines are.
+pub const LINE_BLOCK: f32 = 1.185;
+
+/// The window's clipboard for the composer's field.
+pub struct BeClip<'a>(pub &'a dyn Backend);
+
+impl Clip for BeClip<'_> {
+    fn get(&mut self) -> Option<String> {
+        self.0.clipboard()
+    }
+    fn set(&mut self, text: &str) {
+        self.0.set_clipboard(text);
+    }
+}
+
+/// The disk of the machine, for completion.
+pub(super) struct OnDisk<'a>(pub(super) &'a dyn Backend);
+
+impl Disk for OnDisk<'_> {
+    fn list(&self, dir: &std::path::Path) -> Vec<super::backend::Entry> {
+        self.0.list_dir(dir)
+    }
+}
+
+/// A line to send to the shell: what is a control character is a blank (an Escape or a Tab typed into a shell would not be text).
+pub(super) fn clean(line: &str) -> String {
+    line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
+}
 
 /// The clicks that follow each other within this many milliseconds on the same cell are a double and a triple click.
 const MULTI_CLICK_MS: u64 = 500;
@@ -41,8 +75,18 @@ pub struct Geo {
     /// The grid: the top left corner of its first cell, and the room the columns and rows take.
     pub view: Rect,
     pub cell: (f32, f32),
+    /// The cell of the block view's text (the live grid's, as tall as a line of a document).
+    pub bcell: (f32, f32),
     pub cols: u16,
     pub rows: u16,
+    /// The blocks in view as the last frame drew them, by the keys that name them: the items of a block are `ID_BLOCK + 8 * index + part`.
+    pub keys: Vec<u64>,
+    /// The input line: where its first character is (DIPs), the room it has.
+    pub input: Rect,
+    /// How many cells the input line is scrolled to the left (its caret is kept in view).
+    pub input_off: usize,
+    /// The popup's rows, and the shown commands of the starter chips.
+    pub pop: Vec<Rect>,
     /// The scroll bar's strip and the thumb in it (`y`, height), when there is a bar.
     pub bar: Rect,
     pub thumb: (f32, f32),
@@ -78,6 +122,8 @@ pub struct Terminal {
     /// Run once, after the first frame has fixed the grid's size: what a render feeds into the made-up sessions, so that it lands on
     /// the grid it is shown on.
     pub script: Option<Script>,
+    /// The block the open menu is about.
+    pub menu_key: Option<u64>,
 }
 
 /// What a render runs once, on the window.
@@ -87,7 +133,7 @@ pub type Script = Box<dyn FnOnce(&mut Terminal)>;
 #[must_use]
 pub fn estimate_grid(win: (f32, f32), px: f32) -> (u16, u16) {
     let cell = (px * 0.6, (px * 1.3 * LINE).round());
-    let (w, h) = (win.0 - super::draw::PAD_L - super::draw::BAR_W, win.1 - super::draw::CAPTION_H - super::draw::FOOTER_H - super::draw::PAD_T);
+    let (w, h) = (win.0 - super::draw::TEXT_X - super::draw::TEXT_R, win.1 - super::draw::CAPTION_H - super::draw::FOOTER_H - super::draw::PAD_T);
     ((w / cell.0).floor().clamp(20.0, 500.0) as u16, (h / cell.1).floor().clamp(5.0, 200.0) as u16)
 }
 
@@ -98,7 +144,7 @@ impl Terminal {
         let home = be.home().to_string_lossy().into_owned();
         let (cols, rows) = estimate_grid(win, DEFAULT_PX);
         let geo = Geo { cols, rows, cell: (DEFAULT_PX * 0.6, (DEFAULT_PX * 1.3 * LINE).round()), ..Geo::default() };
-        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None }
+        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None, menu_key: None }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -136,10 +182,12 @@ impl Terminal {
     fn start(&mut self, id: u32, profile: Profile, folder: Option<PathBuf>, awake: Arc<AtomicBool>) -> Tab {
         let size = (self.geo.cols, self.geo.rows);
         let spawn = Spawn { profile: profile.clone(), cwd: folder.clone(), cols: size.0, rows: size.1 };
-        match self.be.spawn(&spawn, self.wake_for(id, Arc::clone(&awake))) {
-            Ok(shell) => Tab::new(id, profile, Some(shell), size, folder, awake),
+        let wake = self.wake_for(id, Arc::clone(&awake));
+        let make = |shell| Make { id, profile: profile.clone(), shell, size, folder: folder.clone(), awake: Arc::clone(&awake), wake: Arc::clone(&wake), now: self.be.now_ms(), history: self.be.history() };
+        match self.be.spawn(&spawn, Arc::clone(&wake)) {
+            Ok(shell) => Tab::new(Pane::new(make(Some(shell)))),
             Err(e) => {
-                let mut tab = Tab::new(id, profile, None, size, folder, awake);
+                let mut tab = Tab::new(Pane::new(make(None)));
                 tab.exit = Some(1);
                 {
                     let mut t = tab.term.lock().unwrap_or_else(|x| x.into_inner());
@@ -189,12 +237,12 @@ impl Terminal {
     }
 
     #[must_use]
-    pub fn tab(&self) -> Option<&Tab> {
-        self.tabs.get(self.active)
+    pub fn tab(&self) -> Option<&Pane> {
+        self.tabs.get(self.active).map(Tab::pane)
     }
 
-    pub fn tab_mut(&mut self) -> Option<&mut Tab> {
-        self.tabs.get_mut(self.active)
+    pub fn tab_mut(&mut self) -> Option<&mut Pane> {
+        self.tabs.get_mut(self.active).map(Tab::pane_mut)
     }
 
     fn index_of(&self, id: u32) -> Option<usize> {
@@ -205,11 +253,12 @@ impl Terminal {
     pub fn output(&mut self, id: u32, cx: &mut Cx) {
         let Some(i) = self.index_of(id) else { return };
         let now = self.be.now_ms();
+        let be = Arc::clone(&self.be);
         self.tabs[i].seen();
-        let folder_changed = self.tabs[i].sync(now);
-        if folder_changed {
-            let dir = self.tabs[i].cwd.clone();
-            self.tabs[i].branch = dir.and_then(|d| self.be.branch(std::path::Path::new(&d)));
+        let synced = self.tabs[i].pane_mut().sync(now, &*be);
+        // `git status` is a program to run: it is asked for after a command, or a change of folder, and answers from a thread
+        if synced.cwd_changed || synced.changes.finished {
+            self.tabs[i].ask_dirty(&*be);
         }
         if i == self.active {
             self.active_at = winrust_ui::anim::now_ms();
@@ -245,7 +294,7 @@ impl Terminal {
         let (cols, rows) = (cols.max(2), rows.max(1));
         self.geo.cols = cols;
         self.geo.rows = rows;
-        if let Some(tab) = self.tabs.get_mut(self.active)
+        if let Some(tab) = self.tabs.get_mut(self.active).map(Tab::pane_mut)
             && tab.size != (cols, rows)
         {
             tab.size = (cols, rows);
@@ -264,7 +313,7 @@ impl Terminal {
     pub fn top_line(&self) -> u64 {
         let Some(tab) = self.tab() else { return 0 };
         let t = tab.term.lock().unwrap_or_else(|e| e.into_inner());
-        t.end_line().saturating_sub(t.grid().rows() as u64).saturating_sub(tab.scroll as u64)
+        tab.view_top(&t)
     }
 
     /// The cell under a point of the window (clamped to the grid) as a place in the output.
@@ -304,12 +353,16 @@ impl Terminal {
         self.tab().is_some_and(|t| t.term.lock().unwrap_or_else(|e| e.into_inner()).grid().is_alt())
     }
 
-    fn app_cursor(&self) -> bool {
+    pub(super) fn app_cursor(&self) -> bool {
         self.tab().is_some_and(|t| t.term.lock().unwrap_or_else(|e| e.into_inner()).app_cursor())
     }
 
     /// Text to the program (typed, or what an IME composed).
     pub fn type_text(&mut self, s: &str, cx: &mut Cx) {
+        if !self.live_now() {
+            self.compose_text(s, cx);
+            return;
+        }
         let Some(tab) = self.tab_mut() else { return };
         if tab.exit.is_some() || s.is_empty() {
             return;
@@ -325,6 +378,9 @@ impl Terminal {
         if let Some(a) = super::actions::shortcut(vk, ctrl, shift, alt, self.alt_screen()) {
             self.run(a, cx);
             return true;
+        }
+        if !self.live_now() {
+            return self.compose_key(vk, ctrl, shift, alt, cx);
         }
         let Some(tab) = self.tab() else { return false };
         let plain = !ctrl && !shift && !alt;
@@ -376,6 +432,9 @@ impl Terminal {
             }
             Action::Paste => self.paste(cx),
             Action::Zoom(d) => self.zoom(d, cx),
+            Action::ScrollPage(d) if !self.live_now() => self.flow_page(d, cx),
+            Action::ScrollTop if !self.live_now() => self.flow_edge(true, cx),
+            Action::ScrollBottom if !self.live_now() => self.flow_edge(false, cx),
             Action::ScrollPage(d) => {
                 let rows = i64::from(self.geo.rows.max(2) - 1);
                 if let Some(t) = self.tab_mut() {
@@ -413,6 +472,9 @@ impl Terminal {
 
     /// Puts the selected text on the clipboard; true when there was any.
     pub fn copy(&mut self, cx: &mut Cx) -> bool {
+        if !self.live_now() {
+            return self.copy_composed(cx);
+        }
         let Some(tab) = self.tab() else { return false };
         let Some(sel) = tab.sel.filter(|s| !s.is_empty()) else { return false };
         let text = sel.text(&tab.term.lock().unwrap_or_else(|e| e.into_inner()));
@@ -428,6 +490,10 @@ impl Terminal {
     /// Writes the clipboard's text to the program: as a bracketed paste when it asked for one, with the end-of-paste mark taken out of
     /// the text (so a pasted text cannot end its own bracket and run what follows).
     pub fn paste(&mut self, cx: &mut Cx) {
+        if !self.live_now() {
+            self.paste_composed(cx);
+            return;
+        }
         let Some(text) = self.be.clipboard().filter(|t| !t.is_empty()) else { return };
         let Some(tab) = self.tab_mut() else { return };
         if tab.exit.is_some() {
@@ -576,6 +642,10 @@ impl Terminal {
             if n != 0.0 {
                 self.zoom(n.signum() as i8, cx);
             }
+            return;
+        }
+        if !self.live_now() {
+            self.flow_wheel(x, y, dy, cx);
             return;
         }
         let notches = dy.abs().ceil().max(1.0) as u32;

@@ -16,6 +16,11 @@ pub const FG_BOLD: Rgba = Rgba::pair(0xeceef4, 0x1b1d23);
 /// The text of a failed command: `--red` and the plate of its pill.
 pub const RED: Rgba = Rgba::pair(0xff8a8f, 0xc8333a);
 pub const RED_BAR: Rgba = Rgba::new(0xe5 as f32 / 255.0, 0x48 as f32 / 255.0, 0x4d as f32 / 255.0, 1.0);
+/// A warning: `--yel` (the pill and the bar of a block that worked with warnings) and `--amber` (its time, the changed files of a branch).
+pub const YEL: Rgba = Rgba::pair(0xf2cc6b, 0x8a5d00);
+pub const AMBER: Rgba = Rgba::pair(0xffb877, 0xa95b06);
+/// `--blu`: a folder in a completion list.
+pub const BLU: Rgba = Rgba::pair(0x7aa9ff, 0x2557c4);
 /// The text selection: the accent, as the design's selected block is (`color-mix(accent 35%)`).
 pub const SELECTION_ALPHA: f32 = 0.35;
 

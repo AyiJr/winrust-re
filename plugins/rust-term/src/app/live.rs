@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::backend::{Backend, Kind, Profile, Shell, Spawn, Wake, git_branch};
+use super::backend::{BUILTINS, Backend, Entry, Kind, Profile, Shell, Spawn, Wake, git_branch};
 use super::model::MSG_PROFILES;
 use super::shells::{self, Probe};
 use crate::pty::{self, Session};
@@ -92,6 +92,8 @@ pub struct Real {
     profiles: Arc<Mutex<Vec<Profile>>>,
     /// The WSL distributions have been asked for and the answer is in `profiles`.
     wsl_done: Arc<AtomicBool>,
+    /// The programs of the PATH, collected by a thread that starts with the window.
+    programs: Arc<Mutex<Vec<String>>>,
 }
 
 impl Real {
@@ -99,7 +101,9 @@ impl Real {
     /// thread of their own; the window is told when they are in.
     #[must_use]
     pub fn new() -> Arc<Self> {
-        let me = Arc::new(Self { hwnd: AtomicIsize::new(0), profiles: Arc::new(Mutex::new(shells::detect(&Machine))), wsl_done: Arc::new(AtomicBool::new(false)) });
+        let me = Arc::new(Self { hwnd: AtomicIsize::new(0), profiles: Arc::new(Mutex::new(shells::detect(&Machine))), wsl_done: Arc::new(AtomicBool::new(false)), programs: Arc::new(Mutex::new(Vec::new())) });
+        let programs = Arc::clone(&me.programs);
+        std::thread::spawn(move || *programs.lock().unwrap_or_else(|e| e.into_inner()) = scan_path());
         let (profiles, done, me2) = (Arc::clone(&me.profiles), Arc::clone(&me.wsl_done), Arc::clone(&me));
         std::thread::spawn(move || {
             let wsl = Machine.system_dir().join("wsl.exe");
@@ -185,6 +189,100 @@ impl Backend for Real {
     fn set_window(&self, hwnd: isize) {
         self.hwnd.store(hwnd, Ordering::SeqCst);
     }
+
+    fn list_dir(&self, dir: &Path) -> Vec<Entry> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+        rd.filter_map(Result::ok).map(|e| Entry { name: e.file_name().to_string_lossy().into_owned(), dir: e.file_type().is_ok_and(|t| t.is_dir()) }).collect()
+    }
+
+    fn commands(&self) -> Vec<String> {
+        let mut all: Vec<String> = BUILTINS.iter().map(|s| (*s).to_owned()).collect();
+        all.extend(self.programs.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+        all
+    }
+
+    fn git_dirty(&self, dir: &Path, done: Box<dyn FnOnce(Option<u32>) + Send>) {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || done(git_dirty(&dir)));
+    }
+
+    fn local_time(&self) -> String {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut t = SYSTEMTIME { wYear: 0, wMonth: 0, wDay: 0, wDayOfWeek: 0, wHour: 0, wMinute: 0, wSecond: 0, wMilliseconds: 0 };
+        // SAFETY: fills the struct it is given.
+        unsafe { GetLocalTime(&mut t) };
+        format!("{:02}:{:02}", t.wHour, t.wMinute)
+    }
+
+    fn history(&self) -> Vec<String> {
+        let Some(path) = history_path() else { return Vec::new() };
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        for line in text.lines().rev() {
+            if !line.is_empty() && !out.iter().any(|o| o == line) {
+                out.push(line.to_owned());
+            }
+            if out.len() >= crate::app::composer::KEEP {
+                break;
+            }
+        }
+        out
+    }
+
+    fn remember(&self, cmd: &str) {
+        use std::io::Write;
+        let Some(path) = history_path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // one command to a line: a command that came from a paste with line breaks would split into several
+        let line: String = cmd.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// `%LOCALAPPDATA%\WinRust\rs-term-history.txt`: the commands, one to a line, the oldest first.
+fn history_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("WinRust").join("rs-term-history.txt"))
+}
+
+/// The names of the programs of the PATH: the files that Windows runs by their name, without the extension.
+fn scan_path() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for dir in Machine::dirs() {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for e in rd.filter_map(Result::ok) {
+            let p = e.path();
+            let ext = p.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+            if matches!(ext.as_deref(), Some("exe" | "cmd" | "bat" | "com" | "ps1"))
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                names.push(stem.to_owned());
+            }
+        }
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
+/// The number of lines `git status --porcelain` prints for the work tree of `dir`; `None` when it is not one (or git is not there).
+fn git_dirty(dir: &Path) -> Option<u32> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "--no-optional-locks"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| out.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count() as u32)
 }
 
 #[cfg(test)]

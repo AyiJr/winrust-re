@@ -2,13 +2,12 @@
 //! integration made (the bar along a failed or running command, the pill after it), the cursor and the scroll bar.
 use winrust_ui::anim::EASE;
 use winrust_ui::frame::{Cursor, Frame};
-use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
-use winrust_ui::widgets::look::{T4, accent};
+use winrust_ui::gfx::{Canvas, Rect, Rgba};
+use winrust_ui::widgets::look::accent;
 
 use super::draw::{ID_BAR, ID_VIEW};
 use super::look;
 use super::model::Terminal;
-use crate::vt::blocks::Block;
 use crate::vt::grid::{Cell, Flags};
 use crate::vt::term::Mouse;
 
@@ -42,7 +41,7 @@ fn look_of(cell: &Cell) -> Look {
 
 /// Whether a face with a cell of one width has this character at that width: what is outside it (emoji, wide scripts, private use) is
 /// drawn alone in its cell, so a glyph from another font cannot push the rest of a run off the grid.
-fn plain(c: char) -> bool {
+pub(super) fn plain(c: char) -> bool {
     matches!(c, '\u{20}'..='\u{58f}' | '\u{2000}'..='\u{206f}' | '\u{2190}'..='\u{21ff}' | '\u{2500}'..='\u{259f}')
 }
 
@@ -53,17 +52,6 @@ struct Run {
     col: usize,
     text: String,
     key: RunKey,
-}
-
-/// The state of a block as its bar and pill show it.
-fn block_tone(b: &Block) -> Option<Rgba> {
-    if b.running() {
-        return Some(accent());
-    }
-    match b.exit {
-        Some(c) if c != 0 && c != 130 => Some(look::RED_BAR),
-        _ => None,
-    }
 }
 
 impl Terminal {
@@ -77,7 +65,6 @@ impl Terminal {
             lines: Vec<Vec<Cell>>,
             top: u64,
             /// The line the cursor is on (the live screen's, whether it is in view or not).
-            last: u64,
             cursor: Option<(usize, usize)>,
             shape: u8,
             mouse: bool,
@@ -85,12 +72,14 @@ impl Terminal {
         }
         let shot = {
             let t = tab.term.lock().unwrap_or_else(|e| e.into_inner());
-            let top = t.end_line().saturating_sub(t.grid().rows() as u64).saturating_sub(tab.scroll as u64);
+            let top = tab.view_top(&t);
             let lines = (0..rows as u64).map(|r| t.line(top + r).map(|l| l[..l.len().min(cols)].to_vec()).unwrap_or_default()).collect();
             let (cr, cc) = t.grid().cursor();
-            let cursor = (tab.scroll == 0 && tab.exit.is_none() && t.cursor_visible() && cr < rows && cc < cols).then_some((cr, cc));
             let last = t.end_line().saturating_sub(t.grid().rows() as u64) + cr as u64;
-            Shot { lines, top, last, cursor, shape: t.cursor_shape(), mouse: t.mouse() != Mouse::Off, span: tab.sel.filter(|s| !s.is_empty()).map(|s| s.span(&t)) }
+            // the cursor's row in the view (the view may begin below the top of the screen: see `Pane::view_top`)
+            let cr_view = last.checked_sub(top).map_or(usize::MAX, |d| d as usize);
+            let cursor = (tab.scroll == 0 && tab.exit.is_none() && t.cursor_visible() && cr_view < rows && cc < cols).then_some((cr_view, cc));
+            Shot { lines, top, cursor, shape: t.cursor_shape(), mouse: t.mouse() != Mouse::Off, span: tab.sel.filter(|s| !s.is_empty()).map(|s| s.span(&t)) }
         };
         let item = Rect::new(0.0, view.y - 8.0, f.size.0, view.h + 8.0);
         f.item(ID_VIEW, item);
@@ -130,7 +119,6 @@ impl Terminal {
             }
         });
 
-        self.paint_blocks(c, f, view, shot.top, shot.last);
         if let Some((cr, cc)) = shot.cursor {
             let blank = Cell { ch: ' ', width: 1, pen: Default::default() };
             let under = shot.lines.get(cr).and_then(|l| l.get(cc)).copied().unwrap_or(blank);
@@ -141,7 +129,7 @@ impl Terminal {
     }
 
     /// The runs of one row of cells at `y`, and what is drawn under and through them.
-    fn paint_row(&self, c: &mut Canvas<'_>, cells: &[Cell], x0: f32, y: f32, cell: (f32, f32)) {
+    pub(super) fn paint_row(&self, c: &mut Canvas<'_>, cells: &[Cell], x0: f32, y: f32, cell: (f32, f32)) {
         let px = self.px;
         let mut run: Option<Run> = None;
         let flush = |c: &mut Canvas<'_>, run: &mut Option<Run>| {
@@ -203,65 +191,6 @@ impl Terminal {
             }
         }
         flush(c, &mut run);
-    }
-
-    /// The bar along a command that runs or failed, and after a failed one its pill and its time, as the design's blocks have them.
-    fn paint_blocks(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, view: Rect, top: u64, last: u64) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
-        let (cell, rows) = (self.geo.cell, usize::from(self.geo.rows));
-        let bottom = top + rows as u64;
-        for b in tab.blocks.list() {
-            // the command of a shell that has ended is not running any more, whatever the last mark said
-            let running = b.running() && tab.exit.is_none();
-            let Some(tone) = block_tone(b).filter(|_| running || !b.running()) else { continue };
-            // a block that runs reaches down to the cursor, not to the bottom of the screen
-            let end = if running { (last + 1).min(bottom) } else { b.end.unwrap_or(u64::MAX).min(bottom) };
-            let (from, to) = (b.prompt.max(top), end);
-            if from >= to {
-                continue;
-            }
-            let y0 = view.y + (from - top) as f32 * cell.1 + if b.prompt >= top { 3.0 } else { 0.0 };
-            let y1 = view.y + (to - top) as f32 * cell.1 - if b.end.is_some_and(|e| e <= bottom) { 3.0 } else { 0.0 };
-            c.fill(Rect::new(view.x - 10.0, y0, 2.0, (y1 - y0).max(2.0)), 1.0, tone);
-            if running {
-                f.due(f.now + 120);
-            }
-            // the pill sits at the right end of the line the command was typed on, when the text there leaves room for it
-            let Some((line, _)) = b.input else { continue };
-            if running || line < top || line >= bottom || b.exit.is_none_or(|e| e == 0) {
-                continue;
-            }
-            let code = b.exit.unwrap_or(0);
-            let label = if code == 130 { "Stopped".to_owned() } else { format!("Exit {code}") };
-            let timing = match b.duration_ms() {
-                Some(ms) if ms >= 1000 => format!("{:.1} s", ms as f64 / 1000.0),
-                _ => String::new(),
-            };
-            let y = view.y + (line - top) as f32 * cell.1;
-            let font = Font::new(12.0, 500);
-            let pw = c.measure(&label, font).ceil() + 14.0 + 16.0;
-            let tw = if timing.is_empty() { 0.0 } else { c.measure(&timing, Font::new(12.0, 400).tabular()).ceil() + 8.0 };
-            let used = {
-                let t = tab.term.lock().unwrap_or_else(|e| e.into_inner());
-                t.line(line).map_or(0, |l| l.iter().rposition(|x| x.ch != ' ' && x.ch != '\0' && x.width != 0).map_or(0, |i| i + 1))
-            };
-            let right = view.x + view.w - 6.0;
-            let x = right - pw - tw;
-            if view.x + used as f32 * cell.0 + 12.0 > x {
-                continue;
-            }
-            let plate = Rect::new(x - 4.0, y + 1.0, right - x + 8.0, cell.1 - 2.0);
-            c.fill(plate, 4.0, look::PANE);
-            let tone_bg = if code == 130 { Rgba::white(0.08) } else { Rgba::css(229, 72, 77, 0.14) };
-            let pill = Rect::new(x, y + (cell.1 - 20.0) / 2.0, pw, 20.0);
-            c.fill(pill, 6.0, tone_bg);
-            let ink = if code == 130 { winrust_ui::widgets::look::T2 } else { look::RED };
-            c.icon(if code == 130 { "M7 5v14M17 5v14" } else { "M7 7l10 10M17 7L7 17" }, (pill.x + 12.0, pill.cy()), 11.0, 2.6, ink, 0.0);
-            c.text(&label, Rect::new(pill.x + 22.0, pill.y, pw - 22.0, pill.h), font, ink, Align::Start);
-            if tw > 0.0 {
-                c.text(&timing, Rect::new(pill.x + pw + 8.0, pill.y, tw, pill.h), Font::new(12.0, 400).tabular(), T4, Align::Start);
-            }
-        }
     }
 
     /// The cursor in its shape, steady or blinking (it blinks for a while after the last key or output, then stays on: a window left

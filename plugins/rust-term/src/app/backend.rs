@@ -92,7 +92,35 @@ pub trait Backend: Send + Sync {
     fn now_ms(&self) -> u64;
     /// The window exists: this is its handle (the clipboard wants an owner).
     fn set_window(&self, _hwnd: isize) {}
+    /// The entries of a folder, for completion (empty when it cannot be read).
+    fn list_dir(&self, dir: &Path) -> Vec<Entry>;
+    /// The names of the commands this machine has (the shells' own and the programs of the PATH), for completion and for guessing what a
+    /// mistyped command was meant to be. They may still be being collected: later calls know more.
+    fn commands(&self) -> Vec<String>;
+    /// How many files `git status` lists as changed in the work tree `dir` is in. It runs a program, so it never runs on the caller's
+    /// thread: `done` is called, from any thread, with the count (`None` when `dir` is no work tree or git is not there).
+    fn git_dirty(&self, dir: &Path, done: Box<dyn FnOnce(Option<u32>) + Send>);
+    /// The time of day as the blocks write it: `17:22`.
+    fn local_time(&self) -> String;
+    /// The commands run in earlier sessions, the newest first.
+    fn history(&self) -> Vec<String>;
+    /// A command was run: it joins the history on disk.
+    fn remember(&self, cmd: &str);
 }
+
+/// An entry of a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+}
+
+/// The commands every shell has, besides the programs of the PATH.
+pub const BUILTINS: &[&str] = &[
+    "cd", "ls", "dir", "cat", "echo", "pwd", "cls", "clear", "exit", "mkdir", "rmdir", "rm", "mv", "cp", "copy", "move", "del", "type", "help", "history", "where", "set", "start", "which", "touch",
+    "Get-ChildItem", "Set-Location", "Get-Content", "Get-Process", "Get-Command", "Get-Help", "Select-String", "Write-Host", "New-Item", "Remove-Item", "Copy-Item", "Move-Item", "Invoke-WebRequest",
+    "Test-Path", "Get-Location", "Stop-Process", "Out-File", "Measure-Object", "Sort-Object",
+];
 
 /// The folder of a git work tree and its branch, from the `HEAD` file: `ref: refs/heads/main` is `main`, a detached head is its first
 /// seven characters. `dir` and the folders above it are tried; a `.git` file (a work tree of a worktree or a submodule) is followed.

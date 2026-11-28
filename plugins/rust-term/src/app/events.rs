@@ -4,10 +4,11 @@ use winrust_ui::core::App;
 use winrust_ui::frame::{Button, Cx, Frame, Id, Mods};
 use winrust_ui::gfx::{Canvas, Rect};
 use winrust_ui::widgets::overlay::MenuItem;
+use winrust_ui::widgets::scroll::{self, bar_id};
 
 use super::actions::Action;
-use super::draw::{CAPTION_H, ID_BAR, ID_NEWTAB, ID_PICKER, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS};
-use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_PICKER, Terminal};
+use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS};
+use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, TAG_PICKER, Terminal};
 
 /// What a render opens before it takes the picture (the shell picker of the design).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,13 +39,6 @@ impl Terminal {
     }
 }
 
-fn trace(s: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(r"C:\Users\Alex\AppData\Local\Temp\rsterm\trace.log") {
-        let _ = writeln!(f, "{} {s}", winrust_ui::anim::now_ms());
-    }
-}
-
 impl App for Terminal {
     fn title(&self) -> String {
         "Terminal".to_owned()
@@ -55,9 +49,7 @@ impl App for Terminal {
     }
 
     fn draw(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
-        trace(&format!("paint now={} active_at={}", f.now, self.active_at));
         self.paint(c, f);
-        trace(&format!("  due={:?}", f.mo.due));
     }
 
     fn demo_clicks(&self) -> Vec<Id> {
@@ -65,7 +57,14 @@ impl App for Terminal {
     }
 
     fn down(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
-        if id == ID_VIEW {
+        if id == bar_id(ID_FLOW) && b == Button::Left {
+            let now = winrust_ui::anim::now_ms();
+            if let Some(t) = self.tab_mut() {
+                scroll::bar_down(&mut t.flow.scroll, y, now);
+            }
+        } else if id == ID_INPUT && b == Button::Left {
+            self.input_down(x, cx.mods.shift);
+        } else if id == ID_VIEW {
             self.view_down(b, x, y, cx.mods.ctrl, cx.mods.shift, cx);
         } else if id == ID_BAR && b == Button::Left {
             let top = self.geo.bar.y + self.geo.thumb.0;
@@ -79,8 +78,23 @@ impl App for Terminal {
         cx.invalidate();
     }
 
+    fn double(&mut self, id: Id, _cx: &mut Cx) {
+        if id == ID_INPUT
+            && let Some(t) = self.tab_mut()
+        {
+            t.composer.tf.select_word();
+        }
+    }
+
     fn drag(&mut self, id: Id, x: f32, y: f32, cx: &mut Cx) {
-        if id == ID_VIEW {
+        if id == bar_id(ID_FLOW) {
+            let now = winrust_ui::anim::now_ms();
+            if let Some(t) = self.tab_mut() {
+                scroll::bar_drag(&mut t.flow.scroll, y, now);
+            }
+        } else if id == ID_INPUT {
+            self.input_drag(x);
+        } else if id == ID_VIEW {
             self.view_drag(x, y, cx.mods.ctrl, cx.mods.shift, cx);
         } else if id == ID_BAR {
             self.bar_to(y, self.bar_grab);
@@ -89,7 +103,12 @@ impl App for Terminal {
     }
 
     fn release(&mut self, id: Id, cx: &mut Cx) {
-        if id == ID_VIEW {
+        if id == bar_id(ID_FLOW) {
+            if let Some(t) = self.tab_mut() {
+                scroll::bar_up(&mut t.flow.scroll);
+                t.flow.follow = Terminal::at_end(&t.flow.scroll);
+            }
+        } else if id == ID_VIEW {
             let (x, y) = cx.pointer.unwrap_or_default();
             self.view_up(x, y, cx.mods.ctrl, cx.mods.shift, cx);
         } else if id == ID_BAR
@@ -100,8 +119,29 @@ impl App for Terminal {
         }
     }
 
-    fn click(&mut self, id: Id, b: Button, _x: f32, _y: f32, cx: &mut Cx) {
-        if (ID_TAB..ID_TAB + MAX_TABS as Id).contains(&id) {
+    fn click(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
+        if id >= ID_BLOCK {
+            let (i, part) = (((id - ID_BLOCK) / 8) as usize, ((id - ID_BLOCK) % 8) as usize);
+            let Some(&key) = self.geo.keys.get(i) else { return };
+            match (b, part) {
+                (Button::Right, _) => self.block_menu(key, Rect::new(x, y, 1.0, 1.0), cx),
+                (Button::Left, 0) => self.click_block(key, cx),
+                (Button::Left, 1..=3) => self.block_command(key, part - 1, cx),
+                (Button::Left, 4) => self.toggle_block(key, cx),
+                (Button::Left, 5) => {
+                    let sug = self.tab().and_then(|t| t.flow.meta.get(&key)).and_then(|m| m.sug.clone());
+                    if let (Some(s), Some(t)) = (sug, self.tab_mut()) {
+                        t.composer.set(&s);
+                        cx.invalidate();
+                    }
+                }
+                _ => {}
+            }
+        } else if (ID_POP..ID_POP + 8).contains(&id) && b == Button::Left {
+            self.pick_row((id - ID_POP) as usize, cx);
+        } else if (ID_START..ID_START + 4).contains(&id) && b == Button::Left {
+            self.starter(super::paint_flow::STARTERS[(id - ID_START) as usize], cx);
+        } else if (ID_TAB..ID_TAB + MAX_TABS as Id).contains(&id) {
             let i = (id - ID_TAB) as usize;
             match b {
                 Button::Left => self.go_tab(i, cx),
@@ -135,11 +175,12 @@ impl App for Terminal {
     fn command(&mut self, tag: u32, choice: usize, cx: &mut Cx) {
         if tag == TAG_PICKER {
             self.run(Action::NewTab(Some(choice)), cx);
+        } else if tag == TAG_BLOCK {
+            self.block_menu_choice(choice, cx);
         }
     }
 
     fn message(&mut self, msg: u32, wp: usize, _lp: isize, cx: &mut Cx) {
-        trace(&format!("message {msg:x} {wp}"));
         match msg {
             MSG_OUTPUT => self.output(wp as u32, cx),
             MSG_PROFILES => self.refresh_profiles(),

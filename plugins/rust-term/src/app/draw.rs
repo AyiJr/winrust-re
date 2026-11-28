@@ -7,18 +7,29 @@ use winrust_ui::widgets::look::{T1, T2, T3, T4, accent, focus_ring};
 
 use super::backend::Profile;
 use super::look::{self, BAR, PANE};
-use super::model::{LINE, Terminal};
+use super::model::{LINE, LINE_BLOCK, Terminal};
 
 pub const CAPTION_H: f32 = 46.0;
-/// The strip under the grid: 8 above, the 30 of the card, 8 below.
+/// The strip under the live grid: 8 above, the 30 of the card, 8 below.
 pub const FOOTER_H: f32 = 46.0;
-/// The grid's margin: left, top, and the room on the right for the scroll bar.
-pub const PAD_L: f32 = 18.0;
+/// The live grid's margin: left, top.
+pub const LIVE_X: f32 = 28.0;
 pub const PAD_T: f32 = 8.0;
-pub const BAR_W: f32 = 20.0;
+/// Where the text of the blocks starts (the view's 8, the block's 14, the mark's column of 24), and the room kept at its right (the
+/// view's 8, the block's 14, the scroll bar's strip): the pseudo console is as many columns as fit between.
+pub const TEXT_X: f32 = 46.0;
+pub const TEXT_R: f32 = 36.0;
+/// The composer: 8 above the card, the card's 67, 10 below.
+pub const COMPOSER_H: f32 = 85.0;
 
 pub const ID_VIEW: Id = 1;
 pub const ID_BAR: Id = 2;
+pub const ID_INPUT: Id = 6;
+/// The block view's scrolled area (its bar is the next id), and the items of its blocks: `ID_BLOCK + 8 * index + part`.
+pub const ID_FLOW: Id = 10;
+pub const ID_BLOCK: Id = 10_000;
+pub const ID_START: Id = 8_900;
+pub const ID_POP: Id = 9_000;
 pub const ID_NEWTAB: Id = 300;
 pub const ID_PICKER: Id = 301;
 pub const ID_TAB: Id = 400;
@@ -35,7 +46,7 @@ const fn ink(a: f32) -> Rgba {
 }
 
 /// A turning ring: the design's spinner, `r` big, a quarter of it in the accent. It turns with the clock and asks for the frame after it.
-fn spinner(c: &mut Canvas<'_>, f: &mut Frame<'_>, at: (f32, f32), r: f32, w: f32) {
+pub(super) fn spinner(c: &mut Canvas<'_>, f: &mut Frame<'_>, at: (f32, f32), r: f32, w: f32) {
     c.arc(at, r, 0.0, 360.0, w, ink(0.15));
     let turn = (f.now % 800) as f32 / 800.0 * 360.0;
     c.arc(at, r, turn - 90.0, 90.0, w, accent());
@@ -43,7 +54,7 @@ fn spinner(c: &mut Canvas<'_>, f: &mut Frame<'_>, at: (f32, f32), r: f32, w: f32
 }
 
 /// `text` cut to `max` characters from the left with an ellipsis (a path: the end is what matters).
-fn tail(text: &str, max: usize) -> String {
+pub(super) fn tail(text: &str, max: usize) -> String {
     let n = text.chars().count();
     if n <= max {
         return text.to_owned();
@@ -54,7 +65,7 @@ fn tail(text: &str, max: usize) -> String {
 }
 
 /// The folder as the strip writes it: the home folder is `~`.
-fn short_path(path: &str, home: &str) -> String {
+pub(super) fn short_path(path: &str, home: &str) -> String {
     let h = home.trim_end_matches(['\\', '/']);
     if !h.is_empty() && path.len() >= h.len() && path[..h.len()].eq_ignore_ascii_case(h) && matches!(path[h.len()..].chars().next(), None | Some('\\' | '/')) {
         format!("~{}", &path[h.len()..])
@@ -70,17 +81,31 @@ impl Terminal {
         c.fill(Rect::new(0.0, 0.0, w, h), 0.0, PANE);
         let cell = c.mono_cell(self.px, LINE);
         self.geo.cell = cell;
-        let room = Rect::new(PAD_L, CAPTION_H + PAD_T, (w - PAD_L - BAR_W).max(cell.0 * 2.0), (h - CAPTION_H - PAD_T - FOOTER_H).max(cell.1));
-        let cols = (room.w / cell.0).floor().max(2.0) as u16;
-        let rows = (room.h / cell.1).floor().max(1.0) as u16;
+        self.geo.bcell = c.mono_cell(self.px, LINE_BLOCK);
+        // the pseudo console is as wide as the text of a block, and as tall as the live grid: one size for both views, so that
+        // a program that takes the pane over is not resized
+        let cols = ((w - TEXT_X - TEXT_R) / cell.0).floor().max(2.0) as u16;
+        let rows = ((h - CAPTION_H - PAD_T - FOOTER_H) / cell.1).floor().max(1.0) as u16;
         self.fit(cols, rows);
         if let Some(script) = self.script.take() {
             script(self);
         }
-        let view = Rect::new(room.x, room.y, f32::from(cols) * cell.0, f32::from(rows) * cell.1);
-        self.geo.view = view;
-        self.paint_grid(c, f, view);
-        self.paint_footer(c, f, Rect::new(0.0, h - FOOTER_H, w, FOOTER_H));
+        let now = self.be.now_ms();
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            // a command that is quiet is looked at again once it has been quiet long enough to tell if it waits for an answer
+            if let Some(at) = tab.pane_mut().check_interactive(now) {
+                f.due(f.now + at.saturating_sub(now));
+            }
+        }
+        if self.live_now() {
+            let view = Rect::new(LIVE_X, CAPTION_H + PAD_T, f32::from(cols) * cell.0, f32::from(rows) * cell.1);
+            self.geo.view = view;
+            self.paint_grid(c, f, view);
+            self.paint_footer(c, f, Rect::new(0.0, h - FOOTER_H, w, FOOTER_H));
+        } else {
+            self.paint_flow(c, f, Rect::new(0.0, CAPTION_H, w, (h - CAPTION_H - COMPOSER_H).max(40.0)));
+            self.paint_composer(c, f, Rect::new(0.0, CAPTION_H, w, h - CAPTION_H));
+        }
         self.paint_caption(c, f, w);
     }
 
@@ -260,7 +285,7 @@ fn close_tip() -> &'static str {
 }
 
 /// A shell's chip: its plate and its letters, `size` big (the tab's badge and the picker's rows).
-fn chip_glyph(c: &mut Canvas<'_>, p: &Profile, at: (f32, f32), size: f32) {
+pub(super) fn chip_glyph(c: &mut Canvas<'_>, p: &Profile, at: (f32, f32), size: f32) {
     let col = look::chip(p.kind).bg;
     let plate = Rect::new(at.0 - size / 2.0, at.1 - size / 2.0, size, size);
     c.fill(plate, 4.0, look::plain(col));

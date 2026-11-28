@@ -1,0 +1,334 @@
+//! The states of the design's "Preview states" as windows for `--render`, the benchmark and the tests. The shells are made up (`demo::Fake`)
+//! and write what a real one would, marks of the shell integration included; the commands are not painted into the window: each is typed
+//! into the composer and sent with Enter, as a user does, and the made-up shell answers, so what is rendered went through the model.
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use winrust_ui::frame::Cx;
+
+use super::demo::{Fake, HOME};
+use super::events::Hook;
+use super::model::Terminal;
+
+/// The states of the mockup, as `--render-all` goes through them.
+pub const STATES: [&str; 20] = [
+    "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu",
+];
+
+const BEL: &str = "\x07";
+
+/// A PowerShell prompt as the shell integration writes it: the folder (OSC 9;9), the start of the prompt (A), the text, the start of
+/// the input (B).
+#[must_use]
+pub fn prompt(cwd: &str) -> String {
+    format!("\x1b]9;9;\"{cwd}\"{BEL}\x1b]133;A{BEL}PS {cwd}> \x1b]133;B{BEL}")
+}
+
+/// What follows the typed line: the shell echoes it, and the end of the input (C) comes before the command's output.
+fn echo(cmd: &str) -> String {
+    format!("{cmd}\r\n\x1b]133;C{BEL}")
+}
+
+fn done(code: i32) -> String {
+    format!("\x1b]133;D;{code}{BEL}")
+}
+
+fn red(s: &str) -> String {
+    format!("\x1b[91m{s}\x1b[0m")
+}
+fn green(s: &str) -> String {
+    format!("\x1b[1;92m{s}\x1b[0m")
+}
+fn yellow(s: &str) -> String {
+    format!("\x1b[1;93m{s}\x1b[0m")
+}
+fn violet(s: &str) -> String {
+    format!("\x1b[1;95m{s}\x1b[0m")
+}
+fn cyan(s: &str) -> String {
+    format!("\x1b[96m{s}\x1b[0m")
+}
+fn blue(s: &str) -> String {
+    format!("\x1b[94m{s}\x1b[0m")
+}
+fn grey(s: &str) -> String {
+    format!("\x1b[90m{s}\x1b[0m")
+}
+
+const REPO: &str = r"C:\Projects\WinRust";
+const ATLAS: &str = "/mnt/c/Projects/atlas";
+
+/// A command that has run: where it was typed, what it was, what it wrote, how it ended, how long it took and when it started.
+struct Ran<'a> {
+    cwd: &'a str,
+    cmd: &'a str,
+    out: &'a str,
+    code: i32,
+    ms: u64,
+    at: &'a str,
+}
+
+/// A user types `cmd` into the composer of the first tab and presses Enter; the shell answers.
+fn type_and_run(t: &mut Terminal, fake: &Fake, r: &Ran<'_>) {
+    let mut cx = Cx::default();
+    fake.feed(0, prompt(r.cwd).as_bytes());
+    t.output_all(&mut cx);
+    *fake.time.lock().unwrap_or_else(|e| e.into_inner()) = r.at.to_owned();
+    t.submit(r.cmd, &mut cx);
+    fake.feed(0, echo(r.cmd).as_bytes());
+    t.output_all(&mut cx);
+    fake.tick(r.ms);
+    fake.feed(0, format!("{}{}", r.out, done(r.code)).as_bytes());
+    t.output_all(&mut cx);
+    fake.tick(1_000);
+}
+
+fn git_status() -> String {
+    let mut s = String::new();
+    s += &format!("On branch {}\r\n", violet("main"));
+    s += "Your branch is up to date with 'origin/main'.\r\n\r\nChanges not staged for commit:\r\n";
+    s += &format!("        {}\r\n", red("modified:   plugins/topbar/src/settings.rs"));
+    s += &format!("        {}\r\n\r\nUntracked files:\r\n", red("modified:   plugins/rtaskmgr-win32/src/draw.rs"));
+    s += &format!("        {}\r\n", red("design/"));
+    s
+}
+
+fn cargo_build() -> String {
+    let mut s = String::new();
+    s += &format!("   {} common v0.5.9 (C:\\Projects\\WinRust\\common)\r\n", green("Compiling"));
+    s += &format!("   {} topbar v0.5.9 (C:\\Projects\\WinRust\\plugins\\topbar)\r\n", green("Compiling"));
+    s += &format!("{}: unused variable: {}\r\n", yellow("warning"), yellow("`hover`"));
+    s += &format!("   {} plugins\\topbar\\src\\settings.rs:412:13\r\n", blue("-->"));
+    s += &format!("    {} `dev` profile [unoptimized + debuginfo] target(s) in 4.21s\r\n", green("Finished"));
+    s
+}
+
+fn carg_test() -> String {
+    format!("{}: The term 'carg' is not recognized as a name of a cmdlet, function, script file, or executable program.\r\n", red("carg"))
+}
+
+fn cargo_test(n: usize) -> String {
+    let mut s = String::from("running tests\r\n");
+    for i in 1..=n {
+        s += &format!("test suite::case_{i:03} ... {}\r\n", green("ok"));
+    }
+    s += &format!("\r\ntest result: {}. {n} passed; 0 failed; 0 ignored; finished in 1.84s\r\n", green("ok"));
+    s
+}
+
+/// The design's three commands in the first tab, then a prompt that waits.
+fn history(t: &mut Terminal, fake: &Fake) {
+    type_and_run(t, fake, &Ran { cwd: REPO, cmd: "git status", out: &git_status(), code: 0, ms: 120, at: "17:21" });
+    type_and_run(t, fake, &Ran { cwd: REPO, cmd: "cargo build -p topbar", out: &cargo_build(), code: 0, ms: 4_210, at: "17:22" });
+    type_and_run(t, fake, &Ran { cwd: REPO, cmd: "carg test", out: &carg_test(), code: 1, ms: 40, at: "17:24" });
+    fake.feed(0, prompt(REPO).as_bytes());
+    t.output_all(&mut Cx::default());
+}
+
+/// The second tab of the design: a Linux shell with its prompt and the same marks.
+fn bash_prompt(cwd: &str) -> String {
+    format!("\x1b]9;9;\"{cwd}\"{BEL}\x1b]133;A{BEL}\x1b[1;92malex@pc\x1b[0m:\x1b[1;94m{cwd}\x1b[0m$ \x1b]133;B{BEL}")
+}
+
+fn open_all(t: &mut Terminal, n: usize) {
+    let mut cx = Cx::default();
+    for i in 0..n {
+        t.open_tab(Some(i.min(3)), Some(PathBuf::from(REPO)), &mut cx);
+    }
+    t.active = 0;
+}
+
+/// Types into the composer of the first tab, without sending.
+fn write_in_composer(t: &mut Terminal, text: &str) {
+    if let Some(p) = t.tab_mut() {
+        p.composer.typed(text, 0);
+    }
+}
+
+/// A made-up window in the state `state` of the design's preview.
+#[must_use]
+pub fn build(state: &str) -> Terminal {
+    let fake = Fake::new();
+    let mut t = Terminal::new(fake.clone(), (1160.0, 740.0));
+    let mut cx = Cx::default();
+    let st = state.to_owned();
+    let f: Arc<Fake> = Arc::clone(&fake);
+    match state {
+        "welcome" => {
+            t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                f.feed(0, prompt(HOME).as_bytes());
+                t.output_all(&mut Cx::default());
+            }));
+        }
+        "running" => {
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.open_tab(Some(3), Some(PathBuf::from(r"C:\Projects\atlas")), &mut cx);
+            t.active = 0;
+            t.script = Some(Box::new(move |t| {
+                type_and_run(t, &f, &Ran { cwd: REPO, cmd: "git status", out: &git_status(), code: 0, ms: 120, at: "17:21" });
+                let mut cx = Cx::default();
+                f.feed(0, prompt(REPO).as_bytes());
+                t.output_all(&mut cx);
+                t.submit("cargo build", &mut cx);
+                f.feed(0, echo("cargo build").as_bytes());
+                t.output_all(&mut cx);
+                f.tick(2_600);
+                let mut s = String::new();
+                for c in ["windows-sys v0.59.0", "common v0.5.9", "rust-search v0.5.9", "rust-explorer v0.5.9"] {
+                    s += &format!("   {} {c}\r\n", green("Compiling"));
+                }
+                s += &format!("    {} [{}>        ] 4/6: rtaskmgr-win32", cyan("Building"), "=".repeat(15));
+                f.feed(0, s.as_bytes());
+                f.feed(1, bash_prompt(ATLAS).as_bytes());
+                t.output_all(&mut cx);
+            }));
+        }
+        "long" => {
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                type_and_run(t, &f, &Ran { cwd: REPO, cmd: "cargo test", out: &cargo_test(40), code: 0, ms: 1_840, at: "17:26" });
+                f.feed(0, prompt(REPO).as_bytes());
+                t.output_all(&mut Cx::default());
+            }));
+        }
+        "colors" => {
+            t.open_tab(None, Some(PathBuf::from(HOME)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                type_and_run(t, &f, &Ran { cwd: HOME, cmd: "Show-Colors", out: &colors(), code: 0, ms: 30, at: "17:30" });
+                f.feed(0, prompt(HOME).as_bytes());
+                t.output_all(&mut Cx::default());
+            }));
+        }
+        "interactive" => {
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                type_and_run(t, &f, &Ran { cwd: REPO, cmd: "git status", out: &git_status(), code: 0, ms: 120, at: "17:21" });
+                let mut cx = Cx::default();
+                f.feed(0, prompt(REPO).as_bytes());
+                t.output_all(&mut cx);
+                t.submit("python", &mut cx);
+                f.feed(0, echo("python").as_bytes());
+                f.feed(0, "Python 3.12.1 (tags/v3.12.1) [MSC v.1937 64 bit (AMD64)] on win32\r\nType \"help\", \"copyright\", \"credits\" or \"license\" for more information.\r\n>>> print(sum(range(10)))\r\n45\r\n>>> ".as_bytes());
+                t.output_all(&mut cx);
+            }));
+        }
+        "tui" => {
+            t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                let mut cx = Cx::default();
+                f.feed(0, prompt(HOME).as_bytes());
+                t.output_all(&mut cx);
+                t.submit("htop", &mut cx);
+                f.feed(0, echo("htop").as_bytes());
+                f.feed(0, tui(usize::from(t.geo.cols), usize::from(t.geo.rows)).as_bytes());
+                t.output_all(&mut cx);
+            }));
+        }
+        "ended" => {
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                history(t, &f);
+                f.feed(0, echo("exit 1").as_bytes());
+                f.end(0, 1);
+                t.output_all(&mut Cx::default());
+            }));
+        }
+        "wsl" => {
+            t.open_tab(Some(3), Some(PathBuf::from(r"C:\Projects\atlas")), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                let mut cx = Cx::default();
+                f.feed(0, bash_prompt(ATLAS).as_bytes());
+                t.output_all(&mut cx);
+                *f.time.lock().unwrap_or_else(|e| e.into_inner()) = "17:28".into();
+                t.submit("ls --color", &mut cx);
+                f.feed(0, echo("ls --color").as_bytes());
+                f.feed(0, format!("{}  package.json  README.md  {}\r\n{}", blue("src"), cyan("node_modules"), done(0)).as_bytes());
+                f.feed(0, bash_prompt(ATLAS).as_bytes());
+                t.output_all(&mut cx);
+                t.submit("git log --oneline -3", &mut cx);
+                f.feed(0, echo("git log --oneline -3").as_bytes());
+                let mut s = String::new();
+                for (h, m) in [("a3f9c21", "topbar: live preview for bar settings"), ("9e1b04d", "rtaskmgr: confirm before ending trees"), ("77c0d5e", "explorer: drives in the sidebar")] {
+                    s += &format!("{} {m}\r\n", yellow(h));
+                }
+                f.feed(0, format!("{s}{}", done(0)).as_bytes());
+                f.feed(0, bash_prompt(ATLAS).as_bytes());
+                t.output_all(&mut cx);
+            }));
+        }
+        "cmd" => {
+            t.open_tab(Some(2), Some(PathBuf::from(HOME)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                let mut cx = Cx::default();
+                let p = |cwd: &str| format!("\x1b]133;D{BEL}\x1b]9;9;{cwd}{BEL}\x1b]133;A{BEL}{cwd}>\x1b]133;B{BEL}");
+                f.feed(0, p(HOME).as_bytes());
+                t.output_all(&mut cx);
+                t.submit("dir", &mut cx);
+                let mut s = format!("dir\r\n\x1b]133;C{BEL} Volume in drive C is Local Disk\r\n\r\n Directory of C:\\Users\\Alex\r\n\r\n");
+                for (d, n) in [("26/11/2026  08:13", "Desktop"), ("25/11/2026  18:44", "Documents"), ("26/11/2026  08:15", "Downloads")] {
+                    s += &format!("{d}    <DIR>          {n}\r\n");
+                }
+                f.feed(0, s.as_bytes());
+                f.feed(0, p(HOME).as_bytes());
+                t.output_all(&mut cx);
+            }));
+        }
+        "many-tabs" => {
+            open_all(&mut t, 9);
+            t.script = Some(Box::new(move |t| {
+                for i in 0..9 {
+                    f.feed(i, prompt(&format!("C:\\Projects\\project-{}", i + 1)).as_bytes());
+                }
+                t.output_all(&mut Cx::default());
+                t.active = 3;
+            }));
+        }
+        "failed" => {
+            *fake.fail.lock().unwrap_or_else(|e| e.into_inner()) = Some("The system cannot find the file specified. (os error 2)".into());
+            t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
+        }
+        _ => {
+            // "blocks" and the states that add to it: the design's tabs with its three commands, and what is being written
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.open_tab(Some(3), Some(PathBuf::from(r"C:\Projects\atlas")), &mut cx);
+            t.active = 0;
+            match st.as_str() {
+                "profiles" => t.hook = Hook::Picker,
+                "light" => winrust_common::style::set_light(true),
+                "large-text" => t.px = 16.0,
+                _ => {}
+            }
+            t.script = Some(Box::new(move |t| {
+                history(t, &f);
+                f.feed(1, bash_prompt(ATLAS).as_bytes());
+                let mut cx = Cx::default();
+                t.output_all(&mut cx);
+                match st.as_str() {
+                    "completion" => {
+                        write_in_composer(t, "cd pl");
+                        t.compose_key(0x09, false, false, false, &mut cx);
+                    }
+                    "ghost" => write_in_composer(t, "cargo"),
+                    "search" => {
+                        write_in_composer(t, "car");
+                        t.compose_key(0x52, true, false, false, &mut cx);
+                    }
+                    "selected" => {
+                        t.compose_key(0x26, true, false, false, &mut cx);
+                        t.compose_key(0x26, true, false, false, &mut cx);
+                    }
+                    "menu" => {
+                        let key = t.rows_now().get(1).map(|r| r.key);
+                        if let Some(k) = key {
+                            t.block_menu(k, winrust_ui::gfx::Rect::new(900.0, 250.0, 1.0, 1.0), &mut cx);
+                        }
+                    }
+                    _ => {}
+                }
+            }));
+        }
+    }
+    t
+}
+
