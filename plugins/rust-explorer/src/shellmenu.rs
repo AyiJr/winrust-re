@@ -679,19 +679,27 @@ pub(crate) fn row_at(list: *mut c_void) -> Option<(i32, i32)> {
 }
 
 fn set_clipboard_text(h: HWND, text: &str) {
-    use windows::Win32::{Foundation::HANDLE, System::{DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}}};
+    use windows::Win32::{Foundation::{GlobalFree, HANDLE, HGLOBAL}, System::{DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}}};
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: the standard way to put text on the clipboard: a moveable block the clipboard owns after SetClipboardData.
     unsafe {
-        if OpenClipboard(Some(h)).is_err() { return; }
+        // the block is made and filled first: the old clipboard is emptied only when there is something to put in its place
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return };
+        let p = GlobalLock(mem) as *mut u16;
+        if p.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+        let _ = GlobalUnlock(mem);
+        if OpenClipboard(Some(h)).is_err() {
+            let _ = GlobalFree(Some(mem));
+            return;
+        }
         let _ = EmptyClipboard();
-        if let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
-            let p = GlobalLock(mem) as *mut u16;
-            if !p.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-                let _ = GlobalUnlock(mem);
-                let _ = SetClipboardData(13, Some(HANDLE(mem.0))); // CF_UNICODETEXT
-            }
+        // the clipboard owns the block after a successful SetClipboardData; after a failed one it is still ours to free
+        if SetClipboardData(13, Some(HANDLE(mem.0))).is_err() { // CF_UNICODETEXT
+            let _ = GlobalFree(Some(HGLOBAL(mem.0)));
         }
         let _ = CloseClipboard();
     }

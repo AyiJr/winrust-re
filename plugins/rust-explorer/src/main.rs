@@ -846,7 +846,12 @@ mod sh {
             let data: IDataObject = ui(HWND(h), paths)?;
             let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
             let hg = GlobalAlloc(GMEM_MOVEABLE, 4)?;
-            *(GlobalLock(hg) as *mut u32) = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 };
+            let effect = GlobalLock(hg) as *mut u32;
+            if effect.is_null() { // a failed lock must not be written through
+                let _ = GlobalFree(Some(hg));
+                return Err(windows::core::Error::from_thread());
+            }
+            *effect = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 };
             let _ = GlobalUnlock(hg);
             let med = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: hg }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
             data.SetData(&fmt, &med, true)?; // the data object owns the memory from here
