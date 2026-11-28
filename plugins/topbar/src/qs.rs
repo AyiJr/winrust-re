@@ -22,6 +22,8 @@ struct NetInfo {
 
 struct Conn {
     ssid: String,
+    /// The SSID's bytes as the adapter reports them (a name that is not UTF-8 matches its network only by these).
+    raw: Vec<u8>,
     auth: i32,
     q: i32,
     rx: u32, // Mbps
@@ -175,8 +177,9 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<NetInfo>, Opt
         let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
         let a = &at.wlanAssociationAttributes;
         // an SSID is at most 32 bytes: a length above that (a driver's mistake) must not slice past the array, which would end the bar
-        let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..(a.dot11Ssid.uSSIDLength as usize).min(32)]).to_string();
-        let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
+        let raw = a.dot11Ssid.ucSSID[..(a.dot11Ssid.uSSIDLength as usize).min(32)].to_vec();
+        let ssid = String::from_utf8_lossy(&raw).to_string();
+        let c = Conn { ssid, raw, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
         WlanFreeMemory(data);
         c
     });
@@ -187,7 +190,7 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<NetInfo>, Opt
                 out[i].connected = true;
                 out.swap(0, i);
             }
-            None => out.insert(0, NetInfo { ssid: c.ssid.clone(), raw: c.ssid.as_bytes().to_vec(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
+            None => out.insert(0, NetInfo { ssid: c.ssid.clone(), raw: c.raw.clone(), q: c.q, secure: c.auth != 1, profile: Some(c.ssid.clone()), connected: true, auth: c.auth, g: *g }),
         }
     }
     (out, conn)
