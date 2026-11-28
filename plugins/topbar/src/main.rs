@@ -2324,6 +2324,44 @@ unsafe fn open_purge() {
     }
 }
 
+/// WinRust's terminal, once the installer has put it in Program Files: the menus offer it only then.
+pub(crate) fn terminal_exe() -> Option<PathBuf> {
+    let exe = PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"rs-term\rs-term.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// WinRust Disk, or the copy still installed under its old name until the next update moves it (`winrust_common::disk`).
+pub(crate) fn disk_exe() -> Option<PathBuf> {
+    winrust_common::disk::exe_in(&PathBuf::from(std::env::var_os("ProgramFiles")?))
+}
+
+/// Opens the terminal, in `dir` when one is given. The bar may run elevated: the terminal gets the user's normal token, and
+/// nothing is started rather than a terminal with the bar's admin rights.
+pub(crate) fn open_terminal(dir: Option<&std::path::Path>) {
+    let Some(exe) = terminal_exe() else { return };
+    let args = dir.map(|d| vec!["-d".to_string(), d.display().to_string()]).unwrap_or_default();
+    let _ = winrust_common::proc::spawn_as_user(&exe, &args);
+}
+
+/// Opens WinRust Disk with the user's normal token (it asks for admin rights itself when it needs them to read the drive).
+pub(crate) fn open_disk() {
+    if let Some(exe) = disk_exe() {
+        let _ = winrust_common::proc::spawn_as_user(&exe, &[]);
+    }
+}
+
+/// The user's desktop folder (the known folder: it may be redirected, to OneDrive for one).
+pub(crate) fn desktop_dir() -> Option<PathBuf> {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+    // SAFETY: the shell allocates the string; it is copied and freed here.
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
 unsafe fn open_cleaner() {
     let Some(pf) = std::env::var_os("ProgramFiles") else { return };
     let exe = PathBuf::from(pf).join(r"rtaskmgr\rs-du.exe");

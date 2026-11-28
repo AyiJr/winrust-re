@@ -434,7 +434,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     let (mut dir_arg, mut mode_arg) = ("", "auto"); // `mode=light|dark|auto`: what the Appearance row shows (the picture itself is `light` or not)
     // the desktop's menu (`desk`): where the pointer is (DIPs) and what the desktop says its state is
     let (mut desk_at, mut desk_sort, mut desk_size, mut desk_auto, mut desk_shown) = ((400.0f32, 300.0f32), "name", "medium", true, true);
-    let (mut desk_rec, mut desk_disk) = (false, true);
+    let (mut desk_rec, mut desk_disk, mut desk_term) = (false, true, false); // `term`: WinRust's terminal is installed
     // the menu for files (`filemenu`): which state of the mockup's board, and where the pointer is when it is not that state's own
     let (mut fm_state, mut fm_at) = ("text", None::<(f32, f32)>);
     let (mut apps_on, mut other_bars, mut one_display) = (String::new(), String::new(), false); // the bar page's monitor rows
@@ -498,6 +498,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "real" => real = true,
                 "rec" if what == "desk" => desk_rec = true,
                 "nodisk" => desk_disk = false,
+                "term" => desk_term = true,
                 "busy" => busy = true,
                 "permon" => per_monitor = true,
                 "onedisplay" => one_display = true,
@@ -779,8 +780,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             use ui::desk_menu::{DeskPanel, Disk, State, place};
             use winrust_common::deskmenu::{IconSize, Sort};
             // the machine's own state is never read: the mockup's numbers (604 of 953 GB), its defaults unless the arguments say
-            let st = State { sort: Sort::parse(desk_sort).unwrap_or_default(), size: IconSize::parse(desk_size).unwrap_or_default(), auto: desk_auto, shown: desk_shown, recording: desk_rec, disk: desk_disk.then_some(Disk { used: 604, total: 953 }) };
-            let (bw, bh) = DeskPanel::size_for(desk_disk);
+            let st = State { sort: Sort::parse(desk_sort).unwrap_or_default(), size: IconSize::parse(desk_size).unwrap_or_default(), auto: desk_auto, shown: desk_shown, recording: desk_rec, disk: desk_disk.then_some(Disk { used: 604, total: 953 }), term: desk_term };
+            let (bw, bh) = DeskPanel::size_for(desk_disk, desk_term);
             let px = |v: f32| (v * scale).round() as i32;
             let (at, corner) = place((px(desk_at.0), px(desk_at.1)), (px(bw), px(bh)), (0, 0, sw, if side == Side::Bottom { p.rest.1 } else { sh }), px(12.0), scale);
             Box::new(DeskPanel::new(st, at, corner, |_| {}))
