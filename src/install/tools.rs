@@ -44,10 +44,17 @@ pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<()
         let _ = fs::remove_file(start_lnk(n));
     }
     let _ = run("taskkill", &["/f", "/im", exe]);
-    match fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", dir.display())),
-        _ => Ok(()),
+    // taskkill returns before the killed process has let go of its exe: a few short retries, so a tool that was running is not
+    // reported as "could not be removed" only because its image was still mapped for a moment
+    let mut last = None;
+    for _ in 0..10 {
+        match fs::remove_dir_all(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => last = Some(e),
+            _ => return Ok(()),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
+    Err(format!("{}: {}", dir.display(), last.map_or_else(String::new, |e| e.to_string())))
 }
 
 pub(crate) fn st_install() -> Result<(), String> {
