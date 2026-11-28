@@ -7,7 +7,7 @@ use winrust_ui::widgets::overlay::MenuItem;
 use winrust_ui::widgets::scroll::{self, bar_id};
 
 use super::actions::Action;
-use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_DEMO, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS};
+use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_DEMO, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PANE, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS, OTHER};
 use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, TAG_PICKER, Terminal};
 
 /// What a render opens before it takes the picture (the shell picker of the design).
@@ -36,7 +36,7 @@ impl Terminal {
                 it
             })
             .collect();
-        let at = self.geo.picker;
+        let at = self.bar.picker;
         cx.menu(TAG_PICKER, items, Rect::new(at.x - 30.0, at.y, at.w + 30.0, at.h));
     }
 }
@@ -63,7 +63,14 @@ impl App for Terminal {
     }
 
     fn down(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
-        if id == bar_id(ID_FLOW) && b == Button::Left {
+        if id >= OTHER {
+            // the items of a pane without the keys lie under its own item: they are never what the pointer is on
+            return;
+        }
+        if (ID_PANE..ID_PANE + super::tab::MAX_PANES as Id).contains(&id) {
+            // a pane that does not have the keys takes them, as the design's `onMouseDown` does
+            self.focus_pane((id - ID_PANE) as usize, cx);
+        } else if id == bar_id(ID_FLOW) && b == Button::Left {
             let now = winrust_ui::anim::now_ms();
             if let Some(t) = self.tab_mut() {
                 scroll::bar_down(&mut t.flow.scroll, y, now);
@@ -182,7 +189,9 @@ impl App for Terminal {
 
     fn wheel_at(&mut self, _id: Option<Id>, x: f32, y: f32, _dx: f32, dy: f32, mods: Mods, cx: &mut Cx) {
         if y >= CAPTION_H {
-            self.wheel(x, y, dy, mods.ctrl, mods.shift, cx);
+            // the wheel scrolls the pane under the pointer, whether it has the keys or not
+            let p = self.bar.panes.iter().position(|r| r.contains(x, y)).unwrap_or_else(|| self.tabs.get(self.active).map_or(0, |t| t.focus));
+            self.with_pane(p, |t| t.wheel(x, y, dy, mods.ctrl, mods.shift, cx));
         }
     }
 

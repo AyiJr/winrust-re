@@ -134,7 +134,7 @@ impl Terminal {
         self.geo.keys = visible.iter().map(|&i| rows[items[i].row].key).collect();
 
         if let Some(cwd) = welcome {
-            f.item(ID_FLOW, area);
+            f.item(ID_FLOW + self.ids, area);
             self.paint_welcome(c, f, area, &profile, &cwd, ready);
             sc.set_extent(0.0, area.h);
             self.tabs[a].flow.scroll = sc;
@@ -142,10 +142,10 @@ impl Terminal {
         }
         let me = &*self;
         let mut outs = vec![None; visible.len()];
-        scroll(c, f, ID_FLOW, area, &mut sc, total, |c, f, view| {
+        scroll(c, f, ID_FLOW + self.ids, area, &mut sc, total, |c, f, view| {
             for (vi, &i) in visible.iter().enumerate() {
                 let (it, r) = (&items[i], &rows[items[i].row]);
-                let id0 = ID_BLOCK + 8 * vi as Id;
+                let id0 = ID_BLOCK + 8 * vi as Id + me.ids;
                 let rect = Rect::new(area.x + PAD_SIDE, view.at(it.top), bw, it.h);
                 let text = Text { lines: &shots[vi], span, cols };
                 outs[vi] = me.paint_block(c, f, view.r, rect, it, r, id0, sel == Some(r.key), &text, &profile, (cell, px, shape), view.at(it.head.unwrap_or(0.0)));
@@ -348,7 +348,7 @@ impl Terminal {
         for (i, s) in STARTERS.iter().enumerate() {
             let w = 20.0 + cells_of(s) as f32 * chip_cell.0;
             let r = Rect::new(cx, ty + 16.0 + 10.0, w, 28.0);
-            let h = f.item(ID_START + i as Id, r);
+            let h = f.item(ID_START + i as Id + self.ids, r);
             f.hand();
             c.fill(r, 8.0, ink(if ready { 0.06 + 0.04 * h.hover } else { 0.04 }));
             mono_line(c, s, r.x + 10.0, r.cy() - chip_cell.1 / 2.0, chip_cell, 12.0, false, if ready { T1 } else { T3 });

@@ -45,6 +45,8 @@ pub mod suggest;
 pub mod tab;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_panes;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -16,22 +16,22 @@ const CELL: (f32, f32) = (8.0, 16.0);
 const ORIGIN: (f32, f32) = (10.0, 10.0);
 
 /// A window with one PowerShell tab on a grid of 100 × 30 cells of 8 × 16 DIPs, whose first cell is at (10, 10).
-struct T {
-    t: Terminal,
-    fake: Arc<Fake>,
+pub(super) struct T {
+    pub(super) t: Terminal,
+    pub(super) fake: Arc<Fake>,
 }
 
 impl T {
     /// A tab whose shell wrote none of the marks of the shell integration: once the wait for them is over, the pane is the classic
     /// live grid, and what is typed goes to the shell as it is typed.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let me = Self::blocks();
         me.fake.tick(super::pane::INTEGRATION_WAIT_MS);
         me
     }
 
     /// A tab that has just been opened: its shell has not shown its first prompt yet.
-    fn blocks() -> Self {
+    pub(super) fn blocks() -> Self {
         let fake = Fake::new();
         let mut t = Terminal::new(fake.clone(), (1160.0, 740.0));
         t.open_tab(None, Some(PathBuf::from(HOME)), &mut Cx::default());
@@ -52,7 +52,7 @@ impl T {
     }
 
     /// Output of tab `i` (what its reader thread feeds), taken in by the window.
-    fn out(&mut self, i: usize, s: &str) {
+    pub(super) fn out(&mut self, i: usize, s: &str) {
         self.fake.feed(i, s.as_bytes());
         let id = self.t.tabs[i].id;
         self.t.output(id, &mut Cx::default());
@@ -76,21 +76,21 @@ impl T {
         self.fake.tick(1_000);
     }
 
-    fn key(&mut self, vk: u32, ctrl: bool, shift: bool) -> bool {
+    pub(super) fn key(&mut self, vk: u32, ctrl: bool, shift: bool) -> bool {
         self.t.press(vk, ctrl, shift, false, &mut Cx::default())
     }
 
-    fn written(&self, i: usize) -> String {
+    pub(super) fn written(&self, i: usize) -> String {
         String::from_utf8_lossy(&self.fake.written(i)).into_owned()
     }
 }
 
 /// The window was asked to close.
-fn closes(cx: &Cx) -> bool {
+pub(super) fn closes(cx: &Cx) -> bool {
     cx.close || cx.reqs.iter().any(|r| matches!(r, Req::Close))
 }
 
-fn toasts(cx: &Cx) -> Vec<String> {
+pub(super) fn toasts(cx: &Cx) -> Vec<String> {
     cx.reqs.iter().filter_map(|r| if let Req::Toast { text, .. } = r { Some(text.clone()) } else { None }).collect()
 }
 
@@ -625,30 +625,30 @@ fn the_ended_state_shows_the_exit_code() {
 // ---------------------------------------------------------------------------------------------------------------------
 // the block view: the composer, the blocks, and what takes them over
 
-const BEL: &str = "\x07";
-const REPO: &str = r"C:\Projects\WinRust";
+pub(super) const BEL: &str = "\x07";
+pub(super) const REPO: &str = r"C:\Projects\WinRust";
 
 impl T {
     /// The shell shows its prompt in `cwd` (the marks of the shell integration with it): the composer can send.
-    fn prompt(&mut self, cwd: &str) {
+    pub(super) fn prompt(&mut self, cwd: &str) {
         self.out(0, &prompt(cwd));
     }
 
     /// Types `cmd` into the composer and presses Enter.
-    fn enter(&mut self, cmd: &str) {
+    pub(super) fn enter(&mut self, cmd: &str) {
         self.t.type_text(cmd, &mut Cx::default());
         assert!(self.key(VK_RETURN, false, false));
     }
 
     /// The shell runs what was sent: it echoes it, marks the start of the output (C), writes `out`, marks the end with `code` (D) and
     /// shows its prompt again.
-    fn answer(&mut self, cmd: &str, out: &str, code: i32) {
+    pub(super) fn answer(&mut self, cmd: &str, out: &str, code: i32) {
         self.out(0, &format!("{cmd}\r\n\x1b]133;C{BEL}{out}\x1b]133;D;{code}{BEL}"));
         self.prompt(REPO);
     }
 
     /// The blocks as they are shown: the command and the text of the output.
-    fn texts(&self) -> Vec<(String, String)> {
+    pub(super) fn texts(&self) -> Vec<(String, String)> {
         let rows = self.t.rows_now();
         let term = self.t.tabs[0].term.lock().unwrap();
         rows.iter().map(|r| (r.command.clone(), r.text(&term))).collect()

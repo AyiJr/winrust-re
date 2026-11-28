@@ -1,6 +1,6 @@
 //! A pane: one shell session and everything the window keeps for it: the terminal the shell writes to, the blocks its marks make
 //! (`flow` keeps the rest of what the block view shows), the composer where the next command is written, how the live grid is scrolled
-//! and selected. A tab holds panes (one for now: splitting is the next step).
+//! and selected. A tab holds one pane, or two side by side.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use super::backend::{Backend, Profile, Shell, Wake};
 use super::composer::Composer;
 use super::flow::{self, Changes, Ctx, Flow, Row, State};
+use super::model::Geo;
 use super::select::Selection;
 use crate::vt::blocks::Blocks;
 use crate::vt::term::Term;
@@ -82,6 +83,12 @@ pub struct Pane {
     pub awake: Arc<AtomicBool>,
     /// The reason the shell did not start.
     pub failed: Option<String>,
+    /// Where its things were drawn while it was not the focused pane (the window's `geo` is the focused one's).
+    pub geo: Geo,
+    /// It was just split off: it slides in the first time it is drawn.
+    pub fresh: bool,
+    /// How many times output was taken in: what was found in it is looked for again when this changes.
+    pub fed: u64,
 }
 
 /// What a sync found out.
@@ -135,6 +142,9 @@ impl Pane {
             folder,
             awake,
             failed: None,
+            geo: Geo::default(),
+            fresh: false,
+            fed: 0,
         }
     }
 
@@ -146,6 +156,7 @@ impl Pane {
     /// Takes in what the session did since the last time: the marks become blocks, the folder is remembered, the view stays on its text.
     /// `now` is the clock the blocks time their commands with.
     pub fn sync(&mut self, now: u64, be: &dyn Backend) -> Synced {
+        self.fed += 1;
         let term = Arc::clone(&self.term);
         let mut t = term.lock().unwrap_or_else(|e| e.into_inner());
         let marks = t.take_marks();

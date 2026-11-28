@@ -1,6 +1,7 @@
 //! One frame of the window, in the design's sizes (Terminal.v2.html), DIPs: the caption with the tabs, then the block view (`paint_flow`
 //! and `paint_composer`) or the live grid (`grid`) with the strip under it that says what the session is (the shell's chip, the folder,
 //! the branch, what runs or how it ended).
+use winrust_ui::anim::SPRING;
 use winrust_ui::frame::{Frame, Id};
 use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
 use winrust_ui::widgets::caption::window_buttons;
@@ -38,6 +39,12 @@ pub const ID_DEMO: Id = 302;
 pub const ID_TAB: Id = 400;
 pub const ID_TAB_X: Id = 500;
 pub const MAX_TABS: usize = 64;
+/// The panes of a divided tab that do not have the keys: one item over each (a click gives it the keys), drawn over its own items.
+pub const ID_PANE: Id = 600;
+/// What the items of a pane that does not have the keys add to their ids (see `Terminal::ids`).
+pub const OTHER: Id = 1_000_000;
+/// The opacity of a pane that does not have the keys (the design's `.dimmed`).
+const DIMMED: f32 = 0.78;
 
 const CLOSE_X: &str = "M6 6l12 12M18 6L6 18";
 const PLUS: &str = "M12 5v14M5 12h14";
@@ -103,37 +110,111 @@ impl Terminal {
     /// One frame.
     pub fn paint(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
         let (w, h) = f.size;
+        self.win = (w, h);
         c.fill(Rect::new(0.0, 0.0, w, h), 0.0, PANE);
         let cell = c.mono_cell(self.px, LINE);
+        let bcell = c.mono_cell(self.px, LINE_BLOCK);
         self.geo.cell = cell;
-        self.geo.bcell = c.mono_cell(self.px, LINE_BLOCK);
-        // the pseudo console is as wide as the text of a block, and as tall as the live grid: one size for both views, so that
-        // a program that takes the pane over is not resized
-        let cols = ((w - TEXT_X - TEXT_R) / cell.0).floor().max(2.0) as u16;
-        let rows = ((h - CAPTION_H - PAD_T - FOOTER_H) / cell.1).floor().max(1.0) as u16;
-        self.fit(cols, rows);
+        self.geo.bcell = bcell;
+        // the pseudo console of a pane is as wide as the text of a block, and as tall as the live grid: one size for both views, so
+        // that a program that takes the pane over is not resized
+        let mut panes = self.fit_panes(w, h, cell, bcell);
         if let Some(script) = self.script.take() {
+            // what a render feeds lands on the grid it is shown on; it may have opened or split tabs
             script(self);
+            panes = self.fit_panes(w, h, cell, bcell);
         }
         let now = self.be.now_ms();
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            // a command that is quiet is looked at again once it has been quiet long enough to tell if it waits for an answer
-            if let Some(at) = tab.pane_mut().check_interactive(now) {
-                f.due(f.now + at.saturating_sub(now));
+            for pane in &mut tab.panes {
+                // a command that is quiet is looked at again once it has been quiet long enough to tell if it waits for an answer
+                if let Some(at) = pane.check_interactive(now) {
+                    f.due(f.now + at.saturating_sub(now));
+                }
             }
         }
-        if self.live_now() {
-            let view = Rect::new(LIVE_X, CAPTION_H + PAD_T, f32::from(cols) * cell.0, f32::from(rows) * cell.1);
-            self.geo.view = view;
-            self.paint_grid(c, f, view);
-            self.paint_footer(c, f, Rect::new(0.0, h - FOOTER_H, w, FOOTER_H));
-        } else {
-            self.paint_flow(c, f, Rect::new(0.0, CAPTION_H, w, (h - CAPTION_H - COMPOSER_H).max(40.0)));
-            self.paint_composer(c, f, Rect::new(0.0, CAPTION_H, w, h - CAPTION_H));
+        let focus = self.tabs.get(self.active).map_or(0, |t| t.focus);
+        let split = panes.len() > 1;
+        for (i, r) in panes.iter().enumerate() {
+            let other = i != focus;
+            self.ids = if other { OTHER } else { 0 };
+            // a pane that was just split off slides in from the right, as the design's `.pane.new` does
+            let (fresh, id) = self.tabs.get_mut(self.active).map_or((false, 0), |t| (std::mem::take(&mut t.panes[i].fresh), t.panes[i].id as Id));
+            let key = -500_000 - id;
+            if fresh {
+                f.tween(key, 3, 0.0, 0, SPRING);
+            }
+            let k = f.tween(key, 3, 1.0, 300, SPRING);
+            let opacity = k * if other { DIMMED } else { 1.0 };
+            self.with_pane(i, |t| {
+                c.faded(opacity, |c| c.transformed(0.0, 0.0, 1.0, 16.0 * (1.0 - k), 0.0, |c| t.paint_pane(c, f, *r, split)));
+            });
+            if other {
+                f.item(ID_PANE + i as Id, *r);
+            }
         }
+        self.ids = 0;
+        // between two panes, the design's gap of 1 over `rgba(ink,.06)`
+        for r in panes.iter().skip(1) {
+            c.fill(Rect::new(r.x - 1.0, r.y, 1.0, r.h), 0.0, ink(0.06));
+        }
+        self.bar.panes = panes;
         self.paint_caption(c, f, w);
         if self.hook == super::events::Hook::BlockMenu {
             f.item(ID_DEMO, Rect::new(0.0, 0.0, 1.0, 1.0));
+        }
+    }
+
+    /// The panes of the current tab under the caption, side by side with a gap of 1 between them.
+    #[must_use]
+    pub fn pane_rects(&self, w: f32, h: f32) -> Vec<Rect> {
+        let n = self.tabs.get(self.active).map_or(0, |t| t.panes.len());
+        if n == 0 {
+            return Vec::new();
+        }
+        let each = ((w - (n - 1) as f32) / n as f32).floor();
+        (0..n)
+            .map(|i| {
+                let x = i as f32 * (each + 1.0);
+                let pw = if i + 1 == n { w - x } else { each };
+                Rect::new(x, CAPTION_H, pw, h - CAPTION_H)
+            })
+            .collect()
+    }
+
+    /// Each pane of the current tab takes the size of its place; returns the places.
+    fn fit_panes(&mut self, w: f32, h: f32, cell: (f32, f32), bcell: (f32, f32)) -> Vec<Rect> {
+        let panes = self.pane_rects(w, h);
+        for (i, r) in panes.iter().enumerate() {
+            self.with_pane(i, |t| {
+                t.geo.cell = cell;
+                t.geo.bcell = bcell;
+                let (cols, rows) = Self::grid_of(*r, cell);
+                t.fit(cols, rows);
+            });
+        }
+        panes
+    }
+
+    /// How many columns and rows the console of a pane in `r` has.
+    fn grid_of(r: Rect, cell: (f32, f32)) -> (u16, u16) {
+        let cols = ((r.w - TEXT_X - TEXT_R) / cell.0).floor().max(2.0) as u16;
+        let rows = ((r.h - PAD_T - FOOTER_H) / cell.1).floor().max(1.0) as u16;
+        (cols, rows)
+    }
+
+    /// The focused pane (or the one `with_pane` made it) in `r`: the live grid with its strip, or the blocks with the composer.
+    fn paint_pane(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect, split: bool) {
+        let cell = self.geo.cell;
+        let (cols, rows) = Self::grid_of(r, cell);
+        if self.live_now() {
+            let view = Rect::new(r.x + LIVE_X, r.y + PAD_T, f32::from(cols) * cell.0, f32::from(rows) * cell.1);
+            self.geo.view = view;
+            self.paint_grid(c, f, view, r);
+            self.paint_footer(c, f, Rect::new(r.x, r.y + r.h - FOOTER_H, r.w, FOOTER_H));
+        } else {
+            self.paint_flow(c, f, Rect::new(r.x, r.y, r.w, (r.h - COMPOSER_H).max(40.0)));
+            self.paint_composer(c, f, r, split);
         }
     }
 
@@ -147,7 +228,7 @@ impl Terminal {
         let x0 = 10.0;
         let avail = (btns_x - 8.0 - x0 - 50.0 - 2.0).max(60.0);
         let n = self.tabs.len().min(MAX_TABS);
-        let labels: Vec<String> = self.tabs.iter().take(n).map(|t| t.label(&self.home)).collect();
+        let labels: Vec<String> = self.tabs.iter().take(n).map(|t| t.title(&self.home)).collect();
         let natural: Vec<f32> = labels
             .iter()
             .enumerate()
@@ -158,12 +239,12 @@ impl Terminal {
             .collect();
         let total: f32 = natural.iter().sum::<f32>() + 2.0 * n.saturating_sub(1) as f32;
         let k = if total > avail { (avail - 2.0 * n.saturating_sub(1) as f32) / natural.iter().sum::<f32>() } else { 1.0 };
-        self.geo.tabs.clear();
+        self.bar.tabs.clear();
         let mut x = x0;
         for i in 0..n {
             let tw = (natural[i] * k).max(44.0);
             let r = Rect::new(x, 7.0, tw, 32.0);
-            self.geo.tabs.push(r);
+            self.bar.tabs.push(r);
             let on = i == self.active;
             let hot = f.item(ID_TAB + i as Id, r);
             let xr = Rect::new(r.x + r.w - 4.0 - 22.0, r.cy() - 11.0, 22.0, 22.0);
@@ -174,7 +255,7 @@ impl Terminal {
             c.fill(r, 9.0, if on { ink(0.10) } else { ink(0.06 * hv) });
             let tab = &self.tabs[i];
             let badge = (r.x + 9.0 + 8.0, r.cy());
-            if tab.running().is_some() {
+            if tab.busy() {
                 spinner(c, f, badge, 6.5, 2.0);
             } else {
                 chip_glyph(c, &tab.profile, badge, 16.0);
@@ -195,8 +276,8 @@ impl Terminal {
         // the new tab button and, beside it, the shell picker: one control of two halves
         let plus = Rect::new(x + 2.0, 8.0, 30.0, 30.0);
         let pick = Rect::new(plus.x + 30.0, 8.0, 20.0, 30.0);
-        self.geo.new_tab = plus;
-        self.geo.picker = pick;
+        self.bar.new_tab = plus;
+        self.bar.picker = pick;
         let hot = f.item(ID_NEWTAB, plus);
         f.hand();
         f.tip(format!("New tab \u{b7} {} (Ctrl+Shift+T)", self.profiles.get(self.default).map_or("", |p| p.name.as_str())));
@@ -238,7 +319,7 @@ impl Terminal {
         if wide {
             c.text(&tab.profile.name, Rect::new(chip_r.x + 7.0 + gw + 6.0, chip_r.y, nw + 2.0, chip_r.h), name_font, ink_chip, Align::Start);
         }
-        f.item(-9999, chip_r);
+        f.item(-9999 + self.ids, chip_r);
         f.tip(tab.profile.name.clone());
 
         // the right end first: what runs, or how the session ended, or what to try

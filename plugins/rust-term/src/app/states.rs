@@ -11,8 +11,9 @@ use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 21] = [
-    "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help",
+pub const STATES: [&str; 23] = [
+    "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help", "split",
+    "split-live",
 ];
 
 const BEL: &str = "\x07";
@@ -291,6 +292,28 @@ pub fn build(state: &str) -> Terminal {
                 }
                 t.output_all(&mut Cx::default());
                 t.active = 3;
+            }));
+        }
+        "split" | "split-live" => {
+            // the design's "Two panes": the first tab split, its new pane waiting at its prompt where the first one is
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.open_tab(Some(3), Some(PathBuf::from(r"C:\Projects\atlas")), &mut cx);
+            t.active = 0;
+            t.script = Some(Box::new(move |t| {
+                history(t, &f);
+                let mut cx = Cx::default();
+                f.feed(1, bash_prompt(ATLAS).as_bytes());
+                t.split(None, &mut cx);
+                f.feed(2, prompt(REPO).as_bytes());
+                t.output_all(&mut cx);
+                if st == "split-live" {
+                    // a full-screen program in the pane with the keys, the blocks beside it
+                    t.submit("htop", &mut cx);
+                    f.feed(2, echo("htop").as_bytes());
+                    let (cols, rows) = t.tab().map_or((80, 24), |p| p.size);
+                    f.feed(2, tui(usize::from(cols), usize::from(rows)).as_bytes());
+                    t.output_all(&mut cx);
+                }
             }));
         }
         "failed" => {
