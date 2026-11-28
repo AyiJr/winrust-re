@@ -204,26 +204,45 @@ fn run(uri: &str) {
     let started = {
         // under the lock, so a launch that comes while another one is starting Explorer waits for it, and sees it
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if st.0 == 0 {
+        // another process (the bar, reshell) already lends Explorer: its marker exists and is not ours. Not ours to kill or
+        // start anything for: only wait for its Explorer and open the page through it
+        let other = st.1 == 0 && explorer_lent();
+        if st.0 == 0 && !other {
             kill_stale(); // not while another launch's page may still be on its splash
         }
         st.0 += 1;
-        if st.1 == 0 && !explorer_shell() {
-            st.1 = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) } as usize;
-            // the bar holds the taskman role (Explorer's taskbar's) while Explorer is away: Explorer must get it, or it starts without
-            // its shell services and every Store app it opens, Settings first, stays cloaked. Told now, it lets go before Explorer starts.
-            tell_bar();
-            // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
-            proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
-            // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
-            // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
-            proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
-            mark_autostart_done();
-            let _ = proc::start_shell_explorer();
+        if other {
             wait(200, explorer_shell);
-            // the shell window appears before the immersive shell services behind it are up
-            wait(150, explorer_tray);
-            sleep(Duration::from_secs(1));
+        } else if st.1 == 0 && !explorer_shell() {
+            // the marker is also the lock of the whole lend, across processes: whoever creates it does the work. One that finds it
+            // there (a race between two processes, ERROR_ALREADY_EXISTS) or cannot open it (an elevated owner's, access denied)
+            // did not win it
+            let (h, err) = unsafe {
+                let h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr());
+                (h, windows_sys::Win32::Foundation::GetLastError())
+            };
+            if h.is_null() || err == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
+                if !h.is_null() {
+                    unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+                }
+                wait(200, explorer_shell);
+            } else {
+                st.1 = h as usize;
+                // the bar holds the taskman role (Explorer's taskbar's) while Explorer is away: Explorer must get it, or it starts without
+                // its shell services and every Store app it opens, Settings first, stays cloaked. Told now, it lets go before Explorer starts.
+                tell_bar();
+                // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
+                proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
+                // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
+                // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
+                proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
+                mark_autostart_done();
+                let _ = proc::start_shell_explorer();
+                wait(200, explorer_shell);
+                // the shell window appears before the immersive shell services behind it are up
+                wait(150, explorer_tray);
+                sleep(Duration::from_secs(1));
+            }
         }
         st.1 != 0 // the Explorer of this process's launches (this one's or an earlier one's): it ends with the last
     };
