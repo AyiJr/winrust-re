@@ -307,3 +307,20 @@ fn the_list_scrolls_the_same_way_and_hovering_its_rows_does_not_move_it() {
     r.run(400);
     assert!((r.rect(first).unwrap().y - top).abs() < 0.01, "and back to the first row");
 }
+
+#[test]
+fn what_the_files_cannot_account_for_is_a_legend_entry_of_its_own_and_never_part_of_a_size() {
+    // the made-up drive holds exactly what its files add up to: the legend ends with Free
+    let r = Rig::new("drive-map", SHORT);
+    assert!(r.rect(ID_LEGEND + 8).is_some() && r.rect(ID_LEGEND + 9).is_none(), "eight categories, then Free");
+    // Windows says 20 GB more are in use than the files hold (the file table, metadata, shadow copies): one entry more, before Free
+    let mut disk = state_of("drive-map");
+    disk.drives[0].free -= 20 << 30;
+    let r = Rig::with(disk, SHORT);
+    assert!(r.rect(ID_LEGEND + 9).is_some(), "Unaccounted, then Free");
+    // a sliver of a percent is not worth an entry
+    let mut disk = state_of("drive-map");
+    disk.drives[0].free -= 1 << 20;
+    let r = Rig::with(disk, SHORT);
+    assert!(r.rect(ID_LEGEND + 9).is_none());
+}

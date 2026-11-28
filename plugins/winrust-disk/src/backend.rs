@@ -10,7 +10,7 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::CloseHandle,
-    Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW},
+    Storage::FileSystem::{GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW},
     UI::{
         Shell::{IsUserAnAdmin, ShellExecuteW},
         WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL},
@@ -193,6 +193,24 @@ impl Backend for Real {
     }
 }
 
+/// What a file takes on the disk. A compressed or a sparse file occupies less than its length (a sparse one can be a hundred times
+/// less), and the length would make the map claim space that is free: for those the file system is asked how many clusters are in
+/// use. Any other file is its length rounded up to a cluster (one of 4 KB for every drive, as the slow scan has always done).
+fn on_disk(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    const SPARSE: u32 = 0x200;
+    const COMPRESSED: u32 = 0x800;
+    if meta.file_attributes() & (SPARSE | COMPRESSED) != 0 {
+        let (mut high, p) = (0u32, wide(&path.to_string_lossy()));
+        // SAFETY: `p` is NUL-terminated and lives for the call; `high` is a local out-parameter.
+        let low = unsafe { GetCompressedFileSizeW(p.as_ptr(), &mut high) };
+        // u32::MAX is also a valid low half: only with an error set is it a failure (the file is then counted by its length)
+        if low != u32::MAX || std::io::Error::last_os_error().raw_os_error() == Some(0) {
+            return u64::from(high) << 32 | u64::from(low);
+        }
+    }
+    meta.len().div_ceil(4096) * 4096
+}
+
 /// The slow scan: every folder under `root` read with the ordinary calls, the way a program without administrator rights (or on a
 /// drive that is not NTFS) has to. A folder it cannot open is left out. Links are not followed. `used` is how much of the drive is in
 /// use, to say how far along it is: `progress(files so far, files there will be)`.
@@ -223,7 +241,7 @@ pub fn walk(root: &Path, used: u64, progress: &mut dyn FnMut(u64, u64)) -> HashM
             } else {
                 let len = meta.len();
                 // ponytail: a 4 KB cluster for every drive; exFAT cards have bigger ones, the sizes are a little short there
-                let alloc = len.div_ceil(4096) * 4096;
+                let alloc = on_disk(&e.path(), &meta);
                 recs.insert(id, Rec { parent, name, dir: false, alloc, logical: len });
                 (files, bytes) = (files + 1, bytes + alloc);
                 if files % 2000 == 0 {
@@ -257,6 +275,25 @@ mod tests {
         assert_eq!(t.kids[&ROOT].len(), 2, "the folder and the file of some size; the empty file is no tile");
         assert_eq!(seen.last(), Some(&(4, 4)), "it ends with the whole count");
         assert!(t.recs.keys().all(|&id| id == ROOT || id >= 16));
+    }
+
+    #[test]
+    fn a_compressed_file_is_what_the_file_system_holds_of_it_not_its_length() {
+        let d = std::env::temp_dir().join(format!("winrust-disk-compressed-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("zeros.bin");
+        std::fs::write(&f, vec![0u8; 8 << 20]).unwrap();
+        // `compact /c` needs no rights; a volume that cannot compress (ReFS, a Dev Drive, FAT) leaves the file as it was: nothing to check
+        let compressed = std::process::Command::new("compact").arg("/c").arg(&f).output().is_ok_and(|o| o.status.success()) && std::fs::metadata(&f).is_ok_and(|m| m.file_attributes() & 0x800 != 0);
+        let t = build(walk(&d, 0, &mut |_, _| {}));
+        std::fs::remove_dir_all(&d).unwrap();
+        // (zeros compress to no cluster at all, and a folder of no size has no total)
+        let used = t.tot.get(&ROOT).copied().unwrap_or(0);
+        if compressed {
+            assert!(used < 1 << 20, "8 MB of zeros, compressed: {used} bytes on the disk");
+        } else {
+            assert_eq!(used, 8 << 20, "an ordinary file is its length");
+        }
     }
 
     #[test]

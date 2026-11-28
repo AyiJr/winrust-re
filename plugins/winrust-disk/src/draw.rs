@@ -695,11 +695,16 @@ impl Disk {
         let d = self.cur().cloned();
         let total = d.as_ref().map_or(0, |d| d.total);
         let used = self.data.as_ref().map_or(0, |d| d.used());
+        // What Windows says the drive holds (capacity less free), and how much of it the files read cannot account for: the file table
+        // itself and the folders' indexes, the space of the volume's own metadata and shadow copies. It is shown as what it is, and is
+        // never added to the files' sizes (the total of the files is allocated space, and each file record counts once).
+        let drive_used = d.as_ref().map_or(used, |d| d.total.saturating_sub(d.free));
+        let unattributed = if ready { drive_used.saturating_sub(used) } else { 0 };
         let label = d.as_ref().map_or(String::new(), |d| format!("{} ({}:)", d.label, d.letter));
 
         // the drive: its name and how full it is, a bar split by category, the legend
         c.text(&label, Rect::new(x, v.at(y), w, 16.0), font(13.0, 600), ui::T1, Align::Start);
-        let ut = if self.data.is_some() { format!("{} of {}", human(used), human(total)) } else { format!("{} of {}", human(total.saturating_sub(d.as_ref().map_or(0, |d| d.free))), human(total)) };
+        let ut = format!("{} of {}", human(drive_used), human(total));
         c.text(&ut, Rect::new(x, v.at(y), w, 16.0), font(12.0, 400).tabular(), ui::T3, Align::End);
         y += 16.0 + 10.0;
         let bar = Rect::new(x, v.at(y), w, 10.0);
@@ -716,6 +721,9 @@ impl Disk {
                         c.fill(Rect::new(sx, bar.y, sw, 10.0), 0.0, look::rgb(look::cat_color(*cat)).fade(a));
                         sx += sw + 2.0;
                     }
+                    if unattributed > 0 {
+                        c.fill(Rect::new(sx, bar.y, unattributed as f32 / total.max(1) as f32 * w, 10.0), 0.0, Rgba::white(0.28).fade(if hl.is_some() { 0.25 } else { 1.0 }));
+                    }
                 }
                 _ => {
                     let sw = if total == 0 { 0.0 } else { (used.max(d.as_ref().map_or(0, |d| total.saturating_sub(d.free))) as f32 / total as f32 * w).min(w) };
@@ -729,6 +737,10 @@ impl Disk {
             let lf = font(12.0, 400);
             let sf = font(12.0, 500).tabular();
             let mut entries: Vec<(String, Rgba, String, bool)> = cats.iter().map(|c0| (c0.label().to_string(), look::rgb(look::cat_color(*c0)), human(self.data.as_ref().map_or(0, |d| d.totals[*c0 as usize])), true)).collect();
+            // (a remainder under half a percent of the drive is too thin to show on the bar and is left out of the legend)
+            if unattributed.saturating_mul(200) >= total && unattributed > 0 {
+                entries.push(("Unaccounted".into(), Rgba::white(0.28), human(unattributed), false));
+            }
             entries.push(("Free".into(), Rgba::white(0.14), human(free), false));
             // wrapped, 24 high, 2 apart, 6 in from the edges of the 280 they stand in
             let (mut lx, mut ly) = (x - 6.0, y);
@@ -783,7 +795,7 @@ impl Disk {
             let at_root = focus.is_none() && cur == ROOT;
             (
                 focus.is_some() && !data.is_dir(id),
-                if id == ROOT { data.used() } else { data.size(id) },
+                if id == ROOT { drive_used.max(data.used()) } else { data.size(id) },
                 if at_root { label.clone() } else { data.name(id).to_string() },
                 if id == ROOT { format!("{}:\\", self.letter()) } else { data.path(id) },
             )
@@ -805,7 +817,7 @@ impl Disk {
         c.text_fit(&path, Rect::new(tx, v.at(y + name_lines * 16.9 + 2.0), w - 46.0, 14.5), font(12.0, 400), ui::T3, Align::Start);
         y += hdr + 12.0;
         // the size, big, and what share it is
-        let share = if at_root { format!("{}% full · {}", (used as f64 / total.max(1) as f64 * 100.0).round(), human(total)) } else { format!("{} of {}:", pct(size, used), self.letter()) };
+        let share = if at_root { format!("{}% full · {}", (drive_used as f64 / total.max(1) as f64 * 100.0).round(), human(total)) } else { format!("{} of {}:", pct(size, used), self.letter()) };
         let bigf = font(26.0, 600).tracking(-0.02).tabular();
         let bw = c.measure(&human(size), bigf).ceil();
         c.text(&human(size), Rect::new(x, v.at(y), bw + 2.0, 31.5), bigf, ui::T1, Align::Start);
