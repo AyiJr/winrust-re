@@ -5,12 +5,14 @@
 //! start of the output (the prompt and the echoed command).
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 
 use winrust_ui::widgets::scroll_model::Scroll;
 
 use super::backend::Backend;
 use super::suggest;
 use crate::vt::blocks::Blocks;
+use crate::vt::grid::Cell;
 use crate::vt::term::Term;
 
 /// A block of more lines than this is shown cut to [`COLLAPSED`] lines (the design's `LIM + 4`), with a button for the rest.
@@ -35,6 +37,21 @@ pub struct Meta {
     pub warns: usize,
     pub sug: Option<String>,
 }
+
+/// A block the terminal wrote itself (`help`): its lines are kept here, not in the terminal (whose screen is the shell's). It stands
+/// before the block of the prompt that was waiting when it was asked for (`anchor`).
+#[derive(Clone, Debug)]
+pub struct Local {
+    pub anchor: u64,
+    pub command: String,
+    pub lines: Arc<Vec<Vec<Cell>>>,
+    pub cwd: String,
+    pub branch: Option<String>,
+    pub at: String,
+}
+
+/// The keys of the blocks the terminal wrote itself have this bit, so that they never meet the line of a prompt.
+pub const LOCAL: u64 = 1 << 63;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -65,12 +82,23 @@ pub struct Row {
     /// The program's cursor (a line and a column) while the block runs and has the keys: it is drawn in the block, where the program
     /// is waiting for what is typed.
     pub cursor: Option<(u64, usize)>,
+    /// The lines of a block the terminal wrote itself (`first .. end` count in them then, not in the terminal).
+    pub own: Option<Arc<Vec<Vec<Cell>>>>,
 }
 
 impl Row {
     #[must_use]
     pub fn lines(&self) -> usize {
         (self.end - self.first) as usize
+    }
+
+    /// The text of the output, without the blanks at the ends of the lines.
+    #[must_use]
+    pub fn text(&self, term: &Term) -> String {
+        match &self.own {
+            Some(lines) => lines.iter().map(|l| l.iter().filter(|c| c.width > 0).map(|c| c.ch).collect::<String>().trim_end().to_owned()).collect::<Vec<_>>().join("\n"),
+            None => text_of(term, self.first, self.end),
+        }
     }
 
     /// Whether the output is long enough to be cut: a block that runs never is, so that what it writes now stays in view.
@@ -121,13 +149,15 @@ pub struct Flow {
     pub hidden_before: u64,
     /// A block to bring into view at the next frame (the selection moved to it).
     pub reveal: Option<u64>,
+    /// The blocks the terminal wrote itself, the oldest first.
+    pub local: Vec<Local>,
     /// Commands sent from the composer whose output has not begun.
     pending: VecDeque<String>,
 }
 
 impl Default for Flow {
     fn default() -> Self {
-        Self { meta: HashMap::new(), sel: None, scroll: Scroll::default(), follow: true, hidden_before: 0, reveal: None, pending: VecDeque::new() }
+        Self { meta: HashMap::new(), sel: None, scroll: Scroll::default(), follow: true, hidden_before: 0, reveal: None, local: Vec::new(), pending: VecDeque::new() }
     }
 }
 
@@ -234,6 +264,7 @@ impl Flow {
         if let Some(b) = blocks.last() {
             self.hidden_before = b.prompt;
         }
+        self.local.clear();
         self.sel = None;
     }
 
@@ -280,9 +311,30 @@ impl Flow {
                 open: m.open,
                 sug: m.sug.clone(),
                 cursor: (live && term.cursor_visible() && cursor_line >= start).then_some((cursor_line, cc)),
+                own: None,
             });
             let last = out.len() - 1;
             out[last].header = Some(here);
+        }
+        // the terminal's own blocks go before the block that ran at the prompt they were asked for at
+        for (i, l) in self.local.iter().enumerate() {
+            let at = out.iter().position(|r| r.key & LOCAL == 0 && r.key >= l.anchor).unwrap_or(out.len());
+            let row = Row {
+                key: LOCAL | i as u64,
+                command: l.command.clone(),
+                header: Some((short_path(&l.cwd, home), l.branch.clone())),
+                state: State::Ok,
+                first: 0,
+                end: l.lines.len() as u64,
+                dur_ms: None,
+                at: l.at.clone(),
+                warns: 0,
+                open: false,
+                sug: None,
+                cursor: None,
+                own: Some(Arc::clone(&l.lines)),
+            };
+            out.insert(at, row);
         }
         // the folder and branch are written over a block only when they changed since the block above
         let mut prev: Option<(String, Option<String>)> = None;

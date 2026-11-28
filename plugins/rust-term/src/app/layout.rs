@@ -141,7 +141,7 @@ mod tests {
     use crate::app::flow::State;
 
     fn row(cmd: &str, lines: u64, header: bool) -> Row {
-        Row { key: 0, command: cmd.into(), header: header.then(|| ("C:\\x".into(), None)), state: State::Ok, first: 10, end: 10 + lines, dur_ms: None, at: "17:21".into(), warns: 0, open: false, sug: None, cursor: None }
+        Row { key: 0, command: cmd.into(), header: header.then(|| ("C:\\x".into(), None)), state: State::Ok, first: 10, end: 10 + lines, dur_ms: None, at: "17:21".into(), warns: 0, open: false, sug: None, cursor: None, own: None }
     }
 
     const M: Metrics = Metrics { lh: 20.0, cmd_cols: 20 };

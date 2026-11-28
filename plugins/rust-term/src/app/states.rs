@@ -11,8 +11,8 @@ use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 20] = [
-    "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu",
+pub const STATES: [&str; 21] = [
+    "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help",
 ];
 
 const BEL: &str = "\x07";
@@ -159,6 +159,15 @@ pub fn build(state: &str) -> Terminal {
             t.script = Some(Box::new(move |t| {
                 f.feed(0, prompt(HOME).as_bytes());
                 t.output_all(&mut Cx::default());
+            }));
+        }
+        "help" => {
+            // the welcome's hint taken: `help` typed into the composer
+            t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                f.feed(0, prompt(HOME).as_bytes());
+                t.output_all(&mut Cx::default());
+                t.submit("help", &mut Cx::default());
             }));
         }
         "running" => {

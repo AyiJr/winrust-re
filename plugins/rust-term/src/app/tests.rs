@@ -651,7 +651,7 @@ impl T {
     fn texts(&self) -> Vec<(String, String)> {
         let rows = self.t.rows_now();
         let term = self.t.tabs[0].term.lock().unwrap();
-        rows.iter().map(|r| (r.command.clone(), super::flow::text_of(&term, r.first, r.end))).collect()
+        rows.iter().map(|r| (r.command.clone(), r.text(&term))).collect()
     }
 }
 
@@ -853,4 +853,36 @@ fn a_paste_goes_into_the_composer_on_one_line() {
     w.t.run(Action::Paste, &mut Cx::default());
     assert_eq!(w.t.tabs[0].composer.text(), "git add -A");
     assert!(w.written(0).is_empty());
+}
+
+#[test]
+fn help_is_the_terminal_s_own_block_and_goes_before_the_next_command() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("help");
+    assert!(w.written(0).is_empty(), "the shell is not asked");
+    let texts = w.texts();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].0, "help");
+    assert!(texts[0].1.starts_with("Try these:") && texts[0].1.contains("Ctrl+R"));
+    w.enter("ls");
+    w.answer("ls", "a b\r\n", 0);
+    assert_eq!(w.texts().iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["help", "ls"]);
+    let rows = w.t.rows_now();
+    assert!(rows[0].header.is_some() && rows[1].header.is_none(), "the same folder is written once");
+    // its menu copies it like any block
+    w.t.block_command(rows[0].key, 1, &mut Cx::default());
+    assert!(w.fake.clip.lock().unwrap().as_deref().is_some_and(|c| c.starts_with("Try these:")));
+}
+
+#[test]
+fn clear_and_cls_clear_the_blocks_without_the_shell() {
+    let mut w = T::blocks();
+    w.prompt(REPO);
+    w.enter("echo x");
+    w.answer("echo x", "x\r\n", 0);
+    w.enter("help");
+    w.enter("cls");
+    assert!(w.t.rows_now().is_empty());
+    assert_eq!(w.written(0), "echo x\r");
 }

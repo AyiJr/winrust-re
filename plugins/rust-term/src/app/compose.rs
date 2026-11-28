@@ -11,7 +11,8 @@ use winrust_ui::widgets::scroll;
 use super::backend::Kind;
 use super::complete::{self, Place};
 use super::composer::{Item, Out, PopKind};
-use super::flow::{self, Row};
+use super::flow::{Local, Row};
+use super::help::{self, Own};
 use super::input::{self, key_bytes};
 use super::model::{BeClip, OnDisk, TAG_BLOCK, Terminal, clean};
 
@@ -40,7 +41,7 @@ impl Terminal {
         let t = self.tab()?;
         let row = t.rows(&self.home).into_iter().find(|r| r.key == key)?;
         let term = t.term.lock().unwrap_or_else(|e| e.into_inner());
-        Some(flow::text_of(&term, row.first, row.end))
+        Some(row.text(&term))
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -220,6 +221,23 @@ impl Terminal {
         }
         tab.composer.remember(&cmd);
         tab.composer.clear();
+        if let Some(own) = help::own(&cmd) {
+            // the terminal answers these itself: nothing goes to the shell
+            tab.flow.sel = None;
+            be.remember(&cmd);
+            match own {
+                Own::Help => {
+                    let anchor = tab.blocks.last().map_or(0, |b| b.prompt);
+                    let lines = Arc::new(help::lines(usize::from(tab.size.0)));
+                    let (cwd, branch) = (tab.cwd.clone().unwrap_or_default(), tab.branch.clone());
+                    tab.flow.local.push(Local { anchor, command: cmd, lines, cwd, branch, at: be.local_time() });
+                    tab.flow.follow = true;
+                }
+                Own::Clear => self.clear_screen(cx),
+            }
+            cx.invalidate();
+            return;
+        }
         tab.flow.sent(&cmd);
         tab.flow.sel = None;
         tab.typed();
@@ -344,7 +362,7 @@ impl Terminal {
     pub fn block_command(&mut self, key: u64, which: usize, cx: &mut Cx) {
         match which {
             0 => {
-                let cmd = self.tab().and_then(|t| t.flow.meta.get(&key)).map(|m| m.command.clone());
+                let cmd = self.command_of(key);
                 if let Some(c) = cmd {
                     self.be.set_clipboard(&c);
                     cx.toast("Command copied", None);
@@ -361,9 +379,14 @@ impl Terminal {
         }
     }
 
+    /// The command of block `key`, as it is shown.
+    fn command_of(&self, key: u64) -> Option<String> {
+        self.rows_now().into_iter().find(|r| r.key == key).map(|r| r.command)
+    }
+
     /// Sends block `key`'s command again, when the shell waits for one.
     pub fn run_again(&mut self, key: u64, cx: &mut Cx) {
-        let Some(cmd) = self.tab().and_then(|t| t.flow.meta.get(&key)).map(|m| m.command.clone()) else { return };
+        let Some(cmd) = self.command_of(key) else { return };
         if self.tab().is_some_and(|t| t.ready()) {
             self.submit(&cmd, cx);
         } else {

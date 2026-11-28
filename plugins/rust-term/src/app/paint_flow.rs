@@ -109,7 +109,11 @@ impl Terminal {
                     (0..it.shown)
                         .map(|k| {
                             let y = it.out_top() + k as f32 * cell.1;
-                            (y + cell.1 >= view_y && y <= view_y + area.h).then(|| term.line(r.first + k as u64).map(|l| l[..l.len().min(cols)].to_vec()).unwrap_or_default())
+                            let cut = |l: &[Cell]| l[..l.len().min(cols)].to_vec();
+                            (y + cell.1 >= view_y && y <= view_y + area.h).then(|| match &r.own {
+                                Some(own) => own.get(k).map(|l| cut(l)).unwrap_or_default(),
+                                None => term.line(r.first + k as u64).map(cut).unwrap_or_default(),
+                            })
                         })
                         .collect()
                 })
