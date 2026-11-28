@@ -51,6 +51,7 @@ mod notify;
 #[allow(dead_code)]
 mod rec;
 mod peek;
+mod fs_peek;
 use ui::bar::{self as barui, keys::*};
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*, qs::*, wins::*};
 use windows::{
@@ -1469,11 +1470,13 @@ unsafe fn show_desktop() {
 unsafe fn fs_update(_hwnd: HWND) {
     let main = BAR.load(Relaxed) as HWND;
     // the pointer decides about the hot zone at the bar's edge: a fullscreen game keeps the screen, the pointer at the edge
-    // does not bring the bar (games park it at the edges all the time); Win opens Start, which brings the bar with it
+    // does not bring the bar (games park it at the edges all the time); Win opens Start, which brings the bar with it. Over a
+    // fullscreen window that is no game (F11, a video) the pointer resting at the edge for half a second does (fs_peek)
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     let now = now_ms();
     let (mut any_fs, mut poll) = (false, i18n::style::autohide() || dock());
+    let mut no_game = None; // asked once per look, and only when some bar is over a fullscreen window
     for bar in bars::all() {
         let fs = fs_settled(&bar, fullscreen_now(&bar));
         // desktop in front: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
@@ -1481,6 +1484,20 @@ unsafe fn fs_update(_hwnd: HWND) {
         // the hot zone is a 6 dip strip at the edge; while the bar is out, the pointer over it keeps it there
         let (edge, outer) = (bar.dp(6.0), bar.outer());
         let over = bars::pointer_at_edge(m, i18n::style::side(), (pt.x, pt.y), if shown { outer } else { edge });
+        let mut peek = bar.fs_peek.get();
+        let was_out = peek.out();
+        if fs {
+            let ok = *no_game.get_or_insert_with(|| fs_peek::allowed());
+            peek.step(now, ok, over, popup_open());
+            // the dwell needs the pointer looked at while it lasts; over a game nothing is watched, as before
+            poll |= ok;
+        } else {
+            peek.reset();
+        }
+        bar.fs_peek.set(peek);
+        if peek.out() != was_out {
+            redraw(bar.hwnd);
+        }
         if fs || !(i18n::style::autohide() || desktop_now(&bar) || dock_covered(&bar)) || popup_open() || over {
             bar.desk_t.set(now);
         }
@@ -1905,7 +1922,7 @@ unsafe fn build_live(bar: &bars::BarCx) -> barui::Live {
         tray: open(ui::panel::Id::Tray),
         task: open(ui::panel::Id::Task),
         jump: if open(ui::panel::Id::Jump) { JL_KEY.get() } else { None },
-        hidden: bar.fs.get() || (i18n::style::autohide() && bar.desk_hide.get()),
+        hidden: (bar.fs.get() && !bar.fs_peek.get().out()) || (i18n::style::autohide() && bar.desk_hide.get()),
         drag: carried_button(bar),
     }
 }
