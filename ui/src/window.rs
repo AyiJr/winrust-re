@@ -25,7 +25,7 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetDC, MONITOR_DEFAULTTONULL, MonitorFromRect, PAINTSTRUCT, ReleaseDC, ScreenToClient};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
@@ -1057,7 +1057,9 @@ pub fn clipboard_text(hwnd: isize) -> Option<String> {
         } else {
             let p = GlobalLock(h).cast::<u16>();
             let s = (!p.is_null()).then(|| {
-                let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+                // not past the block: another program may put text on the clipboard without its final NUL
+                let max = GlobalSize(h) / 2;
+                let len = (0..max).take_while(|&i| *p.add(i) != 0).count();
                 String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
             });
             GlobalUnlock(h);
