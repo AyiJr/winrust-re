@@ -500,6 +500,9 @@ impl Surface {
         let Some(dev) = current_dev().filter(|d| d.epoch == c.epoch) else { return false };
         let key = hwnd.0 as isize;
         let mut targets = dev.targets.borrow_mut();
+        if !targets.contains_key(&key) {
+            prune_targets(&mut targets);
+        }
         let tgt = match targets.entry(key) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => match make_target(&dev, hwnd) {
@@ -535,6 +538,9 @@ impl Surface {
         let Some(dev) = current_dev().filter(|d| d.epoch == c.epoch) else { return false };
         let key = hwnd.0 as isize;
         let mut targets = dev.targets.borrow_mut();
+        if !targets.contains_key(&key) {
+            prune_targets(&mut targets);
+        }
         let tgt = match targets.entry(key) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => match make_target(&dev, hwnd) {
@@ -913,6 +919,26 @@ pub fn through(hwnd: HWND) {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
         }
     }
+}
+
+/// A window of ours is being destroyed: its DirectComposition target (with its visual) and its click region are let go. The
+/// cache is keyed by the handle value, which the system hands out again, so an entry left behind would be found by the next
+/// window with that value, which would then show another window's visual. Call it from `WM_DESTROY` (or after `DestroyWindow`).
+pub fn forget_window(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    if let Some(d) = current_dev()
+        && let Ok(mut targets) = d.targets.try_borrow_mut()
+    {
+        targets.remove(&key);
+    }
+    let _ = SHAPES.try_with(|m| m.try_borrow_mut().map(|mut m| m.remove(&key)));
+}
+
+/// Drops the targets of windows that are gone without having said so (a safety net for a destroy path that does not call
+/// [`forget_window`]); done when a new target is made, which is rare.
+fn prune_targets(targets: &mut HashMap<isize, Tgt>) {
+    // SAFETY: IsWindow only asks whether a handle value is a window.
+    targets.retain(|&k, _| unsafe { IsWindow(Some(HWND(k as *mut _))).as_bool() });
 }
 
 fn make_target(dev: &Dev, hwnd: HWND) -> Result<Tgt> {
@@ -2820,6 +2846,36 @@ mod tests {
         assert!(g.layouts.len() <= LAYOUTS_PER_GENERATION && g.layouts_old.len() <= LAYOUTS_PER_GENERATION, "two generations at most");
         // what has not been asked for since a whole generation went by is gone: the cache is bounded
         assert!(g.layouts.len() + g.layouts_old.len() <= 2 * LAYOUTS_PER_GENERATION);
+    }
+
+    #[test]
+    fn the_target_of_a_destroyed_window_does_not_stay_in_the_cache() {
+        let mut g = gfx();
+        if !compose_windows() {
+            return; // a machine without DirectComposition has no targets
+        }
+        let made = || {
+            // SAFETY: a window of the system's STATIC class, never shown, destroyed by the test.
+            unsafe { CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).expect("a window") }
+        };
+        let targets = || current_dev().expect("a device").targets.borrow().len();
+        let (a, b) = (made(), made());
+        let mut s = Surface::composed();
+        g.paint(&mut s, 64, 32, |c| c.fill(Rect::new(0.0, 0.0, 64.0, 32.0), 0.0, Rgba::hex(0x3366cc))).expect("a frame");
+        assert!(s.present(a, 0, 0, 255) && s.present(b, 0, 0, 255));
+        assert_eq!(targets(), 2);
+        forget_window(a);
+        assert_eq!(targets(), 1, "the window that said it was going has no target any more");
+        // a window destroyed without saying so is swept when the next target is made
+        // SAFETY: our own window.
+        unsafe { DestroyWindow(b).expect("destroyed") };
+        let c = made();
+        assert!(s.present(c, 0, 0, 255));
+        assert_eq!(targets(), 1, "only the live window's target is left (a reused handle value finds none of an old window's)");
+        // SAFETY: our own window.
+        unsafe { DestroyWindow(c).expect("destroyed") };
+        // SAFETY: our own window, never given a target again.
+        unsafe { DestroyWindow(a).expect("destroyed") };
     }
 
     #[test]
