@@ -128,6 +128,32 @@ pub(crate) fn pointer_at_edge(mon: R4, side: Side, pt: (i32, i32), reach: i32) -
     }
 }
 
+/// An `ABN_POSCHANGED` is worth placing the bar again only if something it holds is no longer so: the strip the system would give
+/// it now is not the one it holds, or the monitor's work area is not what that strip leaves. What the bar set itself comes back
+/// as the same answers and ends there (before, the main bar placed itself again on every one, and every placing tells the other
+/// appbars, Explorer's taskbar among them).
+pub(crate) fn place_needed(strip_now: R4, strip_held: R4, work_now: R4, work_want: R4) -> bool {
+    strip_now != strip_held || work_now != work_want
+}
+
+/// How many times a bar may place itself again in answer to `ABN_POSCHANGED` within `PLACE_SPAN_MS`; what is over that waits for
+/// the next window, so two appbars that keep moving each other cannot make the bar spin (it was the work-area change, the repaint
+/// and the message to Explorer, over and over).
+pub(crate) const PLACE_BURST: u32 = 3;
+pub(crate) const PLACE_SPAN_MS: u64 = 1000;
+
+/// One more placing at `now` against the budget `span` (when the window opened, how many placings it holds): the new budget, and
+/// whether the placing may go ahead.
+pub(crate) fn place_budget(span: (u64, u32), now: u64) -> ((u64, u32), bool) {
+    if now.saturating_sub(span.0) >= PLACE_SPAN_MS {
+        ((now, 1), true)
+    } else if span.1 < PLACE_BURST {
+        ((span.0, span.1 + 1), true)
+    } else {
+        (span, false)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // the bars
 
@@ -159,6 +185,8 @@ pub(crate) struct BarCx {
     pub appbar: Cell<bool>,
     /// The strip this bar's appbar holds on its monitor now.
     pub strip: Cell<R4>,
+    /// The budget of placings this bar may still make in answer to `ABN_POSCHANGED` (see [`place_budget`]).
+    pub placed: Cell<(u64, u32)>,
 }
 
 impl BarCx {
@@ -337,6 +365,7 @@ unsafe fn create(mon: Mon, main: bool) -> Option<Rc<BarCx>> {
         btns: RefCell::new(Vec::new()),
         appbar: Cell::new(false),
         strip: Cell::new((0, 0, 0, 0)),
+        placed: Cell::new((0, 0)),
     });
     BARS.with_borrow_mut(|v| if main { v.insert(0, b.clone()) } else { v.push(b.clone()) });
     Some(b)
@@ -610,6 +639,33 @@ mod tests {
         assert!(pointer_at_edge(left, Side::Bottom, (-500, 1075), 6));
         assert!(pointer_at_edge(left, Side::Left, (-1920, 500), 6) && !pointer_at_edge(main, Side::Left, (-1, 500), 6), "x < 6 was true all over the monitor to the left");
         assert!(pointer_at_edge(left, Side::Right, (-1, 500), 6) && !pointer_at_edge(left, Side::Right, (1, 500), 6));
+    }
+
+    #[test]
+    fn a_bar_places_itself_again_only_when_the_strip_or_the_work_area_is_not_what_it_holds() {
+        let (strip, work) = ((-1920, 1026, 0, 1080), (-1920, 0, 0, 1026));
+        assert!(!place_needed(strip, strip, work, work), "what the bar set itself comes back unchanged: nothing to do (the loop's end)");
+        // Explorer's taskbar showed on the same edge: the system now answers a strip further up
+        assert!(place_needed((-1920, 978, 0, 1032), strip, work, work));
+        // Explorer reset the work area of the monitor, the strip is as it was
+        assert!(place_needed(strip, strip, (-1920, 0, 0, 1080), work));
+    }
+
+    #[test]
+    fn two_appbars_that_keep_moving_each_other_cannot_make_the_bar_place_itself_without_end() {
+        let mut span = (0u64, 0u32);
+        let mut placed = 0;
+        // 50 notices within 400 ms: the burst goes through, the rest waits
+        for i in 0..50u64 {
+            let (s, ok) = place_budget(span, 10_000 + i * 8);
+            span = s;
+            placed += u32::from(ok);
+        }
+        assert_eq!(placed, PLACE_BURST);
+        // the next window opens a second after the first did
+        let (s, ok) = place_budget(span, 10_000 + PLACE_SPAN_MS);
+        assert!(ok && s == (10_000 + PLACE_SPAN_MS, 1));
+        assert!(place_budget((0, 0), 0).1, "the very first one always goes");
     }
 
     #[test]
