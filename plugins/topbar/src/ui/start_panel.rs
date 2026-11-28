@@ -365,6 +365,8 @@ pub struct StartPanel {
     /// The user's tab that is shown; `None` is "All apps".
     tab: Option<usize>,
     page: usize,
+    /// One page per gesture of the wheel (see `WheelGate`).
+    wheel_gate: WheelGate,
     /// The tab whose apps are being chosen: the grid lists every app with a tick.
     picking: Option<usize>,
     edit: Edit,
@@ -420,6 +422,44 @@ pub struct StartPanel {
     /// No frame has been drawn yet: what is on the launcher then was there when it opened, however late that frame comes.
     fresh: bool,
     busy_until: u64,
+}
+
+/// The wheel over the grid turns one page per gesture. A touchpad sends dozens of small events for one swipe (and more while it
+/// coasts), a quick spin of a wheel a burst of notches: each used to turn a page, so the pages flew past and the slide was sent
+/// elsewhere halfway. After a turn the wheel waits for the slide, and events that keep coming close together belong to the
+/// gesture that has already turned its page.
+#[derive(Clone, Copy, Debug, Default)]
+struct WheelGate {
+    last: u64,
+    locked_until: u64,
+}
+
+impl WheelGate {
+    /// How long a turn holds the wheel: most of the page's slide (the `K_PAGE` tween runs 450 ms).
+    const TURN_MS: u64 = 320;
+    /// Events closer together than this are one gesture.
+    const GAP_MS: u64 = 160;
+
+    /// A wheel event at `now` (ms): whether it turns a page.
+    fn turn(&mut self, now: u64) -> bool {
+        let same = now.saturating_sub(self.last) < Self::GAP_MS;
+        self.last = now;
+        if now < self.locked_until {
+            if same {
+                self.locked_until = self.locked_until.max(now + Self::GAP_MS);
+            }
+            return false;
+        }
+        self.locked_until = now + Self::TURN_MS;
+        true
+    }
+}
+
+/// Does an app's name match what was typed in the picker? Every word typed has to be in the name, in any order and case
+/// ("code vis" finds "Visual Studio Code"); nothing typed matches every app.
+fn picks(name: &str, q: &str) -> bool {
+    let name = name.to_lowercase();
+    q.split_whitespace().all(|w| name.contains(w))
 }
 
 /// The name an app goes by in the tabs file.
@@ -518,6 +558,7 @@ impl StartPanel {
             all: false,
             tab: None,
             page: 0,
+            wheel_gate: WheelGate::default(),
             picking: None,
             edit: Edit::None,
             menu: None,
@@ -581,8 +622,9 @@ impl StartPanel {
 
     // ---- what is shown ----
 
+    /// The field searches for something to start; in the picker it only narrows the apps to choose from (see `fill`).
     fn searching(&self) -> bool {
-        !self.query.trim().is_empty()
+        self.picking.is_none() && !self.query.trim().is_empty()
     }
 
     fn place(&self) -> tabs::Place {
@@ -622,7 +664,8 @@ impl StartPanel {
         self.tab = self.tab.filter(|&t| t < self.tabs.tabs.len());
         self.picking = self.picking.filter(|&t| t < self.tabs.tabs.len());
         self.cells = if self.picking.is_some() {
-            self.base.iter().cloned().map(Cell::App).collect()
+            let q = self.query.trim().to_lowercase();
+            self.base.iter().filter(|a| picks(&a.name, &q)).cloned().map(Cell::App).collect()
         } else if let Some(t) = self.tab {
             let app = |id: &String| by_name(id).map(|i| self.base[i].clone());
             self.tabs.tabs[t]
@@ -691,6 +734,9 @@ impl StartPanel {
     fn show_tab(&mut self, tab: Option<usize>) {
         (self.tab, self.page, self.folder, self.grid_t0) = (tab, 0, None, None);
         self.keys.set(false);
+        // what was typed belonged to what was shown before: the picker's narrowing must not turn into a search when it closes
+        self.query.clear();
+        self.all = false;
         self.fill();
     }
 
@@ -698,6 +744,11 @@ impl StartPanel {
         self.query = q;
         self.sel = 0;
         self.folder = None;
+        if self.picking.is_some() {
+            self.page = 0;
+            self.fill();
+            return;
+        }
         if !self.fixed {
             apps::find_loose_exes(&self.query);
             find::ask_files(&self.query);
@@ -1472,7 +1523,11 @@ impl StartPanel {
         let text = Rect::new(tx, r.cy() - 22.0, x - 8.0 - tx, 44.0);
         let font = Font::new(17.0, 500);
         if self.query.is_empty() {
-            c.text_fit(t!("Поиск приложений, файлов, параметров", "Type to search apps, files, settings", ja: "アプリ、ファイル、設定を検索", pt: "Digite para pesquisar apps, arquivos, configurações", zh: "输入以搜索应用、文件、设置"), text, font, DIM, Align::Start);
+            let hint = match self.picking.and_then(|t| self.tabs.tabs.get(t)) {
+                Some(tab) => tf!("Найти приложения для «{}»", "Find apps for “{}”", ja: "「{}」に追加するアプリを検索", pt: "Encontrar apps para “{}”", zh: "查找要添加到“{}”的应用", tab.name),
+                None => t!("Поиск приложений, файлов, параметров", "Type to search apps, files, settings", ja: "アプリ、ファイル、設定を検索", pt: "Digite para pesquisar apps, arquivos, configurações", zh: "输入以搜索应用、文件、设置").to_string(),
+            };
+            c.text_fit(&hint, text, font, DIM, Align::Start);
         } else {
             if self.all && matches!(self.edit, Edit::None) {
                 let w = c.measure(&self.query, font).min(text.w);
@@ -1718,6 +1773,13 @@ impl StartPanel {
     }
 
     /// A tab with nothing in it yet: what to do about it, in the grid's place.
+    /// The picker's field matches no app.
+    fn draw_no_match(&self, c: &mut Canvas<'_>) {
+        let g = self.lay.grid();
+        let text = tf!("Нет приложений по запросу «{}»", "No apps match “{}”", ja: "「{}」に一致するアプリはありません", pt: "Nenhum app corresponde a “{}”", zh: "没有与“{}”匹配的应用", self.query.trim());
+        c.text_fit(&text, Rect::new(g.x, g.y + 40.0, g.w, 22.0), Font::new(15.0, 500), MUTED, Align::Center);
+    }
+
     fn draw_empty(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, accent: Rgba) {
         let (cx, top) = (self.lay.cx, self.empty_top());
         let name = self.tab.and_then(|t| self.tabs.tabs.get(t)).map_or("", |t| t.name.as_str());
@@ -2140,7 +2202,7 @@ impl StartPanel {
         // the keys, in the middle: only where the foot is wide enough for them
         let esc = if self.folder.is_some() {
             t!("закрыть папку", "close folder", ja: "フォルダーを閉じる", pt: "fechar pasta", zh: "关闭文件夹")
-        } else if self.recent_view || self.picking.is_some() {
+        } else if self.recent_view || (self.picking.is_some() && self.query.is_empty()) {
             t!("назад", "back", ja: "戻る", pt: "voltar", zh: "返回")
         } else if !self.query.is_empty() {
             t!("очистить", "clear", ja: "クリア", pt: "limpar", zh: "清除")
@@ -2324,6 +2386,9 @@ impl StartPanel {
                     self.draw_grid(c, f, accent);
                     if self.empty_tab() {
                         self.draw_empty(c, f, accent);
+                    }
+                    if self.picking.is_some() && self.cells.is_empty() {
+                        self.draw_no_match(c);
                     }
                     self.draw_dots(c, f, accent);
                     if self.lay.shelf && self.welcome() {
@@ -2839,6 +2904,7 @@ impl Content for StartPanel {
         match hover {
             Some(h) if (0..self.cells.len() as i32).contains(&h) && self.folder.is_none() && !self.recent_view => self.activate(h as usize, cx),
             Some(h) if h != VEIL => self.click(h, Button::Left, cx),
+            _ if self.picking.is_some() && !self.query.trim().is_empty() && !self.cells.is_empty() => self.activate(0, cx),
             _ => {}
         }
     }
@@ -2965,7 +3031,7 @@ impl Content for StartPanel {
             // a row of more chips than fit scrolls sideways
             let room = self.lay.tabs_row().w - 16.0;
             self.tabs_scroll = (self.tabs_scroll + if up { -120.0 } else { 120.0 }).clamp(0.0, (self.chips_w - room).max(0.0));
-        } else if self.lay.grid().contains(x, y) {
+        } else if self.lay.grid().contains(x, y) && self.wheel_gate.turn(super::anim::now_ms()) {
             self.page = if up { self.page.saturating_sub(1) } else { (self.page + 1).min(self.pages() - 1) };
         }
     }
@@ -3332,6 +3398,52 @@ mod tests {
         type_in(&mut p, "Art");
         p.enter(None, Mods::default(), &mut cx);
         assert_eq!((p.tab, p.picking, p.cells.len()), (Some(n + 1), None, 1), "the tab opens with Paint in it, no picker");
+    }
+
+    #[test]
+    fn typing_in_the_picker_narrows_its_apps_and_runs_no_search() {
+        let mut p = panel();
+        let craft = p.tabs.tabs.iter().position(|t| t.name == "Craft").unwrap();
+        p.picking = Some(craft);
+        p.show_tab(Some(craft));
+        let all = p.cells.len();
+        type_in(&mut p, "pho");
+        assert!(!p.searching() && p.rows.is_empty(), "no search results over the picker");
+        assert!(!p.cells.is_empty() && p.cells.len() < all, "the grid narrowed");
+        assert!(p.cells.iter().all(|c| matches!(c, Cell::App(a) if a.name.to_lowercase().contains("pho"))));
+        let before = p.tabs.tabs[craft].clone();
+        p.enter(None, Mods::default(), &mut Cx::default());
+        assert_ne!(p.tabs.tabs[craft], before, "Enter ticked the first app that matches");
+        type_in(&mut p, "zzz");
+        assert!(p.cells.is_empty(), "nothing matches: the grid is empty (the panel says so)");
+        assert!(p.escape() && p.picking == Some(craft), "Esc clears the field first");
+        assert!(p.query.is_empty() && p.cells.len() == all);
+        type_in(&mut p, "pho");
+        assert!(p.escape() && p.escape() && p.picking.is_none(), "then it leaves the picker");
+        assert!(p.query.is_empty() && !p.searching(), "the narrowing did not turn into a search");
+    }
+
+    #[test]
+    fn the_wheel_turns_one_page_per_gesture() {
+        let mut g = super::WheelGate::default();
+        assert!(g.turn(10_000), "the first notch turns a page");
+        // a touchpad swipe: an event every 16 ms for a second, coasting included
+        assert!((1..60).all(|i| !g.turn(10_000 + i * 16)), "the rest of the swipe turns nothing");
+        assert!(g.turn(10_000 + 59 * 16 + 200), "the next swipe, after a pause, turns the next page");
+        // a wheel turned notch by notch, 400 ms apart: every notch is a page
+        let mut g = super::WheelGate::default();
+        assert!((0..5).all(|i| g.turn(20_000 + i * 400)));
+        // notches 200 ms apart: the slide is let finish, every other one turns
+        let mut g = super::WheelGate::default();
+        let turned = (0..6).filter(|&i| g.turn(30_000 + i * 200)).count();
+        assert_eq!(turned, 3);
+    }
+
+    #[test]
+    fn the_picker_matches_every_word_typed() {
+        assert!(super::picks("Visual Studio Code", "code vis"));
+        assert!(super::picks("Paint", ""));
+        assert!(!super::picks("Paint", "pain x"));
     }
 
     #[test]
