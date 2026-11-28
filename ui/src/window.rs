@@ -22,7 +22,7 @@ use windows_sys::Win32::Foundation::{GlobalFree, HINSTANCE, HWND, LPARAM, LRESUL
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetDC, MONITOR_DEFAULTTONULL, MonitorFromRect, PAINTSTRUCT, ReleaseDC, ScreenToClient};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetDC, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, PAINTSTRUCT, ReleaseDC, ScreenToClient};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
@@ -338,11 +338,20 @@ impl Host {
             wp
         };
         let r = wp.rcNormalPosition;
+        // `rcNormalPosition` is in workspace coordinates (the screen less the taskbar and the bars), and the file is read back as
+        // screen coordinates for CreateWindowExW: with a bar at the left or top the window would move by its width at every start
+        // (the offset is that of the primary monitor, whose work area they are counted from)
+        // SAFETY: a query on the primary monitor into a local.
+        let (dx, dy) = unsafe {
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut mi) != 0 { (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top) } else { (0, 0) }
+        };
         let max = i32::from(wp.showCmd == SW_SHOWMAXIMIZED as u32);
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(p, format!("{} {} {} {} {max}", r.left, r.top, r.right, r.bottom));
+        let _ = std::fs::write(p, format!("{} {} {} {} {max}", r.left + dx, r.top + dy, r.right + dx, r.bottom + dy));
     }
 }
 
