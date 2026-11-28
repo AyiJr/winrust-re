@@ -129,14 +129,15 @@ pub fn kill(pid: u32) {
 /// An explorer.exe started with no path: the one that runs as the shell. Folder windows (started with a path) and the COM host
 /// (`/factory ... -Embedding`) are other explorer.exe processes and must stay.
 fn is_shell_cmdline(c: &str) -> bool {
-    let mut s = c.trim_end().to_ascii_lowercase();
-    if let Some(r) = s.strip_suffix("/nouaccheck") {
-        if !r.ends_with(char::is_whitespace) {
-            return false;
-        }
-        s = r.trim_end().to_string();
-    }
-    s.strip_suffix('"').unwrap_or(&s).ends_with("explorer.exe")
+    // The program is the whole first token (quoted or not) and nothing follows it but an optional /NoUACCheck: a folder window
+    // `explorer.exe /select,C:\Windows\explorer.exe` or `explorer.exe C:\x\explorer.exe` merely ends in the right letters.
+    let c = c.trim();
+    let (image, rest) = match c.strip_prefix('"') {
+        Some(q) => q.split_once('"').unwrap_or((q, "")),
+        None => c.split_once(char::is_whitespace).unwrap_or((c, "")),
+    };
+    let image = image.to_ascii_lowercase();
+    (image == "explorer.exe" || image.ends_with(r"\explorer.exe")) && rest.split_whitespace().all(|a| a.eq_ignore_ascii_case("/nouaccheck"))
 }
 
 /// Pids of the explorer.exe processes that are a shell.
@@ -340,7 +341,17 @@ mod tests {
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe"));
         assert!(is_shell_cmdline(r#""C:\Windows\explorer.exe""#));
         assert!(is_shell_cmdline(r#""C:\Windows\EXPLORER.EXE" /NoUACCheck "#));
+        // what Winlogon and AutoRestartShell start: the full path in any case, or the bare name
+        assert!(is_shell_cmdline(r"C:\WINDOWS\Explorer.EXE"));
+        assert!(is_shell_cmdline("explorer.exe"));
+        assert!(is_shell_cmdline(r"explorer.exe /NoUACCheck"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe C:\Users"));
+        // a folder window whose argument happens to end in explorer.exe, a selection, a second /NoUACCheck argument
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /select,C:\Windows\explorer.exe"));
+        assert!(!is_shell_cmdline(r#"explorer.exe "C:\Windows\explorer.exe""#));
+        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /NoUACCheck /e,C:\x"));
+        assert!(!is_shell_cmdline(r"C:\tools\notexplorer.exe"));
+        assert!(!is_shell_cmdline(""));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /factory,{5BD95610-9434-43C2-886C-57852CC8A120} -Embedding"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));
     }
