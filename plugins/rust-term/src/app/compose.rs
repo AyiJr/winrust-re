@@ -32,16 +32,14 @@ impl Terminal {
     /// The blocks of the current pane as they are shown.
     #[must_use]
     pub fn rows_now(&self) -> Vec<Row> {
-        let Some(t) = self.tab() else { return Vec::new() };
-        let term = t.term.lock().unwrap_or_else(|e| e.into_inner());
-        t.flow.rows(&t.blocks, &term, &self.home)
+        self.tab().map(|t| t.rows(&self.home)).unwrap_or_default()
     }
 
     /// The text of the output of block `key`.
     fn output_of(&self, key: u64) -> Option<String> {
         let t = self.tab()?;
+        let row = t.rows(&self.home).into_iter().find(|r| r.key == key)?;
         let term = t.term.lock().unwrap_or_else(|e| e.into_inner());
-        let row = t.flow.rows(&t.blocks, &term, &self.home).into_iter().find(|r| r.key == key)?;
         Some(flow::text_of(&term, row.first, row.end))
     }
 
@@ -83,7 +81,11 @@ impl Terminal {
         }
         if !ready {
             if !running {
-                // the shell is starting: nothing to write to yet
+                // a shell that ended starts again with Enter; one that is starting has nothing to write to yet
+                if plain && vk == input::VK_RETURN && tab.exit.is_some() {
+                    self.restart(cx);
+                    return true;
+                }
                 return !matches!(vk, 0x10..=0x12);
             }
             if ctrl && !shift && !alt && vk == 0x43 {
@@ -244,15 +246,20 @@ impl Terminal {
         }
     }
 
-    /// The clipboard goes into the composer (on one line).
+    /// The clipboard goes into the composer (on one line), or to the program that runs (as a bracketed paste when it asked for one).
     pub fn paste_composed(&mut self, cx: &mut Cx) {
         let Some(text) = self.be.clipboard().filter(|t| !t.is_empty()) else { return };
         let Some(t) = self.tab_mut() else { return };
         if t.ready() {
             t.composer.pasted(&text);
             self.composer_changed();
-            cx.invalidate();
+        } else if t.running().is_some() {
+            let bracketed = t.term.lock().unwrap_or_else(|e| e.into_inner()).bracketed_paste();
+            t.takeover = true;
+            t.typed();
+            t.write(&crate::keys::paste(&text, bracketed));
         }
+        cx.invalidate();
     }
 
     /// The byte of the composer's text that the cell under `x` is the start of (or the end of the text).
@@ -377,8 +384,12 @@ impl Terminal {
         let rows = self.rows_now();
         let Some(row) = rows.iter().find(|r| r.key == key) else { return };
         let (_, hidden) = row.shown();
+        // the block the menu is about is the selected one while it is open, as a row of a list is
+        if let Some(t) = self.tab_mut() {
+            t.flow.sel = Some(key);
+        }
         let mut items: Vec<MenuItem> = MENU.iter().map(|(label, icon)| MenuItem::new(*label).icon(icon)).collect();
-        if row.lines() > flow::COLLAPSE_AT {
+        if row.collapsible() {
             items.push(MenuItem::sep());
             items.push(MenuItem::new(if hidden > 0 { format!("Show {hidden} more lines") } else { "Show less".to_owned() }).icon("M6 9l6 6 6-6"));
         }

@@ -1,7 +1,7 @@
 //! Where the blocks go in the scrolled view: the heights of the pieces of a block as the design's CSS gives them (Terminal.v2.html:
 //! `.blk` padding 8 14 10, the command row at least 24 tall, the output 4 below it, the button 6, the suggestion 10) and the places
 //! of the blocks one under another. It has no drawing, so it is tested; `paint_flow` draws what it places.
-use super::flow::{COLLAPSE_AT, Row};
+use super::flow::Row;
 
 /// The scrolled view's own padding: above the first block, below the last, and at the sides.
 pub const PAD_TOP: f32 = 12.0;
@@ -117,7 +117,7 @@ pub fn layout(rows: &[Row], m: &Metrics) -> (Vec<Item>, f32) {
         let cmd = wrap_command(&r.command, m.cmd_cols);
         let cmd_h = (cmd.len() as f32 * m.lh).max(CMD_MIN);
         let (shown, hidden) = r.shown();
-        let button = r.lines() > COLLAPSE_AT;
+        let button = r.collapsible();
         let sug = r.sug.is_some();
         let mut h = BLOCK_TOP + cmd_h + BLOCK_BOTTOM;
         if shown > 0 {
@@ -141,7 +141,7 @@ mod tests {
     use crate::app::flow::State;
 
     fn row(cmd: &str, lines: u64, header: bool) -> Row {
-        Row { key: 0, command: cmd.into(), header: header.then(|| ("C:\\x".into(), None)), state: State::Ok, first: 10, end: 10 + lines, dur_ms: None, at: "17:21".into(), warns: 0, open: false, sug: None }
+        Row { key: 0, command: cmd.into(), header: header.then(|| ("C:\\x".into(), None)), state: State::Ok, first: 10, end: 10 + lines, dur_ms: None, at: "17:21".into(), warns: 0, open: false, sug: None, cursor: None }
     }
 
     const M: Metrics = Metrics { lh: 20.0, cmd_cols: 20 };

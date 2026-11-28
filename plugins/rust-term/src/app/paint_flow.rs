@@ -80,10 +80,7 @@ impl Terminal {
         let pane = tab.pane_mut();
         let bw = area.w - 2.0 * PAD_SIDE;
         let cmd_cols = (((bw - 2.0 * BLOCK_X - MARK_COL - CMD_RESERVE) / cell.0).floor().max(8.0)) as usize;
-        let rows = {
-            let term = pane.term.lock().unwrap_or_else(|e| e.into_inner());
-            pane.flow.rows(&pane.blocks, &term, &home)
-        };
+        let rows = pane.rows(&home);
         let (items, total) = layout::layout(&rows, &Metrics { lh: cell.1, cmd_cols });
         let mut sc = std::mem::take(&mut pane.flow.scroll);
         sc.set_extent(total, area.h);
@@ -102,10 +99,10 @@ impl Terminal {
         let ready = pane.ready();
         let view_y = sc.offset(f.now);
         let visible: Vec<usize> = (0..items.len()).filter(|&i| items[i].head.unwrap_or(items[i].top) + 40.0 >= view_y - 40.0 && items[i].top <= view_y + area.h + 40.0).collect();
-        // the lines in view, copied under the lock for as short as it takes
-        let shots: Vec<Vec<Option<Vec<Cell>>>> = {
+        // the lines in view, copied under the lock for as short as it takes, and the shape of the cursor a program may show in its block
+        let (shape, shots): (u8, Vec<Vec<Option<Vec<Cell>>>>) = {
             let term = pane.term.lock().unwrap_or_else(|e| e.into_inner());
-            visible
+            let shots = visible
                 .iter()
                 .map(|&i| {
                     let (it, r) = (&items[i], &rows[items[i].row]);
@@ -116,7 +113,8 @@ impl Terminal {
                         })
                         .collect()
                 })
-                .collect()
+                .collect();
+            (term.cursor_shape(), shots)
         };
         self.geo.keys = visible.iter().map(|&i| rows[items[i].row].key).collect();
 
@@ -133,7 +131,7 @@ impl Terminal {
                 let (it, r) = (&items[i], &rows[items[i].row]);
                 let id0 = ID_BLOCK + 8 * vi as Id;
                 let rect = Rect::new(area.x + PAD_SIDE, view.at(it.top), bw, it.h);
-                me.paint_block(c, f, view.r, rect, it, r, id0, sel == Some(r.key), &shots[vi], &profile, (cell, px), view.at(it.head.unwrap_or(0.0)));
+                me.paint_block(c, f, view.r, rect, it, r, id0, sel == Some(r.key), &shots[vi], &profile, (cell, px, shape), view.at(it.head.unwrap_or(0.0)));
             }
         });
         self.tabs[a].flow.scroll = sc;
@@ -160,8 +158,8 @@ impl Terminal {
 
     /// One block. `rect` is the block's, `head_y` where its folder line is (when it has one).
     #[allow(clippy::too_many_arguments)] // the frame, where, what, which items, and how it is drawn
-    fn paint_block(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, clip: Rect, rect: Rect, it: &layout::Item, r: &Row, id0: Id, selected: bool, lines: &[Option<Vec<Cell>>], profile: &Profile, font: ((f32, f32), f32), head_y: f32) {
-        let (cell, px) = font;
+    fn paint_block(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, clip: Rect, rect: Rect, it: &layout::Item, r: &Row, id0: Id, selected: bool, lines: &[Option<Vec<Cell>>], profile: &Profile, font: ((f32, f32), f32, u8), head_y: f32) {
+        let (cell, px, shape) = font;
         if it.head.is_some() {
             Self::paint_head(c, r, rect.x + BLOCK_X, head_y, rect.w - 2.0 * BLOCK_X);
         }
@@ -176,17 +174,12 @@ impl Terminal {
         let tail_font = Font::new(12.0, 400).tabular();
         let tail = r.tail();
         let tw = c.measure(&tail, tail_font).ceil();
-        let left;
         let running = r.state == State::Running;
         let kbd_cell = c.mono_cell(11.0, 1.0);
         let kbd_w = kbd_cell.0 * 6.0 + 12.0;
         let pill = pill_of(r);
         let pill_w = pill.as_ref().map(|(t, ..)| c.measure(t, Font::new(12.0, 500)).ceil() + 7.0 + 11.0 + 5.0 + 7.0);
-        if running {
-            left = right - kbd_w - 8.0 - c.measure("Running", Font::new(12.0, 400)).ceil() - 8.0 - 13.0;
-        } else {
-            left = right - tw - pill_w.map_or(0.0, |w| w + 8.0);
-        }
+        let left = if running { right - kbd_w - 8.0 - c.measure("Running", Font::new(12.0, 400)).ceil() - 8.0 - 13.0 } else { right - tw - pill_w.map_or(0.0, |w| w + 8.0) };
         // the buttons stand left of that, shown while the block is under the pointer or selected
         let acts_x = left - 10.0 - 3.0 * 26.0 - 2.0 * 2.0;
         let seen = hot.hover.max(f32::from(selected));
@@ -258,8 +251,19 @@ impl Terminal {
         let base = rect.y + (it.out_top() - it.top);
         for (k, l) in lines.iter().enumerate() {
             if let Some(cells) = l {
+                super::grid::paint_backgrounds(c, cells, text_x, base + k as f32 * cell.1, cell);
                 self.paint_row(c, cells, text_x, base + k as f32 * cell.1, cell);
             }
+        }
+        if let Some((line, col)) = r.cursor
+            && line >= r.first
+            && ((line - r.first) as usize) < it.shown
+        {
+            let k = (line - r.first) as usize;
+            let blank = Cell { ch: ' ', width: 1, pen: Default::default() };
+            let under = lines.get(k).and_then(Option::as_ref).and_then(|l| l.get(col)).copied().unwrap_or(blank);
+            let cr = Rect::new(text_x + col as f32 * cell.0, base + k as f32 * cell.1, cell.0 * f32::from(under.width.max(1)), cell.1);
+            self.paint_cursor(c, f, cr, shape, &under, cell);
         }
         if running {
             f.due(f.now + 120);

@@ -7,7 +7,7 @@ use winrust_ui::widgets::overlay::MenuItem;
 use winrust_ui::widgets::scroll::{self, bar_id};
 
 use super::actions::Action;
-use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS};
+use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_DEMO, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS};
 use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, TAG_PICKER, Terminal};
 
 /// What a render opens before it takes the picture (the shell picker of the design).
@@ -15,6 +15,8 @@ use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, TAG_PICKER, Terminal};
 pub enum Hook {
     None,
     Picker,
+    /// The menu of the second block.
+    BlockMenu,
 }
 
 impl Terminal {
@@ -53,7 +55,11 @@ impl App for Terminal {
     }
 
     fn demo_clicks(&self) -> Vec<Id> {
-        if self.hook == Hook::Picker { vec![ID_PICKER] } else { Vec::new() }
+        match self.hook {
+            Hook::None => Vec::new(),
+            Hook::Picker => vec![ID_PICKER],
+            Hook::BlockMenu => vec![ID_DEMO],
+        }
     }
 
     fn down(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
@@ -154,6 +160,11 @@ impl App for Terminal {
             self.run(Action::NewTab(None), cx);
         } else if id == ID_PICKER && b == Button::Left {
             self.open_picker(cx);
+        } else if id == ID_DEMO && self.hook == Hook::BlockMenu {
+            // where a right click on the second block's command row would be
+            if let Some(key) = self.rows_now().get(1).map(|r| r.key) {
+                self.block_menu(key, Rect::new(760.0, 372.0, 1.0, 1.0), cx);
+            }
         }
     }
 

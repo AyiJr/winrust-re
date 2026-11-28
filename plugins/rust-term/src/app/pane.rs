@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use super::backend::{Backend, Profile, Shell, Wake};
 use super::composer::Composer;
-use super::flow::{self, Changes, Ctx, Flow};
+use super::flow::{self, Changes, Ctx, Flow, Row, State};
 use super::select::Selection;
 use crate::vt::blocks::Blocks;
 use crate::vt::term::Term;
@@ -205,6 +205,23 @@ impl Pane {
         u32::try_from(self.dirty.load(Ordering::SeqCst)).ok().filter(|n| *n > 0)
     }
 
+    /// The blocks as the block view shows them (`Flow::rows`). A shell that ended took its last command with it: that block got no end
+    /// mark, and ends with the shell's code.
+    #[must_use]
+    pub fn rows(&self, home: &str) -> Vec<Row> {
+        let mut rows = {
+            let term = self.term.lock().unwrap_or_else(|e| e.into_inner());
+            self.flow.rows(&self.blocks, &term, home, self.takeover && self.exit.is_none())
+        };
+        if let Some(code) = self.exit {
+            for r in rows.iter_mut().filter(|r| r.state == State::Running) {
+                r.state = if code == 0 { State::Ok } else { State::Failed(i32::try_from(code).unwrap_or(i32::MAX)) };
+                r.cursor = None;
+            }
+        }
+        rows
+    }
+
     /// The command that is running, when the shell's integration said one started and has not said it ended.
     #[must_use]
     pub fn running(&self) -> Option<String> {
@@ -227,17 +244,22 @@ impl Pane {
         self.shell.is_some() && self.exit.is_none() && self.blocks.list().is_empty() && now.saturating_sub(self.started_ms) < INTEGRATION_WAIT_MS
     }
 
-    /// The pane shows the live grid, as a classic terminal does: the shell is not one that wrote our marks, or it ended or did not
-    /// start (the grid says why), or a full-screen program is up, or the running command is used by typing to it.
+    /// The pane shows the live grid, as a classic terminal does: the shell did not start (the grid says why), or a full-screen program
+    /// is up, or the shell is not one that wrote our marks (once it has had the time to), or it ended before it wrote any. A program
+    /// that is used by typing to it (a REPL, ssh) stays in its block, which shows the cursor and takes the keys.
     #[must_use]
     pub fn live(&self, now: u64) -> bool {
-        if self.failed.is_some() || self.exit.is_some() || self.takeover {
+        if self.failed.is_some() {
             return true;
         }
         if self.term.lock().unwrap_or_else(|e| e.into_inner()).grid().is_alt() {
             return true;
         }
-        self.shell.is_some() && self.blocks.list().is_empty() && now.saturating_sub(self.started_ms) >= INTEGRATION_WAIT_MS
+        let integrated = !self.blocks.list().is_empty();
+        if self.exit.is_some() {
+            return !integrated;
+        }
+        self.shell.is_some() && !integrated && now.saturating_sub(self.started_ms) >= INTEGRATION_WAIT_MS
     }
 
     /// The line the live grid starts at while a command runs: its output, so that the prompt and the echoed command above it are not

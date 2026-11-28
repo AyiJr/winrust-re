@@ -45,6 +45,23 @@ pub(super) fn plain(c: char) -> bool {
     matches!(c, '\u{20}'..='\u{58f}' | '\u{2000}'..='\u{206f}' | '\u{2190}'..='\u{21ff}' | '\u{2500}'..='\u{259f}')
 }
 
+/// The backgrounds of a row of cells at `y` (the cells that have one), merged into runs.
+pub(super) fn paint_backgrounds(c: &mut Canvas<'_>, cells: &[Cell], x0: f32, y: f32, cell: (f32, f32)) {
+    let mut col = 0;
+    while col < cells.len() {
+        let Some(bg) = look_of(&cells[col]).bg else {
+            col += 1;
+            continue;
+        };
+        let mut end = col + 1;
+        while end < cells.len() && look_of(&cells[end]).bg == Some(bg) {
+            end += 1;
+        }
+        c.fill(Rect::new(x0 + col as f32 * cell.0, y, (end - col) as f32 * cell.0, cell.1), 0.0, bg);
+        col = end;
+    }
+}
+
 /// What decides that two cells are written in one run.
 type RunKey = (Rgba, bool, bool, bool, bool);
 
@@ -90,20 +107,7 @@ impl Terminal {
             for (r, cells) in shot.lines.iter().enumerate() {
                 let y = view.y + r as f32 * cell.1;
                 let abs = shot.top + r as u64;
-                // backgrounds, merged into runs
-                let mut col = 0;
-                while col < cells.len() {
-                    let Some(bg) = look_of(&cells[col]).bg else {
-                        col += 1;
-                        continue;
-                    };
-                    let mut end = col + 1;
-                    while end < cells.len() && look_of(&cells[end]).bg == Some(bg) {
-                        end += 1;
-                    }
-                    c.fill(Rect::new(view.x + col as f32 * cell.0, y, (end - col) as f32 * cell.0, cell.1), 0.0, bg);
-                    col = end;
-                }
+                paint_backgrounds(c, cells, view.x, y, cell);
                 // the selection
                 if let Some(span) = shot.span
                     && abs >= span.0.line
@@ -123,7 +127,7 @@ impl Terminal {
             let blank = Cell { ch: ' ', width: 1, pen: Default::default() };
             let under = shot.lines.get(cr).and_then(|l| l.get(cc)).copied().unwrap_or(blank);
             let r = Rect::new(view.x + cc as f32 * cell.0, view.y + cr as f32 * cell.1, cell.0 * f32::from(under.width.max(1)), cell.1);
-            self.paint_cursor(c, f, r, shot.shape, &under);
+            self.paint_cursor(c, f, r, shot.shape, &under, cell);
         }
         self.paint_bar(c, f, view);
     }
@@ -194,8 +198,10 @@ impl Terminal {
     }
 
     /// The cursor in its shape, steady or blinking (it blinks for a while after the last key or output, then stays on: a window left
-    /// alone draws no frames at all), hollow while the window is not the active one.
-    fn paint_cursor(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect, shape: u8, under: &Cell) {
+    /// alone draws no frames at all), hollow while the window is not the active one. `cell` is the grid's the cursor is on (the live
+    /// grid's or a block's).
+    #[allow(clippy::too_many_arguments)] // where, which shape, over what, on which grid
+    pub(super) fn paint_cursor(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect, shape: u8, under: &Cell, cell: (f32, f32)) {
         f.mo.hits.caret = Some(r);
         let acc = accent();
         if !f.active() {
@@ -225,7 +231,7 @@ impl Terminal {
                 if under.ch != ' ' && under.ch != '\0' {
                     let mut s = String::new();
                     s.push(under.ch);
-                    c.mono_text(&s, r.x, r.y, self.geo.cell, self.px, under.pen.flags.contains(Flags::BOLD), false, winrust_ui::widgets::look::ON_ACCENT);
+                    c.mono_text(&s, r.x, r.y, cell, self.px, under.pen.flags.contains(Flags::BOLD), false, winrust_ui::widgets::look::ON_ACCENT);
                 }
             }
         }

@@ -1,15 +1,20 @@
-//! WinRust Terminal: a window of `winrust-ui` in the Obsidian design (Terminal.v2.html) on the terminal core of this crate: tabs in the
-//! caption, a grid painted with DirectWrite, a strip under it that says what the session is.
+//! WinRust Terminal: a window of `winrust-ui` in the Obsidian design (Terminal.v2.html) on the terminal core of this crate. A pane is a
+//! list of command blocks and a composer under them: a command is written in the composer, sent to the shell, and comes back as a block
+//! (the shell's own prompt and echo are never shown). A full-screen program, a shell without our integration, and one that did not start
+//! show the live grid instead.
 //!
-//! * `model`: the state and what a key, a click or a message does to it, with no window; `tab`: one session and its view; `select`: the
-//!   mouse selection; `input`: keys and the mouse as a program reads them; `actions`: what the shortcuts ask for;
-//! * `draw` and `grid`: painting; `look`: the colours; `events`: the window's side (`winrust-ui`'s `App`);
-//! * `backend`: what touches the machine; `live`: the real one, `shells`: finding the shells; `demo`: the made-up machine of the design
-//!   and the states `--render` shows.
+//! * `model`: the state and what a key, a click or a message does to it, with no window; `tab`: a tab's panes; `pane`: one session and
+//!   what the window keeps for it; `select`: the mouse selection of the live grid; `input`: keys and the mouse as a program reads them;
+//!   `actions`: what the shortcuts ask for;
+//! * the block view: `flow` (the blocks as they are shown), `layout` (where they go), `compose` (what the keys and clicks do to it),
+//!   `composer` (the input line, its history and popup), `complete` (Tab), `suggest` ("Did you mean");
+//! * painting: `draw` (the frame and the caption), `paint_flow`, `paint_composer`, `paint_text`, `grid` (the live grid and the cells of
+//!   the output), `boxes`; `look`: the colours; `events`: the window's side (`winrust-ui`'s `App`);
+//! * `backend`: what touches the machine; `live`: the real one, `shells`: finding the shells; `demo`: the made-up machine of the design,
+//!   `states`: the design's states that `--render` shows, driven through the composer.
 //!
-//! Next steps have their places: the command palette and the find bar are `Action`s and an overlay painted after `paint_grid`; the actions
-//! of a block (copy command, copy output, run again) are drawn at the right end of its command row (`paint_blocks`) from
-//! `Tab::blocks`; the settings are the fields of `Terminal` that the keys already change (`px`, `default`).
+//! Next steps have their places: the command palette and the find bar are `Action`s and overlays painted after the flow; split panes are
+//! more `Pane`s in a `Tab`; the settings are the fields of `Terminal` that the keys already change (`px`, `default`).
 pub mod actions;
 pub mod backend;
 pub mod boxes;

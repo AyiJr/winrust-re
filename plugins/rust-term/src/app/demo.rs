@@ -6,12 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use winrust_ui::core::App;
-use winrust_ui::frame::Cx;
 
 use super::backend::{Backend, Entry, Kind, Profile, Shell, Spawn, Wake};
-use super::events::Hook;
-use super::model::Terminal;
-use super::select::{Pos, Selection};
 use crate::vt::term::Term;
 
 /// What was done to a made-up session.

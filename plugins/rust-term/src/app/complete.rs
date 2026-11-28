@@ -234,8 +234,9 @@ mod tests {
 
     #[test]
     fn the_common_prefix_ignores_case_and_stops_at_a_character() {
+        // the prefix is no longer than what was typed (the rows differ right after it), whatever case each row writes it in
         let v = complete("cat C", &known(), &fs(), &here());
-        assert_eq!(common_prefix(&v), "cat C");
+        assert!(common_prefix(&v).eq_ignore_ascii_case("cat C"));
         let v = complete("cat Cargo.", &known(), &fs(), &here());
         assert_eq!(common_prefix(&v), "cat Cargo.");
         assert_eq!(common_prefix(&[]), "");

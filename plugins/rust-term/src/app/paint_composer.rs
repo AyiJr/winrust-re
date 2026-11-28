@@ -38,6 +38,12 @@ struct Card {
     waiting: Option<String>,
     starting: bool,
     blocks: usize,
+    /// A block is selected (Enter runs it again).
+    selected: bool,
+    /// The running command has the keys (what is typed goes to it).
+    takeover: bool,
+    /// The shell ended, with this code.
+    ended: Option<u32>,
 }
 
 impl Terminal {
@@ -45,10 +51,7 @@ impl Terminal {
     pub fn paint_composer(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect) {
         let be_now = self.be.now_ms();
         let Some(tab) = self.tabs.get(self.active) else { return };
-        let blocks = {
-            let term = tab.term.lock().unwrap_or_else(|e| e.into_inner());
-            tab.flow.rows(&tab.blocks, &term, &self.home).len()
-        };
+        let blocks = tab.rows(&self.home).len();
         let cwd = tab.cwd.clone().or_else(|| tab.folder.as_ref().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default();
         let wsl = tab.profile.kind == Shell::Wsl;
         let tf = &tab.composer.tf;
@@ -66,6 +69,9 @@ impl Terminal {
             waiting: tab.running(),
             starting: tab.starting(be_now),
             blocks,
+            selected: tab.flow.sel.is_some(),
+            takeover: tab.takeover,
+            ended: tab.exit,
         };
         if k.starting {
             let left = super::pane::INTEGRATION_WAIT_MS.saturating_sub(be_now.saturating_sub(tab.started_ms));
@@ -102,8 +108,15 @@ impl Terminal {
         let mono = c.mono_cell(11.5, 1.0);
         let mut x = chip_r.x + chip_r.w + 8.0;
         let right = row1.x + row1.w;
-        let hint = if k.waiting.is_some() || k.pop.is_some() {
+        let typing_to = k.waiting.as_deref().filter(|_| k.takeover).map(|cmd| format!("Typing goes to {}", cmd.split_whitespace().next().unwrap_or(cmd)));
+        let hint = if k.ended.is_some() {
+            "Ctrl+Shift+W closes the tab"
+        } else if let Some(t) = typing_to.as_deref() {
+            t
+        } else if k.waiting.is_some() || k.pop.is_some() {
             ""
+        } else if k.selected && k.text.is_empty() {
+            "Enter runs it again \u{b7} Esc lets go"
         } else if k.ghost.is_some() {
             "\u{2192} accepts the suggestion"
         } else if !k.text.is_empty() {
@@ -154,7 +167,10 @@ impl Terminal {
         let x0 = input.x - off as f32 * cell.0;
         c.clipped(input, |c| {
             if k.text.is_empty() {
-                let ph = if let Some(cmd) = &k.waiting {
+                let ph = if let Some(code) = k.ended {
+                    let how = if code == 0 { String::new() } else { format!(" with exit {code}") };
+                    format!("{} ended{how} \u{b7} Enter starts it again", k.profile.name)
+                } else if let Some(cmd) = &k.waiting {
                     format!("Waiting for {cmd} to finish")
                 } else if k.starting {
                     format!("Starting {}\u{2026}", k.profile.name)

@@ -62,6 +62,9 @@ pub struct Row {
     pub warns: usize,
     pub open: bool,
     pub sug: Option<String>,
+    /// The program's cursor (a line and a column) while the block runs and has the keys: it is drawn in the block, where the program
+    /// is waiting for what is typed.
+    pub cursor: Option<(u64, usize)>,
 }
 
 impl Row {
@@ -70,11 +73,17 @@ impl Row {
         (self.end - self.first) as usize
     }
 
+    /// Whether the output is long enough to be cut: a block that runs never is, so that what it writes now stays in view.
+    #[must_use]
+    pub fn collapsible(&self) -> bool {
+        self.lines() > COLLAPSE_AT && self.state != State::Running
+    }
+
     /// How many lines are drawn, and how many the button hides.
     #[must_use]
     pub fn shown(&self) -> (usize, usize) {
         let n = self.lines();
-        if n > COLLAPSE_AT && !self.open { (COLLAPSED, n - COLLAPSED) } else { (n, 0) }
+        if self.collapsible() && !self.open { (COLLAPSED, n - COLLAPSED) } else { (n, 0) }
     }
 
     /// `4.2 s · 17:22`: how long it took (when that was a second or more) and when it started.
@@ -126,7 +135,7 @@ impl Default for Flow {
 #[must_use]
 pub fn disk_path(p: &str) -> String {
     match p.strip_prefix("/mnt/") {
-        Some(rest) if rest.len() >= 1 && rest.as_bytes().get(1).is_none_or(|b| *b == b'/') => {
+        Some(rest) if !rest.is_empty() && rest.as_bytes().get(1).is_none_or(|b| *b == b'/') => {
             let (d, tail) = rest.split_at(1);
             format!("{}:{}", d.to_uppercase(), if tail.is_empty() { "\\".to_owned() } else { tail.replace('/', "\\") })
         }
@@ -228,14 +237,15 @@ impl Flow {
         self.sel = None;
     }
 
-    /// The blocks as they are shown, the oldest first. `home` is the user's folder, written `~`.
+    /// The blocks as they are shown, the oldest first. `home` is the user's folder, written `~`. `takeover`: the running block has
+    /// the keys (a program that is used by typing to it), so its output runs down to the cursor's line, blank or not, and the cursor
+    /// is shown in it.
     #[must_use]
-    pub fn rows(&self, blocks: &Blocks, term: &Term, home: &str) -> Vec<Row> {
+    pub fn rows(&self, blocks: &Blocks, term: &Term, home: &str, takeover: bool) -> Vec<Row> {
         let mut out: Vec<Row> = Vec::new();
-        let live_end = {
-            let (cr, _) = term.grid().cursor();
-            (term.end_line().saturating_sub(term.grid().rows() as u64) + cr as u64 + 1).min(term.end_line())
-        };
+        let (cr, cc) = term.grid().cursor();
+        let cursor_line = term.end_line().saturating_sub(term.grid().rows() as u64) + cr as u64;
+        let live_end = (cursor_line + 1).min(term.end_line());
         for b in blocks.list() {
             let Some(start) = b.output.map(|_| Self::start_of(term, b)) else { continue };
             if b.prompt < self.hidden_before {
@@ -243,7 +253,8 @@ impl Flow {
             }
             let Some(m) = self.meta.get(&b.prompt) else { continue };
             let running = b.running();
-            let end = trimmed(term, start, b.end.unwrap_or(live_end).max(start));
+            let live = running && takeover;
+            let end = if live { live_end.max(start) } else { trimmed(term, start, b.end.unwrap_or(live_end).max(start)) };
             let state = if running {
                 State::Running
             } else {
@@ -268,6 +279,7 @@ impl Flow {
                 warns: m.warns,
                 open: m.open,
                 sug: m.sug.clone(),
+                cursor: (live && term.cursor_visible() && cursor_line >= start).then_some((cursor_line, cc)),
             });
             let last = out.len() - 1;
             out[last].header = Some(here);
@@ -342,7 +354,7 @@ mod tests {
             self.feed(&format!("\x1b]133;D;{code}{BEL}"));
         }
         fn rows(&self) -> Vec<Row> {
-            self.flow.rows(&self.blocks, &self.term, r"C:\Users\me")
+            self.flow.rows(&self.blocks, &self.term, r"C:\Users\me", false)
         }
         fn text(&self, r: &Row) -> String {
             text_of(&self.term, r.first, r.end)

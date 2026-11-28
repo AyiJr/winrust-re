@@ -32,6 +32,8 @@ pub const ID_START: Id = 8_900;
 pub const ID_POP: Id = 9_000;
 pub const ID_NEWTAB: Id = 300;
 pub const ID_PICKER: Id = 301;
+/// A hidden item that a render clicks to open what its state shows (`Hook`).
+pub const ID_DEMO: Id = 302;
 pub const ID_TAB: Id = 400;
 pub const ID_TAB_X: Id = 500;
 pub const MAX_TABS: usize = 64;
@@ -107,6 +109,9 @@ impl Terminal {
             self.paint_composer(c, f, Rect::new(0.0, CAPTION_H, w, h - CAPTION_H));
         }
         self.paint_caption(c, f, w);
+        if self.hook == super::events::Hook::BlockMenu {
+            f.item(ID_DEMO, Rect::new(0.0, 0.0, 1.0, 1.0));
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------

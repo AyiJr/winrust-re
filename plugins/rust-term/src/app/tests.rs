@@ -7,7 +7,8 @@ use winrust_ui::frame::{Button, Cx, Req};
 use winrust_ui::gfx::Rect;
 
 use super::actions::Action;
-use super::demo::{Fake, HOME, build, prompt};
+use super::demo::{Fake, HOME, build};
+use super::states::prompt;
 use super::input::*;
 use super::model::*;
 
@@ -21,7 +22,16 @@ struct T {
 }
 
 impl T {
+    /// A tab whose shell wrote none of the marks of the shell integration: once the wait for them is over, the pane is the classic
+    /// live grid, and what is typed goes to the shell as it is typed.
     fn new() -> Self {
+        let me = Self::blocks();
+        me.fake.tick(super::pane::INTEGRATION_WAIT_MS);
+        me
+    }
+
+    /// A tab that has just been opened: its shell has not shown its first prompt yet.
+    fn blocks() -> Self {
         let fake = Fake::new();
         let mut t = Terminal::new(fake.clone(), (1160.0, 740.0));
         t.open_tab(None, Some(PathBuf::from(HOME)), &mut Cx::default());
