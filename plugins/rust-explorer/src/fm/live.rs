@@ -403,7 +403,9 @@ fn drives() -> Vec<DriveInfo> {
             let (mut free, mut total) = (0u64, 0u64);
             let cap = GetDiskFreeSpaceExW(rootw.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0 && total > 0;
             let removable = ty == 2;
-            let base = if !name.is_empty() {
+            // a fixed disk is a hard disk when its volume says seeking costs time (the copier asks the same), else a flash disk
+            let kind = if removable { DriveKind::Usb } else if crate::jobs::seek_penalty(std::path::Path::new(&root)) { DriveKind::Hdd } else { DriveKind::Ssd };
+            let base =if !name.is_empty() {
                 name
             } else if removable {
                 t!("USB-накопитель", "USB Drive", ja: "USB ドライブ", pt: "Unidade USB", zh: "USB 驱动器").into()
@@ -413,7 +415,7 @@ fn drives() -> Vec<DriveInfo> {
             out.push(DriveInfo {
                 root: PathBuf::from(root),
                 label: format!("{base} ({letter}:)"),
-                kind: if removable { DriveKind::Usb } else { DriveKind::Ssd },
+                kind,
                 fs,
                 total: if cap { total } else { 0 },
                 free: if cap { free } else { 0 },

@@ -27,6 +27,16 @@ use super::{
 };
 use crate::{Hist, Row};
 
+/// The order of the drive kinds in the This PC list's Type column: the disks of the machine first, then what is plugged in or shared.
+fn kind_rank(k: look::DriveKind) -> u8 {
+    match k {
+        look::DriveKind::Ssd => 0,
+        look::DriveKind::Hdd => 1,
+        look::DriveKind::Usb => 2,
+        look::DriveKind::Net => 3,
+    }
+}
+
 /// How many bytes of pixels the window keeps of the pictures it was given (about 1,800 thumbnails of 96 pixels, or 190 of 256); the
 /// pictures used longest ago go first.
 const THUMB_BUDGET: usize = 48 << 20;
@@ -558,6 +568,10 @@ impl Fm {
             }
         }
         self.set_rows(rows);
+        // This PC is read in drive letter order: the sort the header shows (size, free space, type) is applied, as a folder's is
+        if self.at_pc() && self.sort != (0, true) {
+            self.resort(cx);
+        }
         if !names.is_empty() {
             self.select_names(&names);
             // what was picked is gone (deleted, renamed): the item that took its place is picked, the last one's neighbour before it
@@ -780,7 +794,8 @@ impl Fm {
                 let o = match col {
                     1 => a.1.free.cmp(&b.1.free),
                     3 => a.1.total.cmp(&b.1.total),
-                    2 => a.1.label.cmp(&b.1.label),
+                    // the column shows the kind of the drive ("Local disk · SSD"), so it sorts by that, the label breaking ties
+                    2 => kind_rank(a.1.kind).cmp(&kind_rank(b.1.kind)).then_with(|| a.1.label.cmp(&b.1.label)),
                     _ => a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()),
                 };
                 if asc { o } else { o.reverse() }

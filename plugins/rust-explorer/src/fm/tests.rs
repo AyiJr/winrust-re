@@ -858,6 +858,22 @@ fn this_pc_sorts_its_drives_and_has_the_drives_menu() {
 }
 
 #[test]
+fn this_pc_keeps_the_sort_of_the_header_when_it_is_read_again_and_sorts_the_type_column_by_kind() {
+    let mut t = T::new("this-pc");
+    t.fm.set_sort(1, false, &mut Cx::default()); // free space, the most first
+    assert_eq!(t.names(), [r"D:\", r"C:\", r"Z:\", r"E:\"]);
+    let d = t.fm.dir.clone();
+    t.fm.load(d, false, true, &mut Cx::default()); // the window reads This PC again (F5, a USB stick arrives)
+    assert_eq!(t.names(), [r"D:\", r"C:\", r"Z:\", r"E:\"], "the arrow in the header still describes the order");
+    assert!(t.fm.drives.iter().map(|d| d.root.clone()).eq(t.fm.rows.iter().map(|r| PathBuf::from(&r.name))), "drives and rows in step");
+    // the Type column shows the kind, so it sorts by it: SSD, HDD, USB, network
+    t.fm.set_sort(2, true, &mut Cx::default());
+    assert_eq!(t.names(), [r"C:\", r"D:\", r"E:\", r"Z:\"]);
+    t.fm.set_sort(2, false, &mut Cx::default());
+    assert_eq!(t.names(), [r"Z:\", r"E:\", r"D:\", r"C:\"]);
+}
+
+#[test]
 fn the_first_listing_of_a_window_does_not_slide_but_the_next_ones_do() {
     let mut t = T::new("folder");
     assert!(!t.fm.nav_fresh && t.fm.nav_at == 0);

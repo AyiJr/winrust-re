@@ -164,7 +164,7 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
 // ---------- copying ----------
 
 /// Whether the volume of `p` is a spinning disk (seeking costs time: copy one file at a time there).
-fn seek_penalty(p: &Path) -> bool {
+pub fn seek_penalty(p: &Path) -> bool {
     use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
     let Some(letter) = p.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic()) else { return false };
     let dev: Vec<u16> = format!(r"\\.\{letter}:").encode_utf16().chain([0]).collect();
