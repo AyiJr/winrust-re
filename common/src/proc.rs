@@ -310,12 +310,17 @@ pub fn spawn_as_user(exe: &std::path::Path, args: &[String]) -> std::io::Result<
     }
 }
 
+/// `%SystemRoot%\explorer.exe`: never a bare name (PATH) and not a hardcoded `C:\Windows`.
+pub fn system_explorer() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe")
+}
+
 /// Starts Explorer as the shell with the user's normal token. An elevated caller (the bar, WinRust Settings) must not hand Explorer
 /// its admin rights: [`spawn_as_user`] gives it the full normal token of rs-shell. Under the `runas /trustlevel` token it is a shell
 /// that never shows a Store app (Settings stays a blue splash, its window cloaked): only the last resort.
 pub fn start_shell_explorer() -> std::io::Result<()> {
     use std::{os::windows::process::CommandExt, process::Command};
-    let explorer = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe");
+    let explorer = system_explorer();
     let explorer = explorer.as_path();
     if !elevated() {
         return Command::new(explorer).spawn().map(|_| ());

@@ -229,7 +229,7 @@ fn run(uri: &str) {
     };
     // through explorer.exe: the page opens with the user's normal token even when this process is elevated
     for _ in 0..2 {
-        let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
+        let _ = Command::new(proc::system_explorer()).arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
         sleep(Duration::from_secs(1));
         raise();
