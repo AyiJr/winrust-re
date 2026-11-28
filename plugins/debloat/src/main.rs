@@ -596,6 +596,7 @@ fn undo(g: Group) -> Result<(), String> {
 }
 
 fn main() {
+    winrust_common::crash::install("debloat"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     winrust_common::utf8_console();
     let args: Vec<String> = env::args().skip(1).collect();
     let group = match args.iter().find(|a| !a.starts_with("--")) {

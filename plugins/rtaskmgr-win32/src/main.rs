@@ -92,6 +92,7 @@ fn render_language(args: &[String]) {
 }
 
 fn main() {
+    winrust_common::crash::install("rtaskmgr"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // The renders, the benchmark and the self-tests come first of all: they run on made-up data, take no rights, and never read or
     // change this computer.
@@ -140,15 +141,16 @@ fn main() {
     }
     let ifeo = sys::taskmgr_args(&args); // Some = started in place of taskmgr.exe
     // We stand in for the system's task manager: if we fall, Ctrl+Shift+Esc must not be left without an answer.
-    // (panic = "abort" calls this hook first anyway.)
+    // (panic = "abort" calls this hook first anyway.) The shared hook (crash::install, first thing in main) has written the message
+    // to %LOCALAPPDATA%\WinRust\crash.log by then; this runs after it, with the task manager's own log kept as it was.
     let fallback_args = ifeo.clone().unwrap_or_default();
-    std::panic::set_hook(Box::new(move |info| {
+    winrust_common::crash::on_crash(move |info| {
         let dir = store::dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("crash.log"), format!("{info}
 {}", std::backtrace::Backtrace::force_capture()));
         sys::start_real_taskmgr(&fallback_args, true);
-    }));
+    });
     let hidden = args.iter().any(|a| a == "--tray") || (sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok()); // started at sign-in: straight to the tray
 
     store::trim_history(10_080);

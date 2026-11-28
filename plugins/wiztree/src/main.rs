@@ -29,6 +29,7 @@ use winrust_ui::core::place_path;
 use winrust_ui::window::{quit, run, Options};
 
 fn main() {
+    winrust_common::crash::install("wiztree"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = std::env::args().skip(1).collect();
     // renders, benchmarks and self-tests never ask for rights and never read a drive: they run on made-up ones
     if let Some(code) = check::cli(&args).or_else(|| winrust_ui::render::cli(&args, demo::demo, &demo::STATES)) {
