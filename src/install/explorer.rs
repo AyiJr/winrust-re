@@ -104,6 +104,11 @@ fn restore_service_trim() -> Result<(), String> {
     let mut restored = false;
     let mut errors = Vec::new();
     for (backup, key, value, _) in trim_settings() {
+        // a service that a Windows update has removed since has nothing to restore (the write would fail to open its key, and
+        // every retry with it: the shell hand-back must not hang on that)
+        if backup != SPLIT_VALUE && matches!(trim_read((&key, value)), Ok(None)) {
+            continue;
+        }
         match restore((&key, value), (RX_STATE, backup), trim_read, trim_write) {
             Ok(saved) => restored |= saved,
             Err(e) => errors.push(e),
@@ -195,7 +200,8 @@ pub(crate) fn rx_install() -> Result<(), String> {
 }
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {
-    restore_service_trim()?;
+    // a service that would not go back must not stop the shell from coming back: its error is reported below, with the files kept
+    let services = restore_service_trim();
     // Windows may restart its shell again; our hooks off; then the shell back, unelevated, only if none is running
     let back = reg_dword(RX_STATE, "AutoRestartShell").unwrap_or(1);
     let r = run("reg", &["add", WINLOGON_KEY, "/v", "AutoRestartShell", "/t", "REG_DWORD", "/d", &back.to_string(), "/f"]);
@@ -213,11 +219,10 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
     }
-    let _ = run("powershell", &["-NoProfile", "-Command", r#"if (-not (Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { $_.CommandLine -match '(?i)explorer\.exe"?(\s+/NoUACCheck)?\s*$' })) { runas /trustlevel:0x20000 C:\Windows\explorer.exe }"#]);
-    // The shell is handed back either way. A failed AutoRestartShell write or folder import keeps the folder (it is what marks the
+    let _ = run("powershell", &["-NoProfile", "-Command", r#"if (-not (Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { $_.CommandLine -match '(?i)explorer\.exe"?(\s+/NoUACCheck)?\s*$' })) { runas /trustlevel:0x20000 C:\Windows\explorer.exe }"#]);    // The shell is handed back either way. A failed AutoRestartShell write, folder import or service restore keeps the folder (it is what marks the
     // plugin installed, and it holds the .reg backups) and the saved state, so the uninstall can be repeated: deleting them would
     // lose the other file manager's verbs for good and leave Windows' shell recovery switched off.
-    if let Err(e) = r {
+    for e in [r, services].into_iter().filter_map(Result::err).rev() {
         failed.insert(0, e);
     }
     if !failed.is_empty() {
