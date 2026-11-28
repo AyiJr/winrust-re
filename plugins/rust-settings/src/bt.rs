@@ -34,6 +34,8 @@ pub struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { bt: None, air: None, paired: vec![], nearby: vec![], scanning: false, note: String::new() });
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// (kind, name, was on) of every radio when airplane mode was switched on here: leaving it turns on only those that were on.
+static BEFORE_AIR: Mutex<Vec<(i32, String, bool)>> = Mutex::new(vec![]);
 
 pub fn state() -> State {
     STATE.lock().map(|s| s.clone()).unwrap_or_default()
@@ -96,11 +98,24 @@ pub fn set_bluetooth(on: bool, done: impl FnOnce() + Send + 'static) {
 }
 
 pub fn set_airplane(on: bool, done: impl FnOnce() + Send + 'static) {
-    // airplane mode: everything off; back from it: Wi-Fi and Bluetooth on (the radios that have a switch of their own)
+    // airplane mode: everything off; back from it: Wi-Fi and Bluetooth (the radios that have a switch of their own) on again, but
+    // not one that was off before (nothing is remembered when airplane mode came from elsewhere: then both go on)
     std::thread::spawn(move || {
-        for r in radios() {
+        let key = |r: &Radio| (r.Kind().map_or(-1, |k| k.0), r.Name().map(|n| n.to_string()).unwrap_or_default());
+        let rs = radios();
+        if on {
+            let now: Vec<_> = rs.iter().map(|r| (key(r), r.State().is_ok_and(|s| s == RadioState::On))).collect();
+            // a second switch-on with everything already off must not replace what was remembered
+            if now.iter().any(|(_, was_on)| *was_on) && let Ok(mut b) = BEFORE_AIR.lock() {
+                *b = now.into_iter().map(|((k, n), was_on)| (k, n, was_on)).collect();
+            }
+        }
+        let before = if on { vec![] } else { BEFORE_AIR.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default() };
+        for r in rs {
             let kind = r.Kind().ok();
-            if on || matches!(kind, Some(RadioKind::WiFi | RadioKind::Bluetooth)) {
+            let (k, n) = key(&r);
+            let was_off = before.iter().any(|(bk, bn, was_on)| *bk == k && *bn == n && !was_on);
+            if on || (matches!(kind, Some(RadioKind::WiFi | RadioKind::Bluetooth)) && !was_off) {
                 let _ = r.SetStateAsync(if on { RadioState::Off } else { RadioState::On }).and_then(|a| a.join());
             }
         }
