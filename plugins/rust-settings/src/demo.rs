@@ -800,9 +800,10 @@ impl Os for Demo {
         self.with(|s| s.wu.sched = Some(wu::plan((17, 46), sch).1));
         true
     }
-    fn wu_unschedule(&self) {
+    fn wu_unschedule(&self) -> bool {
         self.note("wu_unschedule");
         self.with(|s| s.wu.sched = None);
+        true
     }
     fn wu_admin(&self) -> bool {
         false

@@ -772,8 +772,12 @@ impl Settings {
             WuAct::RestartDlg => self.rd = Some(o.restart_apps()),
             WuAct::Sched => crate::wupage::flip_chips(),
             WuAct::Unsched => {
-                o.wu_unschedule();
-                self.say(t!("Запланированная перезагрузка отменена", "Scheduled restart cancelled"), cx);
+                if o.wu_unschedule() {
+                    self.say(t!("Запланированная перезагрузка отменена", "Scheduled restart cancelled"), cx);
+                } else {
+                    // `shutdown /a` failed: it may have run or been cancelled already, or it was refused; the page shows no schedule now
+                    self.say(t!("Windows не подтвердила отмену перезагрузки", "Windows did not confirm that the restart was cancelled"), cx);
+                }
             }
             WuAct::Details => crate::wupage::flip_details(),
         }

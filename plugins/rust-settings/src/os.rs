@@ -139,7 +139,8 @@ pub trait Os {
     fn wu_cancel(&self);
     /// Sets a restart for later (`shutdown /r /t`); false when Windows refused.
     fn wu_schedule(&self, s: wu::Sched) -> bool;
-    fn wu_unschedule(&self);
+    /// Whether Windows took the scheduled restart back (the page forgets the schedule either way).
+    fn wu_unschedule(&self) -> bool;
     /// This window runs with administrator rights.
     fn wu_admin(&self) -> bool;
     /// The apps with a window open now: what a restart would close.
@@ -479,8 +480,8 @@ impl Os for Live {
     fn wu_schedule(&self, s: wu::Sched) -> bool {
         wu::schedule(s)
     }
-    fn wu_unschedule(&self) {
-        wu::cancel_restart();
+    fn wu_unschedule(&self) -> bool {
+        wu::cancel_restart()
     }
     fn wu_admin(&self) -> bool {
         winrust_common::proc::elevated()
