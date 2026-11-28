@@ -55,20 +55,26 @@ fn parse_disabled(out: &str) -> std::collections::HashSet<String> {
 
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
-/// The exe a Run command line points at, %VARS% expanded; None when it is not an .exe we can tell apart (scripts, URIs).
-fn exe_path(cmd: &str) -> Option<String> {
+/// A Run command line as (exe, the rest of the line), %VARS% expanded in both; None when it is not an .exe we can tell apart
+/// (scripts, URIs).
+fn split_command(cmd: &str) -> Option<(String, String)> {
     let mut c = cmd.trim().to_string();
     while let Some(a) = c.find('%') {
         let b = c[a + 1..].find('%')?;
         let val = std::env::var(&c[a + 1..a + 1 + b]).ok()?;
         c = format!("{}{}{}", &c[..a], val, &c[a + b + 2..]);
     }
-    let path = match c.strip_prefix('"') {
-        Some(rest) => rest.split('"').next()?.to_string(),
+    let (path, rest) = match c.strip_prefix('"') {
+        Some(rest) => { let (p, r) = rest.split_once('"')?; (p.to_string(), r.to_string()) }
         // ASCII lowercase: Unicode lowercase can change a character's length (U+0130), and the offset is used on `c` itself
-        None => c[..c.to_ascii_lowercase().find(".exe")? + 4].to_string(),
+        None => { let end = c.to_ascii_lowercase().find(".exe")? + 4; (c[..end].to_string(), c[end..].to_string()) }
     };
-    path.to_lowercase().ends_with(".exe").then_some(path)
+    path.to_lowercase().ends_with(".exe").then(|| (path, rest.trim().to_string()))
+}
+
+/// The exe a Run command line points at, %VARS% expanded; None when it is not an .exe we can tell apart (scripts, URIs).
+fn exe_path(cmd: &str) -> Option<String> {
+    split_command(cmd).map(|(exe, _)| exe)
 }
 
 /// Everything the shell should start at logon (commands for `cmd /c start ""`).
@@ -236,7 +242,13 @@ fn run_shell() {
     let list = autostart();
     log(&format!("autostart: {} entries", list.len()));
     for c in list {
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+        // an .exe is started the way Explorer starts a Run value: CreateProcess on the exe, the rest of the line as its arguments.
+        // Through `cmd /c start` an unquoted path with spaces ran "C:\Program", and & or | in the value were commands for cmd.
+        // Shortcuts, scripts and anything else still go through start (Startup folder entries are quoted paths).
+        let r = match split_command(&c) {
+            Some((exe, rest)) => { let mut p = quiet(exe); if !rest.is_empty() { p.raw_arg(rest); } p.spawn() }
+            None => quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn(),
+        };
         log(&format!("start {c} -> {:?}", r.map(|_| ())));
     }
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
@@ -590,6 +602,11 @@ mod tests {
         assert_eq!(exe_path(r#""C:\a b\x.exe" --hidden"#).as_deref(), Some(r"C:\a b\x.exe"));
         assert_eq!(exe_path(r"C:\d\y.exe /background").as_deref(), Some(r"C:\d\y.exe"));
         assert_eq!(exe_path("script.bat"), None);
+        // the line is cut after the exe: the rest is the exe's arguments, and a path with spaces is not cut at the first space
+        assert_eq!(super::split_command(r#""C:\a b\x.exe" --hidden & calc"#), Some((r"C:\a b\x.exe".into(), "--hidden & calc".into())));
+        assert_eq!(super::split_command(r"C:\Program Files\Foo\app.exe /min"), Some((r"C:\Program Files\Foo\app.exe".into(), "/min".into())));
+        assert_eq!(super::split_command(r"C:\d\y.exe"), Some((r"C:\d\y.exe".into(), String::new())));
+        assert_eq!(super::split_command("cmd /c script.bat"), None);
         // a character whose lowercase is longer (İ) before the .exe must not shift the cut
         assert_eq!(exe_path("C:\\İİ\\z.EXE /x").as_deref(), Some("C:\\İİ\\z.EXE"));
         assert!(exe_path(r"%windir%\system32\z.exe").unwrap().to_lowercase().ends_with(r"system32\z.exe"));
