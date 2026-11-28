@@ -142,6 +142,13 @@ impl Stack {
         (&self.surf, &self.shade)
     }
 
+    /// The cards are gone from the screen: their window's picture and the shadow's (the cards' room plus the shadow's reach, a few
+    /// MB of video memory) are not kept while nothing shows. Every visible frame paints both again.
+    pub fn release_surfaces(&mut self) {
+        self.surf = Surface::composed();
+        self.shade = Surface::composed();
+    }
+
     /// The click region of the cards' window: outside the cards it lets the mouse through to what is under it.
     #[must_use]
     pub fn shape(&self) -> &[Rgn] {
@@ -631,6 +638,9 @@ impl Host {
                 ShowWindow(self.wnd, SW_HIDE);
                 ShowWindow(self.shade, SW_HIDE);
             }
+            self.stack.release_surfaces();
+            gfx::commit();
+            gfx::trim();
         }
         crate::pacing::set(self.wnd as isize, shown.busy);
         // pop-ups that only wait for their time need a look now and then, not a frame per refresh
