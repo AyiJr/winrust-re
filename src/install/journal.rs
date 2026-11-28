@@ -40,8 +40,17 @@ impl Journal {
 
     fn entries(&self) -> Result<Vec<Entry>, String> {
         let path = self.0.display();
-        let text = fs::read_to_string(&self.0).map_err(|e| format!("{path}: {e}"))?;
-        i18n::journal::parse_all(&text)
+        let mut text = fs::read_to_string(&self.0).map_err(|e| format!("{path}: {e}"))?;
+        // a torn last line (a cut while it was written: its change was never made) goes to <journal>.bad, so that it neither blocks
+        // the restore of the lines before it nor gets glued to the next one appended
+        if let Ok((_, Some(tail))) = i18n::journal::split_torn_tail(&text) {
+            let (tail, keep) = (tail.to_string(), text.len() - tail.len());
+            let bad = self.0.with_extension("txt.bad");
+            let kept = fs::OpenOptions::new().create(true).append(true).open(&bad).and_then(|mut f| writeln!(f, "{tail}").and_then(|_| f.sync_all()));
+            kept.and_then(|_| fs::write(&self.0, &text[..keep])).map_err(|e| format!("{path}: {e}"))?;
+            log(&format!("journal {path}: an incomplete last line was set aside in {}", bad.display()));
+            text.truncate(keep);
+        }        i18n::journal::parse_all(&text)
             .map_err(|line| tf!("{path}: повреждена строка журнала {line}", "{path}: invalid journal record on line {line}", ja: "{path}: {line} 行目のジャーナル レコードが無効です", pt: "{path}: registro de diário inválido na linha {line}", zh: "{path}：第 {line} 行的日志记录无效"))
     }
 
