@@ -1179,6 +1179,7 @@ fn names_dates_and_times_of_the_new_pages_read_well() {
     assert_eq!(more::app_name("C:#Program Files#Discord#discord.exe"), "Discord");
     assert_eq!(more::app_name("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), "Windows Terminal");
     assert_eq!(more::app_name("Chrome"), "Chrome");
+    assert_eq!(more::app_name("\u{5FAE}\u{4FE1}"), "\u{5FAE}\u{4FE1}", "6 bytes of 3-byte characters: no slice inside a character");
     assert_eq!(more::fmt_date("dd.MM.yyyy", 2026, 11, 7), "07.11.2026");
     assert_eq!(more::fmt_date("M/d/yy", 2026, 11, 7), "11/7/26");
     assert_eq!(more::fmt_date("yyyy-MM-dd", 2026, 1, 27), "2026-01-27");

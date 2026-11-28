@@ -321,7 +321,8 @@ fn lower_first(s: &str) -> String {
 pub fn app_name(id: &str) -> String {
     let s = id.split('!').next().unwrap_or(id);
     let s = s.rsplit(['\\', '#', '/']).next().unwrap_or(s);
-    let s = if s.len() > 4 && s[s.len() - 4..].eq_ignore_ascii_case(".exe") { &s[..s.len() - 4] } else { s };
+    // `get`: the byte four from the end of a name in 3-byte characters is not a character boundary
+    let s = if s.len() > 4 && s.get(s.len() - 4..).is_some_and(|x| x.eq_ignore_ascii_case(".exe")) { &s[..s.len() - 4] } else { s };
     let s = s.split('_').next().unwrap_or(s);
     // "electron.app.Foo" is Foo, "im.riot.app" is riot: the last part that is not just a word of the packaging
     let s = if s.contains('.') { s.rsplit('.').find(|p| !p.is_empty() && !["app", "desktop", "exe", "application", "client", "win", "windows"].contains(&p.to_lowercase().as_str())).unwrap_or(s) } else { s };
