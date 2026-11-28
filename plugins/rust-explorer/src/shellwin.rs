@@ -58,7 +58,9 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> { s.encode_wide().chain([0]).collect() 
 
 /// The folder's ID lists the way callers build them. `SHParseDisplayName` gives a known folder (Downloads, Pictures...) as the
 /// known folder; `ILCreateFromPath`, and so Chromium (Brave, Chrome, Edge) and Telegram, as This PC > D: > Downloads. The shell's
-/// window list matches only the exact form, so a folder whose two forms differ is registered under both; other folders have one.
+/// window list matches only the exact form, so a folder whose forms differ is registered under each; other folders have one.
+/// A third form is what the desktop `IShellFolder` makes of the name with a trailing separator, which is how Chromium parses a
+/// folder and which Windows can spell differently from both of the others (#203: Chrome's "Show in folder" waited ~19 s).
 fn pidl_forms(dir: &Path) -> Vec<*mut ITEMIDLIST> {
     let w = wide(dir.as_os_str());
     let mut v = Vec::new();
@@ -70,6 +72,16 @@ fn pidl_forms(dir: &Path) -> Vec<*mut ITEMIDLIST> {
         let fs = ILCreateFromPathW(PCWSTR(w.as_ptr()));
         if !fs.is_null() {
             if v.iter().any(|p| ILIsEqual(*p, fs).as_bool()) { ILFree(Some(fs)); } else { v.push(fs); }
+        }
+        let mut with_separator = dir.to_path_buf();
+        with_separator.push("");
+        let mut name = wide(with_separator.as_os_str());
+        let mut desktop = std::ptr::null_mut();
+        let parsed = SHGetDesktopFolder().and_then(|f| f.ParseDisplayName(
+            HWND::default(), None::<&IBindCtx>, PWSTR(name.as_mut_ptr()), None, &mut desktop, std::ptr::null_mut(),
+        ));
+        if parsed.is_ok() && !desktop.is_null() {
+            if v.iter().any(|p| ILIsEqual(*p, desktop).as_bool()) { ILFree(Some(desktop)); } else { v.push(desktop); }
         }
     }
     v
@@ -83,8 +95,8 @@ fn add(hwnd: isize, dir: &Path, resident: bool) -> Result<()> {
         let me: IWebBrowser2 = Browser { hwnd, dir: if resident { dir.to_string_lossy().into_owned() } else { String::new() }, resident }.into();
         let disp = me.cast::<IDispatch>()?;
         let forms = pidl_forms(dir);
-        // a live window keeps an entry for each form whatever it shows now: the next folder may have two
-        let n = if resident { forms.len().max(1) } else { 2 };
+        // a live window keeps an entry for each form whatever it shows now: the next folder may have up to three
+        let n = if resident { forms.len().max(1) } else { 3 };
         for form in 0..n {
             let cookie = match sw.Register(&disp, hwnd as i32, SWC_BROWSER) { Ok(c) => c, Err(e) => { free_forms(forms); return Err(e) } };
             if let Some(v) = forms.get(form).or(forms.first()).and_then(|p| variant(*p)) {
