@@ -394,13 +394,42 @@ fn open_str(what: &str) {
     unsafe { crate::open(&crate::wide(what)) };
 }
 
-/// Runs a command the way the Run box does: environment variables expanded, a bare name looked up on PATH.
+/// The program and the arguments of what was typed (`exists`: whether a path is there), as the Run box splits it: a quoted program
+/// ends at its closing quote; a target with a scheme ("ms-settings:", a URL) or one that exists whole is not split; otherwise the
+/// shortest start that is a program (with or without ".exe") is it, so `C:\Program Files\x\y.exe /s` works unquoted; else the first word.
+fn split_command(cmd: &str, exists: impl Fn(&str) -> bool) -> (String, String) {
+    let s = cmd.trim();
+    if let Some(rest) = s.strip_prefix('"') {
+        return match rest.split_once('"') {
+            Some((exe, args)) => (exe.to_string(), args.trim().to_string()),
+            None => (rest.to_string(), String::new()),
+        };
+    }
+    let scheme = s.split_once(':').is_some_and(|(k, _)| k.len() > 1 && k.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    if scheme || exists(s) {
+        return (s.to_string(), String::new());
+    }
+    let spaces: Vec<usize> = s.match_indices(' ').map(|(i, _)| i).collect();
+    for &i in &spaces {
+        if exists(&s[..i]) || exists(&format!("{}.exe", &s[..i])) {
+            return (s[..i].to_string(), s[i + 1..].trim().to_string());
+        }
+    }
+    match spaces.first() {
+        Some(&i) => (s[..i].to_string(), s[i + 1..].trim().to_string()),
+        None => (s.to_string(), String::new()),
+    }
+}
+
+/// Runs a command the way the Run box does: environment variables expanded, a bare name looked up on PATH, the arguments passed on.
 fn run_command(cmd: &str, admin: bool) {
     // SAFETY: shell calls with NUL-terminated strings.
     unsafe {
-        let target = crate::resolve_cmd(cmd);
-        if admin {
-            crate::ShellExecuteW(crate::null_mut(), crate::wide("runas").as_ptr(), crate::wide(&target).as_ptr(), crate::null(), crate::null(), crate::SW_SHOWNORMAL);
+        let (exe, args) = split_command(&crate::expand_env(cmd), |p| std::path::Path::new(p).exists());
+        let target = crate::resolve_cmd(&exe);
+        if !args.is_empty() || admin {
+            let params = crate::wide(&args);
+            crate::ShellExecuteW(crate::null_mut(), crate::wide(if admin { "runas" } else { "open" }).as_ptr(), crate::wide(&target).as_ptr(), if args.is_empty() { crate::null() } else { params.as_ptr() }, crate::null(), crate::SW_SHOWNORMAL);
         } else {
             crate::open(&crate::wide(&target));
         }
@@ -675,6 +704,20 @@ impl Content for SearchPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_command_is_split_into_the_program_and_its_arguments() {
+        let there = |p: &str| matches!(p, r"C:\Program Files\x\y.exe" | r"C:\a b\c");
+        let sp = |s: &str| split_command(s, there);
+        assert_eq!(sp(r"notepad C:\a.txt"), ("notepad".into(), r"C:\a.txt".into()));
+        assert_eq!(sp("cmd"), ("cmd".into(), String::new()));
+        assert_eq!(sp(r#""C:\Program Files\x\y.exe" /s -q"#), (r"C:\Program Files\x\y.exe".into(), "/s -q".into()));
+        assert_eq!(sp(r"C:\Program Files\x\y.exe /s"), (r"C:\Program Files\x\y.exe".into(), "/s".into()));
+        assert_eq!(sp(r"C:\a b\c"), (r"C:\a b\c".into(), String::new()), "an existing path is whole");
+        assert_eq!(sp("ms-settings:network-wifi"), ("ms-settings:network-wifi".into(), String::new()));
+        assert_eq!(sp("https://example.test/a b"), ("https://example.test/a b".into(), String::new()));
+        assert_eq!(sp("  ping  -n 1 localhost "), ("ping".into(), "-n 1 localhost".into()));
+    }
 
     #[test]
     fn an_empty_field_lists_commands_and_recent_files_and_a_miss_offers_to_run_what_was_typed() {
