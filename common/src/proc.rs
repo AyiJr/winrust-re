@@ -66,8 +66,12 @@ pub fn exe_name(pid: u32) -> Option<String> {
         let (mut b, mut n) = ([0u16; 520], 520u32);
         let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0;
         CloseHandle(h);
+        // On failure `n` is not a length (a path longer than the buffer sets it to the size needed): never slice with it then.
+        if !ok || n as usize > b.len() {
+            return None;
+        }
         let path = String::from_utf16_lossy(&b[..n as usize]);
-        ok.then(|| path.rsplit('\\').next().unwrap_or("").to_string())
+        Some(path.rsplit('\\').next().unwrap_or("").to_string())
     }
 }
 
@@ -97,10 +101,12 @@ pub fn cmdline(pid: u32) -> Option<String> {
             if !read(params + 0x70, us.as_mut_ptr().cast(), 16) {
                 return None;
             }
-            let len = u16::from_le_bytes([us[0], us[1]]) as usize;
+            // The length is the target's own word (a u16, so at most 64 KB): rounded down to whole characters, or an odd one would
+            // make the read one byte longer than the buffer.
+            let len = (u16::from_le_bytes([us[0], us[1]]) & !1) as usize;
             let buf = usize::from_le_bytes(us[8..16].try_into().ok()?);
             let mut w = vec![0u16; len / 2];
-            if !read(buf, w.as_mut_ptr().cast(), len) {
+            if len != 0 && !read(buf, w.as_mut_ptr().cast(), len) {
                 return None;
             }
             Some(String::from_utf16_lossy(&w))
