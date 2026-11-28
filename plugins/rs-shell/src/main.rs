@@ -283,7 +283,8 @@ fn supervise() {
             if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing
                 let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
-                let _ = quiet("explorer.exe").spawn();
+                // %SystemRoot%\explorer.exe, not whatever "explorer.exe" a folder earlier on PATH supplies
+                let _ = winrust_common::proc::start_shell_explorer();
                 std::process::exit(0);
             }
             misses = 0;
