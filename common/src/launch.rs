@@ -6,8 +6,10 @@
 //! a folder window and Windows never starts the program. That is why "Terminal" in the Win+X menu opened the file manager,
 //! and why the installer's own "start it now" steps started nothing at all.
 //!
-//! [`program`] starts those the way Explorer would, with the same restricted token (`runas /trustlevel:0x20000`, the trick
-//! the rest of WinRust uses for a normal-rights child) and ShellExecuteW as the last resort.
+//! [`program`] starts those the way Explorer would. From an elevated caller (the bar and the installer run as admin) the
+//! program gets the session's own token, borrowed from sihost.exe (or Explorer), so it can still ask UAC for more and is
+//! never started with the caller's admin rights; if that token cannot be had, nothing is started rather than something
+//! elevated. Other callers use the restricted token of `runas /trustlevel:0x20000` and ShellExecuteW as the last resort.
 
 use std::process::Command;
 
@@ -55,12 +57,108 @@ pub fn program(target: &str) -> bool {
     if target.is_empty() {
         return false;
     }
-    if matches!(ext_of(target).as_str(), "exe" | "com" | "scr")
-        && Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok()
-    {
+    let exe_like = matches!(ext_of(target).as_str(), "exe" | "com" | "scr");
+    if elevated() {
+        // ShellExecuteW and CreateProcess would hand the program this process's admin token (a .bat or .msc from the Start menu
+        // would run as administrator): only a token borrowed from the session, or runas's restricted one, is acceptable
+        if target.contains('"') {
+            return false;
+        }
+        let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\cmd.exe");
+        let line = if exe_like { format!("\"{target}\"") } else { format!("\"{}\" /c start \"\" \"{target}\"", cmd.display()) };
+        return as_session_user(&line) || (exe_like && Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok());
+    }
+    if exe_like && Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok() {
         return true;
     }
     shell_execute(target)
+}
+
+/// This process really has admin rights: the Administrators group is on. The "basic user" token says it is elevated too (High
+/// integrity), but there the group is deny-only and what it starts is not elevated.
+fn elevated() -> bool {
+    // SAFETY: no arguments.
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+/// Starts `cmdline` with the token of this session's shell host (sihost.exe, always there and never elevated; Explorer when it is
+/// missing): the token a program started from the desktop gets. Needs an elevated caller (CreateProcessWithTokenW wants
+/// SeImpersonatePrivilege). False when nothing was started.
+fn as_session_user(cmdline: &str) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary},
+        System::{
+            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+            RemoteDesktop::ProcessIdToSessionId,
+            Threading::{CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW},
+        },
+    };
+    const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // SAFETY: plain Win32 calls; every handle opened here is closed, the buffers outlive the calls that use them.
+    unsafe {
+        let mut mine = 0u32;
+        ProcessIdToSessionId(std::process::id(), &mut mine);
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap as isize == -1 {
+            return false;
+        }
+        let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+        pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut donors: Vec<(u8, u32)> = vec![]; // (rank, pid): sihost first; only this session's, another one is another user's
+        let mut more = Process32FirstW(snap, &mut pe) != 0;
+        while more {
+            let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+            let rank = match String::from_utf16_lossy(&pe.szExeFile[..len]).to_lowercase().as_str() {
+                "sihost.exe" => Some(0),
+                "explorer.exe" => Some(1),
+                _ => None,
+            };
+            let mut s = u32::MAX;
+            if let Some(r) = rank
+                && ProcessIdToSessionId(pe.th32ProcessID, &mut s) != 0
+                && s == mine
+            {
+                donors.push((r, pe.th32ProcessID));
+            }
+            more = Process32NextW(snap, &mut pe) != 0;
+        }
+        CloseHandle(snap);
+        donors.sort();
+        let dir = std::env::var("USERPROFILE").map(|d| wide(&d)).unwrap_or_else(|_| vec![0]);
+        for (_, pid) in donors {
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if p.is_null() {
+                continue;
+            }
+            let (mut tok, mut prim): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let got = OpenProcessToken(p, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &mut tok) != 0;
+            CloseHandle(p);
+            if !got {
+                continue;
+            }
+            let dup = DuplicateTokenEx(tok, MAXIMUM_ALLOWED, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
+            CloseHandle(tok);
+            if !dup {
+                continue;
+            }
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let mut cmd = wide(cmdline);
+            // the helper cmd.exe of a `start` line must not flash a console; a program with a console of its own makes one
+            let flags = CREATE_UNICODE_ENVIRONMENT | if cmdline.contains("/c start") { CREATE_NO_WINDOW } else { 0 };
+            let ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), flags, std::ptr::null(), dir.as_ptr(), &si, &mut pi) != 0;
+            CloseHandle(prim);
+            if ok {
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// The shell's own "open" association: the last resort, and the normal way for `.msc` / `.cpl` / `.bat`.
