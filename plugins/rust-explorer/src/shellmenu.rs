@@ -552,6 +552,16 @@ thread_local! {
 }
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
+/// The number of a new menu session. The window lets the bar's answer message through UIPI (the bar may run elevated), so any process
+/// that can post to the window could send "run item 0x8004" with the number of the open menu: a counter from 1 is found in a few
+/// thousand posts. The number is a random one (a hash with a per-process random key), never 0.
+fn new_session() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(NEXT.fetch_add(1, Relaxed));
+    ((h.finish() >> 16) as u32).max(1)
+}
+
 impl Live {
     /// What the worker has said since: (handle, items) for the bar.
     fn drain(&mut self) -> Vec<(u32, Vec<ShellItem>)> {
@@ -641,7 +651,7 @@ fn offer_now(hw: *mut c_void, dir: &Path, paths: &[PathBuf], key_at: Option<(i32
     if crate::desk() { flags |= rq::DESKTOP; } else { flags |= rq::TAB; }
     if one { flags |= rq::CAN_RENAME; }
     if one && paths[0].is_dir() && crate::ui::pins().contains(&paths[0]) { flags |= rq::PINNED; }
-    let id = NEXT.fetch_add(1, Relaxed);
+    let id = new_session();
     let req = Request { session: id, at, flags, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), items };
     // kept before the bar is asked: its first message back can come while it is still answering
     SESSION.set(Some(Live { id, dir: dir.to_path_buf(), paths: paths.to_vec(), worker, late }));
@@ -844,6 +854,16 @@ pub(crate) fn act_with(w: &dyn Win, hw: *mut c_void, wp: usize, lp: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_session_numbers_cannot_be_counted_up_to() {
+        let ids: Vec<u32> = (0..200).map(|_| new_session()).collect();
+        assert!(ids.iter().all(|&i| i != 0));
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "no two menus share a number");
+        assert!(ids.windows(2).any(|w| w[1] != w[0].wrapping_add(1)), "not a counter");
+        assert!(ids.iter().any(|&i| i > 1 << 24), "spread over the whole range, not a small number");
+    }
 
     #[test]
     fn a_submenu_that_is_still_filling_is_told_when_it_has_something_and_when_it_changes() {
