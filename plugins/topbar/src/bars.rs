@@ -434,6 +434,10 @@ unsafe fn destroy(b: &Rc<BarCx>, monitor_alive: bool) {
     }
     DestroyWindow(b.shadow);
     DestroyWindow(b.hwnd);
+    // their DirectComposition targets (and click regions) go with them: the handle values are handed out again
+    for w in [b.shadow, b.hwnd] {
+        ui::gfx::forget_window(ui::panel::whwnd(w));
+    }
 }
 
 /// The window of a bar that is not the main one was destroyed.

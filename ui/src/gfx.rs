@@ -500,6 +500,9 @@ impl Surface {
         let Some(dev) = current_dev().filter(|d| d.epoch == c.epoch) else { return false };
         let key = hwnd.0 as isize;
         let mut targets = dev.targets.borrow_mut();
+        if !targets.contains_key(&key) {
+            prune_targets(&mut targets);
+        }
         let tgt = match targets.entry(key) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => match make_target(&dev, hwnd) {
@@ -535,6 +538,9 @@ impl Surface {
         let Some(dev) = current_dev().filter(|d| d.epoch == c.epoch) else { return false };
         let key = hwnd.0 as isize;
         let mut targets = dev.targets.borrow_mut();
+        if !targets.contains_key(&key) {
+            prune_targets(&mut targets);
+        }
         let tgt = match targets.entry(key) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => match make_target(&dev, hwnd) {
@@ -915,6 +921,26 @@ pub fn through(hwnd: HWND) {
     }
 }
 
+/// A window of ours is being destroyed: its DirectComposition target (with its visual) and its click region are let go. The
+/// cache is keyed by the handle value, which the system hands out again, so an entry left behind would be found by the next
+/// window with that value, which would then show another window's visual. Call it from `WM_DESTROY` (or after `DestroyWindow`).
+pub fn forget_window(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    if let Some(d) = current_dev()
+        && let Ok(mut targets) = d.targets.try_borrow_mut()
+    {
+        targets.remove(&key);
+    }
+    let _ = SHAPES.try_with(|m| m.try_borrow_mut().map(|mut m| m.remove(&key)));
+}
+
+/// Drops the targets of windows that are gone without having said so (a safety net for a destroy path that does not call
+/// [`forget_window`]); done when a new target is made, which is rare.
+fn prune_targets(targets: &mut HashMap<isize, Tgt>) {
+    // SAFETY: IsWindow only asks whether a handle value is a window.
+    targets.retain(|&k, _| unsafe { IsWindow(Some(HWND(k as *mut _))).as_bool() });
+}
+
 fn make_target(dev: &Dev, hwnd: HWND) -> Result<Tgt> {
     let dc = dev.dcomp.as_ref().ok_or_else(|| windows::core::Error::from(E_FAIL))?;
     // SAFETY: a target on our own window and a visual that is its root.
@@ -1126,6 +1152,9 @@ pub struct Gfx {
     /// list scrolled past a moment ago is still there, and what is in use is never dropped all at once.
     layouts: HashMap<LayoutKey, IDWriteTextLayout1>,
     layouts_old: HashMap<LayoutKey, IDWriteTextLayout1>,
+    /// How many layouts a generation holds. A layout costs ~18 KB of private memory whatever its text, so a renderer that draws
+    /// a few hundred strings a frame (the bar's) is given a budget far under the default, which is made for long lists.
+    layout_budget: usize,
     /// The built-in Inter, when the system can use it.
     inter: Option<(IDWriteFactory6, IDWriteFontCollection2)>,
     face: &'static str,
@@ -1146,6 +1175,7 @@ impl Gfx {
             formats: HashMap::new(),
             layouts: HashMap::new(),
             layouts_old: HashMap::new(),
+            layout_budget: LAYOUTS_PER_GENERATION,
             inter: s.inter.clone(),
             face: s.face,
             scale,
@@ -1156,6 +1186,20 @@ impl Gfx {
     #[must_use]
     pub const fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// How many text layouts one generation of the cache holds (two generations are kept, see `layouts`). It must cover the
+    /// strings one frame draws and measures: below that every frame makes layouts again. The default is made for lists of
+    /// thousands of rows; a renderer of small panels is better with a few hundred.
+    pub fn set_layout_budget(&mut self, per_generation: usize) {
+        self.layout_budget = per_generation.max(1);
+    }
+
+    /// Lets go of the older generation of text layouts (what has not been asked for since the cache last turned over): a panel
+    /// that closed calls it, so what it showed once does not stay for the life of the process, while what it showed last, which
+    /// the next opening draws again, does.
+    pub fn shed_layouts(&mut self) {
+        self.layouts_old = HashMap::new();
     }
 
     /// The window moved to a screen of another DPI: the next frame is drawn at the new scale. What was made for the old one (the
@@ -1355,7 +1399,7 @@ impl Gfx {
 
     /// Keeps a layout in the younger generation; a full one becomes the older.
     fn remember(&mut self, key: LayoutKey, lay: IDWriteTextLayout1) {
-        if self.layouts.len() >= LAYOUTS_PER_GENERATION {
+        if self.layouts.len() >= self.layout_budget {
             self.layouts_old = std::mem::take(&mut self.layouts);
         }
         self.layouts.insert(key, lay);
@@ -2802,6 +2846,57 @@ mod tests {
         assert!(g.layouts.len() <= LAYOUTS_PER_GENERATION && g.layouts_old.len() <= LAYOUTS_PER_GENERATION, "two generations at most");
         // what has not been asked for since a whole generation went by is gone: the cache is bounded
         assert!(g.layouts.len() + g.layouts_old.len() <= 2 * LAYOUTS_PER_GENERATION);
+    }
+
+    #[test]
+    fn the_target_of_a_destroyed_window_does_not_stay_in_the_cache() {
+        let mut g = gfx();
+        if !compose_windows() {
+            return; // a machine without DirectComposition has no targets
+        }
+        let made = || {
+            // SAFETY: a window of the system's STATIC class, never shown, destroyed by the test.
+            unsafe { CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).expect("a window") }
+        };
+        let targets = || current_dev().expect("a device").targets.borrow().len();
+        let (a, b) = (made(), made());
+        let mut s = Surface::composed();
+        g.paint(&mut s, 64, 32, |c| c.fill(Rect::new(0.0, 0.0, 64.0, 32.0), 0.0, Rgba::hex(0x3366cc))).expect("a frame");
+        assert!(s.present(a, 0, 0, 255) && s.present(b, 0, 0, 255));
+        assert_eq!(targets(), 2);
+        forget_window(a);
+        assert_eq!(targets(), 1, "the window that said it was going has no target any more");
+        // a window destroyed without saying so is swept when the next target is made
+        // SAFETY: our own window.
+        unsafe { DestroyWindow(b).expect("destroyed") };
+        let c = made();
+        assert!(s.present(c, 0, 0, 255));
+        assert_eq!(targets(), 1, "only the live window's target is left (a reused handle value finds none of an old window's)");
+        // SAFETY: our own window.
+        unsafe { DestroyWindow(c).expect("destroyed") };
+        // SAFETY: our own window, never given a target again.
+        unsafe { DestroyWindow(a).expect("destroyed") };
+    }
+
+    #[test]
+    fn a_small_budget_bounds_the_layouts_and_a_closed_panel_sheds_the_older_generation() {
+        let mut g = gfx();
+        g.set_layout_budget(64);
+        let f = Font::new(13.0, 400);
+        let shown: Vec<String> = (0..40).map(|i| format!("shown {i}")).collect();
+        for round in 0..300 {
+            // what a panel shows at every frame, and a new string each time (a clock, a query, a month)
+            for s in &shown {
+                g.layout(s, f, 100.0, 20.0, Align::Start, false).expect("a layout");
+            }
+            g.layout(&format!("once {round}"), f, 100.0, 20.0, Align::Start, false).expect("a layout");
+        }
+        assert!(g.layouts.len() <= 64 && g.layouts_old.len() <= 64, "{} + {}", g.layouts.len(), g.layouts_old.len());
+        let kept = g.layout(&shown[0], f, 100.0, 20.0, Align::Start, false).expect("a layout");
+        g.shed_layouts();
+        assert!(g.layouts_old.is_empty());
+        let again = g.layout(&shown[0], f, 100.0, 20.0, Align::Start, false).expect("a layout");
+        assert!(again.as_raw() == kept.as_raw(), "the layout of the string shown last was not made again");
     }
 
     #[test]

@@ -825,8 +825,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             if let Some(h) = host {
                 // SAFETY: the shadow window is ours; the host's surfaces go off their visuals with it.
                 unsafe { DestroyWindow(h.shadow) };
+                let shadow = h.shadow;
                 drop(h);
+                // their DirectComposition targets go too (a handle value is handed out again)
+                gfx::forget_window(whwnd(shadow));
             }
+            gfx::forget_window(whwnd(hwnd));
             if HOSTS.with_borrow(HashMap::is_empty) {
                 // SAFETY: ends the message loop of this thread.
                 unsafe { PostQuitMessage(0) };
