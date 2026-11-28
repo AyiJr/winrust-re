@@ -84,8 +84,41 @@ fn stale_targets(name: &str, sha: &str) -> (Vec<PathBuf>, Vec<String>) {
     (stale, unreadable)
 }
 
+/// A machine-wide named mutex held while an update runs.
+struct OneAtATime(windows_sys::Win32::Foundation::HANDLE);
+
+impl OneAtATime {
+    /// None when another update holds it.
+    fn take() -> Option<Self> {
+        use windows_sys::Win32::{Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::CreateMutexW};
+        let name: Vec<u16> = r"Global\WinRust-autoupdate".encode_utf16().chain([0]).collect();
+        // SAFETY: a plain named mutex; the handle is closed on drop, or here when it is not ours.
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                return None;
+            }
+            Some(Self(h))
+        }
+    }
+}
+
+impl Drop for OneAtATime {
+    fn drop(&mut self) {
+        // SAFETY: closed once; the mutex goes away with its last handle.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
 pub(crate) fn autoupdate() -> Result<String, String> {
+    // One at a time: the daily task, a manual run and the respawn below would delete each other's download folder and interleave
+    // the renames of a swap (the failure that leaves an exe missing).
+    let Some(one) = OneAtATime::take() else { return Ok("another update is already running".into()) };
     sweep();
     let work = home().join("update"); // under Program Files: a normal user cannot swap a file between check and copy
     let _ = fs::remove_dir_all(&work);
@@ -100,6 +133,7 @@ pub(crate) fn autoupdate() -> Result<String, String> {
             Err(e) => log(&tf!("autoupdate: ОШИБКА {e}", "autoupdate: ERROR {e}", ja: "自動更新: エラー {e}", pt: "autoupdate: ERRO {e}", zh: "autoupdate: 错误 {e}")),
         }
     }
+    drop(one); // the respawned copy below takes it
     // a new WinRust.exe was swapped in: it brings its plugins now (from_self), not at the next daily run
     if r.as_ref().is_ok_and(|m| m.contains("WinRust.exe")) {
         let _ = std::process::Command::new(self_exe()).arg("autoupdate").spawn();
