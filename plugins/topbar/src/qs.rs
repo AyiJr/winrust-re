@@ -171,10 +171,11 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<NetInfo>, Opt
     }
     out.sort_by_key(|n| (!n.connected, -n.q));
     let (mut size, mut data) = (0u32, null_mut());
-    let conn = (WlanQueryInterface(h, g, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0).then(|| {
+    let conn = (WlanQueryInterface(h, g, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0 && !data.is_null() && size as usize >= size_of::<WLAN_CONNECTION_ATTRIBUTES>()).then(|| {
         let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
         let a = &at.wlanAssociationAttributes;
-        let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]).to_string();
+        // an SSID is at most 32 bytes: a length above that (a driver's mistake) must not slice past the array, which would end the bar
+        let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..(a.dot11Ssid.uSSIDLength as usize).min(32)]).to_string();
         let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
         WlanFreeMemory(data);
         c
