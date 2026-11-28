@@ -467,6 +467,10 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
 /// can be updated without admin. true = the user-folder shell took over (the loader must not run the shell logic as well).
 /// A missing copy or one that dies within 3 s (it started nothing yet) leaves false: the loader then does the job itself.
 fn bootstrap() -> bool {
+    // an elevated loader must not run a binary that a normal process can replace: the Program Files copy only
+    if winrust_common::proc::elevated() {
+        return false;
+    }
     let Ok(base) = std::env::var("LOCALAPPDATA") else { return false };
     let real = PathBuf::from(base).join(r"plugin-launcher\bin\rs-shell.exe");
     let me = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
