@@ -69,7 +69,7 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HICON, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOREDRAW, SWP_NOZORDER, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow,
+    CreateWindowExW, DestroyWindow, HICON, IsWindow, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOREDRAW, SWP_NOZORDER, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow,
     LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{HSTRING, IUnknown, Interface, Result, w};
@@ -1008,7 +1008,7 @@ pub fn shape(hwnd: HWND, parts: Option<&[Rgn]>) {
         return;
     }
     // SAFETY: regions are made here and handed to the window, which owns them from then on (freed again if it refuses).
-    unsafe {
+    let set = unsafe {
         let rgn = parts.as_deref().map(|p| {
             let mut acc = HRGN::default();
             for r in p {
@@ -1022,13 +1022,20 @@ pub fn shape(hwnd: HWND, parts: Option<&[Rgn]>) {
             }
             acc
         });
-        if SetWindowRgn(hwnd, rgn, false) == 0
-            && let Some(r) = rgn
-        {
+        let set = SetWindowRgn(hwnd, rgn, false) != 0;
+        if !set && let Some(r) = rgn {
             let _ = DeleteObject(r.into());
         }
-    }
-    SHAPES.with_borrow_mut(|m| m.insert(key, parts));
+        set
+    };
+    // Remembered only when the window took it (a refused shape is tried again at the next frame), and a window that is gone is
+    // forgotten: its handle value may come back for a new window, which must not be believed to be cut already.
+    SHAPES.with_borrow_mut(|m| {
+        m.retain(|&k, _| unsafe { IsWindow(Some(HWND(k as *mut _))).as_bool() });
+        if set {
+            m.insert(key, parts);
+        }
+    });
 }
 
 /// A baked picture that stays in the render target's memory: the blurred desktop behind a panel. It belongs to the device
