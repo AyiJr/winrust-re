@@ -103,7 +103,7 @@ Also in the box: **rs-shell** (keeps the session alive when Explorer is not the 
 
 - **Three shapes:** Classic (edge to edge), Floating (inset, rounded, with a shadow), Dock (a centred pill as wide as its buttons).
 - **Light, Dark or Auto** (follows Windows), five accents (blue, teal, lilac, amber, rose) or any colour you pick, the bar's opacity, and templates that save a whole look.
-- **The bar where you want it:** bottom, left or right edge; three sizes; auto-hide; buttons at the left end like Windows 10 or Start alone in the far left corner; pinned buttons reorder by dragging; a bar on every monitor, each showing that monitor's windows or all of them; Ctrl+Alt+T tiles the open windows.
+- **The bar where you want it:** bottom, left or right edge; three sizes; auto-hide; buttons at the left end like Windows 10 or Start alone in the far left corner; pinned buttons reorder by dragging; a bar on every monitor, each showing that monitor's windows or all of them; Ctrl+Alt+W tiles the open windows and Ctrl+Alt+T opens the Terminal.
 - **Animations** full, reduced or off. **Languages:** English, Русский, 日本語, Português (Brasil), 简体中文, switched live.
 
 Everything is behind the gear at the left end of the bar.

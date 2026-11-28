@@ -30,7 +30,38 @@ pub(crate) unsafe fn run_box() {
 
 /// Alt+Space is down (the hook swallowed it): its key repeat must not toggle the panel again.
 static ALT_SPACE_HELD: AtomicBool = AtomicBool::new(false);
+/// Ctrl+Alt+W / Ctrl+Alt+T was taken: its key repeat must not tile or open a terminal again, and its release is swallowed too.
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
+static TERM_KEY_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// What the hook's Ctrl+Alt keys ask the bar for: the `wp` of `TILE_WINDOWS`.
+pub(crate) const CTRL_ALT_W: WPARAM = 0;
+pub(crate) const CTRL_ALT_T: WPARAM = 1;
+
+/// The bar's Ctrl+Alt key that `vk` is with these modifiers down, None for any other. Only with the left Alt: AltGr reaches Windows as
+/// Ctrl + right Alt, and AltGr+W types "|" on a Hungarian keyboard.
+fn ctrl_alt_key(vk: u32, ctrl: bool, left_alt: bool, shift: bool, win: bool) -> Option<WPARAM> {
+    if !ctrl || !left_alt || shift || win {
+        return None;
+    }
+    match vk {
+        0x54 => Some(CTRL_ALT_T), // T
+        0x57 => Some(CTRL_ALT_W), // W
+        _ => None,
+    }
+}
+
+/// `TILE_WINDOWS`: Ctrl+Alt+W tiles the windows like the gear menu. Ctrl+Alt+T opens WinRust's terminal in the home folder, as the bar's
+/// menu does, and tiles as it did before the terminal existed when that is not installed.
+pub(crate) unsafe fn ctrl_alt(wp: WPARAM) {
+    if wp == CTRL_ALT_T && terminal_exe().is_some() {
+        // the key went to the hook, not to the window in front, so the bar may not be allowed to bring the new window up by itself
+        AllowSetForegroundWindow(ASFW_ANY);
+        open_terminal(None);
+    } else {
+        tile_windows();
+    }
+}
 
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -58,13 +89,14 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             // Win+Shift+S is our own screenshot picker (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
-            // Ctrl+Alt+T runs the same tiling action as the gear menu, once per key press
-            if k.vkCode == b'T' as u32 {
+            // Ctrl+Alt+T opens the terminal (as on Linux) and Ctrl+Alt+W runs the gear menu's tiling, each once per key press
+            if k.vkCode == b'T' as u32 || k.vkCode == b'W' as u32 {
+                let taken = if k.vkCode == b'T' as u32 { &TERM_KEY_DOWN } else { &TILE_KEY_DOWN };
                 if !down0 {
-                    if TILE_KEY_DOWN.swap(false, Relaxed) { return 1; }
-                } else if held(VK_CONTROL) && held(VK_MENU) && !held(VK_SHIFT) && !held(VK_LWIN) && !held(VK_RWIN) {
-                    if !TILE_KEY_DOWN.swap(true, Relaxed) {
-                        PostMessageW(BAR.load(Relaxed) as HWND, TILE_WINDOWS, 0, 0);
+                    if taken.swap(false, Relaxed) { return 1; }
+                } else if let Some(wp) = ctrl_alt_key(k.vkCode, held(VK_CONTROL), held(VK_LMENU), held(VK_SHIFT), held(VK_LWIN) || held(VK_RWIN)) {
+                    if !taken.swap(true, Relaxed) {
+                        PostMessageW(BAR.load(Relaxed) as HWND, TILE_WINDOWS, wp, 0);
                     }
                     return 1;
                 }
@@ -224,3 +256,23 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
 }
 
 // ---------- drawing ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_alt_t_is_the_terminal_and_ctrl_alt_w_the_tiling() {
+        assert_eq!(ctrl_alt_key(0x54, true, true, false, false), Some(CTRL_ALT_T));
+        assert_eq!(ctrl_alt_key(0x57, true, true, false, false), Some(CTRL_ALT_W));
+        assert_eq!(ctrl_alt_key(0x52, true, true, false, false), None, "only these two keys");
+    }
+
+    #[test]
+    fn altgr_shift_and_win_leave_the_keys_to_the_app() {
+        assert_eq!(ctrl_alt_key(0x57, true, false, false, false), None, "AltGr is Ctrl + right Alt: AltGr+W types | on a Hungarian keyboard");
+        assert_eq!(ctrl_alt_key(0x54, false, true, false, false), None);
+        assert_eq!(ctrl_alt_key(0x54, true, true, true, false), None);
+        assert_eq!(ctrl_alt_key(0x57, true, true, false, true), None);
+    }
+}

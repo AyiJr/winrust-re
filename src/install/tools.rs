@@ -1,8 +1,8 @@
-//! winrust-disk, photoview, rust-settings, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
+//! winrust-disk, photoview, rust-settings, rs-term, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
 use crate::*;
 use winrust_common::disk;
 
-// ---------- winrust-disk, photoview, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
+// ---------- winrust-disk, photoview, rs-term, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
 
 pub(crate) fn wz_dir() -> PathBuf {
     program_files().join(disk::NAME)
@@ -14,6 +14,12 @@ pub(crate) fn pv_dir() -> PathBuf {
 
 pub(crate) fn st_dir() -> PathBuf {
     program_files().join("rust-settings")
+}
+
+/// The terminal's folder. A contract: the bar's menus, its Ctrl+Alt+T, the desktop's and the file manager's "Open in Terminal" look
+/// for `rs-term\rs-term.exe` here and start it as `rs-term.exe -d <folder>`.
+pub(crate) fn term_dir() -> PathBuf {
+    program_files().join("rs-term")
 }
 
 pub(crate) fn pu_dir() -> PathBuf {
@@ -32,10 +38,15 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
         let dst = dir.join(exe);
         put(&d.join(exe), &dst)?;
         if let Some(n) = lnk {
-            soft(&tf!("ярлык «{n}» в меню Пуск не создан, поиск его не увидит", "Start menu shortcut '{n}' was not created, search will not find it", ja: "スタート メニューのショートカット '{n}' を作成できませんでした。検索で見つかりません", pt: "O atalho '{n}' do menu Iniciar não foi criado; a pesquisa não o encontrará", zh: "开始菜单快捷方式「{n}」未创建，搜索将找不到它"), shortcut(&start_lnk(n), &dst, ""));
+            start_shortcut(n, &dst);
         }
         Ok(())
     })
+}
+
+/// The Start menu shortcut `n` to `exe`; a failure is only a warning, the program itself is installed.
+fn start_shortcut(n: &str, exe: &Path) {
+    soft(&tf!("ярлык «{n}» в меню Пуск не создан, поиск его не увидит", "Start menu shortcut '{n}' was not created, search will not find it", ja: "スタート メニューのショートカット '{n}' を作成できませんでした。検索で見つかりません", pt: "O atalho '{n}' do menu Iniciar não foi criado; a pesquisa não o encontrará", zh: "开始菜单快捷方式「{n}」未创建，搜索将找不到它"), shortcut(&start_lnk(n), exe, ""));
 }
 
 /// A folder that cannot be removed (a locked exe) is an error: reporting "removed" would leave the tool installed, and it would show
@@ -73,6 +84,28 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
     let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WinRustNightLight", "/f"]);
     let _ = run("reg", &["delete", r"HKCU\Software\WinRust\NightLight", "/f"]);
     removed
+}
+
+pub(crate) const TERM_EXE: &str = "rs-term.exe";
+/// The terminal's Start menu shortcut, the name search and the bar's Start show it under.
+const TERM_LNK: &str = "Terminal";
+
+/// A first install copies the exe like the other tools. An update must not end the open terminals, as the other tools' kill would:
+/// the shells in them and whatever runs there would go with it. A running exe cannot be overwritten but can be renamed, so the copy
+/// in use is moved aside (`rs-term.exe.old`, removed by a later update) and the next window starts the new one.
+pub(crate) fn term_install() -> Result<(), String> {
+    let exe = term_dir().join(TERM_EXE);
+    if !exe.is_file() {
+        return tool_install(TERM_EXE, &term_dir(), Some(TERM_LNK));
+    }
+    with_payload(&[TERM_EXE], |d| swap_all(&d.join(TERM_EXE), std::slice::from_ref(&exe)))?;
+    start_shortcut(TERM_LNK, &exe); // made again: it may have been deleted since the first install
+    Ok(())
+}
+
+/// Removing it ends the open terminals: the folder cannot go while its exe runs.
+pub(crate) fn term_uninstall() -> Result<(), String> {
+    tool_remove(TERM_EXE, &term_dir(), Some(TERM_LNK))
 }
 
 /// Installing over a copy of the old name (`wiztree`) is the move: the new exe and the shortcut (it has the same name, so it is

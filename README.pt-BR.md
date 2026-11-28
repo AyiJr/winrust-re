@@ -103,7 +103,7 @@ Também incluídos: **rs-shell** (mantém a sessão ativa quando o Explorer não
 
 - **Três formas:** Clássica (de borda a borda), Flutuante (recuada, arredondada, com sombra), Dock (uma pílula centralizada, tão larga quanto os botões).
 - **Claro, Escuro ou Automático** (segue o Windows), cinco cores de destaque (azul, verde-azulado, lilás, âmbar, rosa) ou qualquer cor que você escolher, a opacidade da barra e modelos que salvam um visual completo.
-- **A barra onde você quiser:** borda inferior, esquerda ou direita; três tamanhos; ocultação automática; botões à esquerda, como no Windows 10, ou só o Iniciar no canto esquerdo; botões fixados são reordenados arrastando; uma barra em cada monitor, mostrando as janelas daquele monitor ou todas; Ctrl+Alt+T organiza as janelas abertas em mosaico.
+- **A barra onde você quiser:** borda inferior, esquerda ou direita; três tamanhos; ocultação automática; botões à esquerda, como no Windows 10, ou só o Iniciar no canto esquerdo; botões fixados são reordenados arrastando; uma barra em cada monitor, mostrando as janelas daquele monitor ou todas; Ctrl+Alt+W organiza as janelas abertas em mosaico e Ctrl+Alt+T abre o Terminal.
 - **Animações** completas, reduzidas ou desligadas. **Idiomas:** English, Русский, 日本語, Português (Brasil), 简体中文, trocados na hora.
 
 Tudo fica atrás da engrenagem no canto esquerdo da barra.

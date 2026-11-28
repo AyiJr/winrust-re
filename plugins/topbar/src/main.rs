@@ -136,7 +136,7 @@ static SWITCHING: AtomicBool = AtomicBool::new(false); // Alt+Tab switcher open 
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
-const TILE_WINDOWS: u32 = WM_APP + 23; // posted by the keyboard hook: Ctrl+Alt+T = the gear menu's "Tile the windows"
+const TILE_WINDOWS: u32 = WM_APP + 23; // posted by the keyboard hook: Ctrl+Alt+W = the gear menu's "Tile the windows", Ctrl+Alt+T = the terminal (run::ctrl_alt)
 const SYNC_BARS: u32 = WM_APP + 22; // posted by a bar when its monitor's scale changed: the main bar makes the bars match the monitors
 const WIN_NUM: u32 = WM_APP + 15; // posted by the keyboard hook: Win+1..9 (wp 0..8) = the n-th button of the bar
 const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our power-user menu (start_menu)
@@ -3068,7 +3068,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             SYNC_PENDING.set(false);
             bars::sync();
         }
-        TILE_WINDOWS => tile_windows(),
+        TILE_WINDOWS => run::ctrl_alt(wp),
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {

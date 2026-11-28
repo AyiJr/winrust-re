@@ -715,8 +715,15 @@ pub(crate) fn copy_paths_text(h: *mut c_void, paths: &[PathBuf]) {
     copy_paths(HWND(h), paths);
 }
 
+/// "Open in Terminal" (the file manager's and a folder's menu): WinRust's terminal when the installer has put it in, as the bar and the
+/// desktop do.
 pub(crate) fn terminal(dir: &Path) {
     use std::{os::windows::process::CommandExt, process::Command};
+    if let Some(exe) = crate::tool("rs-term")
+        && Command::new(exe).arg("-d").arg(dir).spawn().is_ok()
+    {
+        return;
+    }
     // Windows Terminal when it is installed (its alias lives in WindowsApps), else PowerShell in a console of its own
     if Command::new("wt.exe").arg("-d").arg(dir).spawn().is_err() {
         let _ = Command::new("cmd.exe").args(["/c", "start", "powershell.exe", "-NoExit"]).current_dir(dir).creation_flags(0x0800_0000).spawn();

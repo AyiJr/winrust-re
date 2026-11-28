@@ -285,7 +285,7 @@ mod tests {
     use super::*;
 
     fn mods(installed: &[&str]) -> Vec<ModInfo> {
-        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("rust-settings", true), ("debloat", false), ("purge", false)]
+        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("rust-settings", true), ("rs-term", true), ("debloat", false), ("purge", false)]
             .iter()
             .map(|&(name, bulk)| ModInfo { name, installed: installed.contains(&name), bulk, can: true })
             .collect()
@@ -299,9 +299,10 @@ mod tests {
     fn a_fresh_machine_gets_the_recommended_set_without_the_file_manager_or_the_extras() {
         let m = Model::new(mods(&[]));
         assert!(m.sel[row("topbar")] && m.sel[row("search")] && m.sel[row("taskmgr")] && m.sel[row("settings")] && m.sel[row("photo")]);
+        assert!(m.sel[row("term")], "the terminal is an app like the others: a file and a shortcut, nothing of Windows changes");
         assert!(!m.sel[row("explorer")], "Explorer is replaced only on request");
         assert!(!m.sel[row("debloat")] && !m.sel[row("purge")], "extras never by default");
-        assert!(!m.live(row("term")) && !m.live(row("shell")), "the terminal is not there yet and the shell rides on the file manager");
+        assert!(!m.live(row("shell")), "the shell rides on the file manager");
     }
 
     #[test]
@@ -311,7 +312,7 @@ mod tests {
         let (rm, add) = m.diff();
         assert!(rm.is_empty());
         let added: Vec<_> = add.iter().map(|s| ROWS[s.row].id).collect();
-        assert_eq!(added, ["search", "taskmgr", "disk", "photo", "settings"], "the PLUGINS order");
+        assert_eq!(added, ["search", "taskmgr", "disk", "photo", "settings", "term"], "the PLUGINS order");
         // the bar off takes the file manager with it, and both are removed, the file manager first
         m.toggle(row("topbar"));
         assert!(!m.sel[row("explorer")]);
@@ -366,8 +367,8 @@ mod tests {
     fn the_count_is_of_what_can_be_installed() {
         let m = Model::new(mods(&[]));
         let (n, mb) = m.selected();
-        assert_eq!(n, 6, "topbar, search, taskmgr, winrust-disk, photoview, settings: the shell and the hotkeys ride on others, the terminal is not there");
-        assert!((mb - (2.4 + 1.8 + 2.6 + 1.6 + 1.1 + 2.9)).abs() < 0.01, "{mb}");
+        assert_eq!(n, 7, "topbar, search, taskmgr, winrust-disk, photoview, settings, the terminal: the shell and the hotkeys ride on others");
+        assert!((mb - (2.4 + 1.8 + 2.6 + 1.6 + 1.1 + 2.9 + 1.3)).abs() < 0.01, "{mb}");
     }
 
     #[test]
