@@ -917,6 +917,12 @@ mod sh {
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 for h in top_windows().into_iter().filter(|h| !before.contains(h)) {
                     let h = HWND(h as *mut c_void);
+                    // only what the command put up for our window (a dialog owned by it, or one of this process): the app that "Open"
+                    // started is placed by its own settings, and a window meant to straddle two monitors is left where it is
+                    let pid_of = |w: HWND| { let mut p = 0u32; GetWindowThreadProcessId(w, Some(&mut p)); p };
+                    let owner = GetWindow(h, GW_OWNER).unwrap_or_default();
+                    let mine = std::process::id();
+                    if pid_of(h) != mine && (owner.0.is_null() || pid_of(owner) != mine) { continue; }
                     let mut r = RECT::default();
                     if !IsWindowVisible(h).as_bool() || IsZoomed(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r.right <= r.left { continue; }
                     let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO { cbSize: size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32, ..Default::default() };
