@@ -560,7 +560,7 @@ impl qp::Host for Live {
                         wifi_join(n, "");
                     }
                 });
-            } else if matches!(auth, 4 | 7 | 8 | 9) {
+            } else if matches!(auth, 4 | 7 | 9) {
                 return qp::Join::NeedPassword;
             } else {
                 open(&wide("ms-settings:network-wifi"));
