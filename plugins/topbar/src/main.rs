@@ -1065,6 +1065,25 @@ fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) -> String {
     if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer.to_string() } else { exe.to_string() }
 }
 
+/// `...\app-1.0.9001\discord.exe` without the version folder: Squirrel apps (Discord, Slack...) move on every update.
+fn unversioned(exe: &str) -> String {
+    exe.split('\\').filter(|p| !p.strip_prefix("app-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))).collect::<Vec<_>>().join("\\")
+}
+
+/// A window of `exe` (with AppUserModelID `id`) belongs to a pin of another exe (#198): the same AppUserModelID, a pin of
+/// Squirrel's launcher (`Update.exe --processStart App.exe`) or of an older version folder. All lower-case but `args`.
+fn pin_of_other_exe(target: &str, args: &str, aumid: &str, exe: &str, id: &str) -> bool {
+    if !aumid.is_empty() && aumid == id {
+        return true;
+    }
+    let args = args.to_lowercase();
+    if let (Some(dir), Some(at)) = (target.strip_suffix("\\update.exe"), args.find("--processstart")) {
+        let name = args[at + "--processstart".len()..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().unwrap_or("");
+        return !name.is_empty() && exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\') && r.rsplit('\\').next() == Some(name));
+    }
+    !exe.is_empty() && unversioned(target) == unversioned(exe)
+}
+
 fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
@@ -1080,10 +1099,10 @@ fn refresh_buttons() {
         // takes any window of its exe
         let pin = PINS.with_borrow(|p| {
             let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == exe).collect();
-            if mine.is_empty() {
-                return None;
-            }
             let id = unsafe { win_meta(w).0 };
+            if mine.is_empty() {
+                return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, &exe, &id));
+            }
             mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
         });
         match pin {
@@ -3104,6 +3123,24 @@ fn run() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+    }
+}
+
+#[cfg(test)]
+mod pin_match_tests {
+    use super::pin_of_other_exe;
+
+    #[test]
+    fn windows_find_their_pin_across_exes() {
+        let up = r"c:\users\a\appdata\local\discord\update.exe";
+        let app = r"c:\users\a\appdata\local\discord\app-1.0.9002\discord.exe";
+        assert!(pin_of_other_exe(up, "--processStart Discord.exe", "", app, ""));
+        assert!(pin_of_other_exe(up, "--processStart=\"Discord.exe\"", "", app, ""));
+        assert!(pin_of_other_exe(r"c:\users\a\appdata\local\discord\app-1.0.9001\discord.exe", "", "", app, ""));
+        assert!(pin_of_other_exe(r"c:\x\launcher.exe", "", "com.app", app, "com.app"));
+        assert!(!pin_of_other_exe(up, "--processStart Slack.exe", "", app, ""));
+        assert!(!pin_of_other_exe(r"c:\x\launcher.exe", "", "", app, ""));
+        assert!(!pin_of_other_exe("", "", "", app, ""));
     }
 }
 
