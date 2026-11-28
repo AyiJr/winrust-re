@@ -398,7 +398,7 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 
 /// `topbar --render-panel <file.png> tray|lang|tip|quick|wifi|calendar|start|search|settings[:<page>]|toast|jumplist|preview|taskview|
 /// switcher|menu|power-restart|power-shutdown|power-busy [classic|floating|dock] [bottom|left|right] [scale=1.25] [t=<ms>] [hover=<n>] [n=<icons>] [real] [at=<n>]
-/// [q=<text>] [page=<n>] [pins=<n>] [builtins] [wins=<n>] [recent] [kind=ctx|clock|winx] [desks=<n>]`
+/// [q=<text>] [state=<name>] [builtins] [wins=<n>] [recent] [kind=ctx|clock|winx] [desks=<n>]`
 ///
 /// `quick` shows the list of sound devices after a click on the Sound card's button: `click=23 after=800`. `switcher` takes
 /// `permon` (the list is one monitor's), `menu kind=winx` shows the sign-out submenu with `hover=23`.
@@ -415,9 +415,11 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 /// Draws a popup panel through the same frame as the live one, next to the bar, on a backdrop with something to blur, and
 /// writes the area around it to a PNG. `t` is the time since the panel opened (default: at rest), `hover` the hovered item,
 /// `n` the number of tray icons, `real` the machine's own keyboard layouts instead of the three of the mockup, and for `tip`
-/// the element it hints at is `at` (an app button number, default 3). For `start` and `search`: `q` is what is typed, `page` the
-/// page of pinned apps, `pins` how many of the machine's apps stand for the pinned ones (the machine's own pins are whatever they
-/// are); the apps, the recent files and the account are the machine's. `jumplist` and `preview` belong to app button `at`
+/// the element it hints at is `at` (an app button number, default 3). `start` shows the launcher's own made-up machine (the design's
+/// apps, tabs, files and account): `state=<default|tab|picker|newtab|rename|drag-tab|drag-app|welcome|empty|folder|folder-new|
+/// menu-app|menu-folder|menu-tab|recent|recent-img|norecent|kb|many|notabs|toast>`, `q` what is typed, `desks` how many desktops;
+/// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
+/// files are the machine's. `jumplist` and `preview` belong to app button `at`
 /// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
 /// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
 pub(crate) unsafe fn render_panel(args: &[String]) {
@@ -427,7 +429,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     let what = args.get(1).map_or("tray", String::as_str).to_string();
     let benchmarking = args.iter().any(|a| a == "bench");
     let (mut style, mut side, mut scale, mut t, mut hover, mut n_icons, mut real, mut at) = (Style::Classic, Side::Bottom, 1.0f32, 5000u64, None, 6usize, false, 3i32);
-    let (mut query, mut page, mut pins) = (String::new(), 0usize, 24usize);
+    let mut query = String::new();
     let (mut screen_w, mut screen_h) = (1440.0f32, 900.0f32);
     let (mut t_given, mut lang_arg, mut open_row, mut upd, mut tpl, mut text) = (false, "en", None, "", 0usize, "Alt+Tab lists windows from this monitor only");
     let (mut tiled, mut del, mut hide, mut alignl, mut bar_size, mut opacity, mut accent) = (false, false, false, false, 1u8, 85u8, "blue");
@@ -448,8 +450,6 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             Some(("width", v)) => screen_w = v.parse().unwrap_or(1440.0),
             Some(("height", v)) => screen_h = v.parse().unwrap_or(900.0),
             Some(("q", v)) => query = v.to_string(),
-            Some(("page", v)) => page = v.parse().unwrap_or(0),
-            Some(("pins", v)) => pins = v.parse().unwrap_or(24),
             Some(("scale", v)) => scale = v.parse().unwrap_or(1.0),
             Some(("t", v)) => {
                 t = v.parse().unwrap_or(5000);
@@ -711,34 +711,33 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             // the whole column: the mockup's room is the screen less 12 at the top and the bar's 12 and height at the bottom
             let room = if side == Side::Bottom { (p.rest.1 as f32 / scale) - 24.0 } else { screen_h - 24.0 };
             Box::new(ui::cal_popup::CalPanel::new(demo_now, side, room).pick(view, get("sel").and_then(parse_date).unwrap_or(today)))
+        } else if what == "start" && !real {
+            // The design's own machine: its apps, tabs, files, desktops and account, and nothing of this one. `state=<name>` is a
+            // state of the design (see `StartPanel::in_state` and `start_demo::tabs`), `q` what is typed, `desks` how many desktops.
+            let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+            let state = get("state=").unwrap_or("default");
+            let desks = get("desks=").and_then(|v| v.parse().ok()).unwrap_or(3);
+            apps::set_demo(crate::start_demo::apps().into_iter().map(|a| (a.name, a.path)).collect()); // what typing finds
+            ui::search_panel::set_files(&query, crate::start_demo::files_for(&query));
+            let room = ui::start_panel::StartPanel::bar_room(&anchor, scale);
+            Box::new(ui::start_panel::StartPanel::with_data(crate::start_demo::data(state, desks), side, room).in_state(state).typed(&query))
         } else if what == "start" || what == "search" {
             apps::load(); // the machine's apps, synchronously, with the icons of what is pinned
             if args.iter().any(|a| a == "builtins") {
                 apps::add_demo_builtins(); // the machine may have none of the built-in apps the design draws as glyphs
             }
-            let recent = if what == "start" && args.iter().any(|a| a == "recent") {
-                let names = ["Project proposal.docx", "Meeting notes.pdf", "Budget.xlsx", "Design brief.docx", "Roadmap.pdf", "Readme.md", "Notes.txt", "Landscape.jpg", "Dashboard.png", "Photo.jpg", "Sketch.png", "Projects", "Documents"];
-                names.iter().enumerate().map(|(i, name)| apps::Recent {
-                    name: (*name).into(),
-                    path: if i >= 11 { if i == 11 { ".".into() } else { "plugins".into() } } else if i >= 7 { std::env::current_dir().unwrap_or_default().join("assets\\th.jpg").to_string_lossy().into_owned() } else { format!("C:\\Users\\Alex\\Documents\\{name}") },
-                    when: if i < 5 { "10:24" } else if i < 9 { "18:20" } else { "Monday" }.into(),
-                    day: if i < 5 { 0 } else if i < 9 { 1 } else { 2 },
-                    dir: i >= 11,
-                }).collect()
-            } else { apps::recent(if what == "start" { usize::MAX } else { 3 }) };
             if what == "start" {
-                let items: Vec<apps::App> = if query.is_empty() { apps::all().into_iter().take(pins).collect() } else { apps::search(&query).into_iter().take(12).collect() };
-                items.iter().for_each(|a| { apps::icon(&a.path); }); // one frame is drawn: the icons the live panel loads behind it must be in
-                let panel = ui::start_panel::StartPanel::with_state(&query, page, items, recent, apps::user());
-                let filter = args.iter().find_map(|a| a.strip_prefix("filter=")).and_then(|v| v.parse().ok()).unwrap_or(0);
-                Box::new(if args.iter().any(|a| a == "recent") { panel.with_recent_view(filter) } else { panel })
+                // `real`: this machine's apps, tabs and account, for a look at home (never for a published picture)
+                let room = ui::start_panel::StartPanel::bar_room(&anchor, scale);
+                let panel = ui::start_panel::StartPanel::new(side, room, crate::start_demo::desks(1), false, |_| {}).typed(&query);
+                Box::new(if args.iter().any(|a| a == "recent") { panel.in_state("recent") } else { panel })
             } else {
                 let files = if query.chars().count() < 2 {
                     Vec::new()
                 } else {
                     winrust_common::search::ask_all(&query).into_iter().take(3).map(|p| (std::fs::metadata(&p).is_ok_and(|m| m.is_dir()), p)).map(|(d, p)| (p, d)).collect()
                 };
-                Box::new(ui::search_panel::SearchPanel::with_query(900.0, &query, files, recent))
+                Box::new(ui::search_panel::SearchPanel::with_query(900.0, &query, files, apps::recent(3)))
             }
         } else if what.starts_with("settings") {
             use ui::settings_panel::{Info, Page, SettingsPanel, System, Upd};

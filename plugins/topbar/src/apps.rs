@@ -872,6 +872,37 @@ pub fn glyph_ready(path: &[u16]) -> Option<&'static str> {
     GLYPHS.lock().unwrap().as_ref().and_then(|m| m.get(path)).copied().flatten()
 }
 
+/// The two colours of the tile a built-in app's glyph stands on in the Start launcher (the design's `C` table: a gradient from the
+/// first down to the second), by the glyph itself: Settings is steel, Photos rose, Terminal the dark tile.
+pub fn glyph_tint(d: &str) -> (u32, u32) {
+    const DARK: (u32, u32) = (0x3d404b, 0x17181d);
+    [
+        (G_GEAR, (0xa9b1c4, 0x596178)),
+        (G_PHOTOS, (0xff9cba, 0xd6507d)),
+        (G_DISK, (0x66d8c0, 0x21806c)),
+        (G_NOTEPAD, (0xffc56e, 0xdf861c)),
+        (G_CALENDAR, (0xff8a8a, 0xcf3b45)),
+        (G_PAINT, (0xd4bbff, 0x8a60e6)),
+        (G_SNIPPING, (0xff9cba, 0xd6507d)),
+        (G_MAPS, (0x72e3a3, 0x21925a)),
+        (G_WEATHER, (0x88ceff, 0x3a7de0)),
+        (G_STORE, (0x6eaaff, 0x2f5fc8)),
+        (G_RECORDER, (0xff8a8a, 0xcf3b45)),
+        (G_CONTROL, (0x5aa9ff, 0x2f6fe0)),
+        (G_REGISTRY, (0x9aa3b8, 0x596178)),
+    ]
+    .into_iter()
+    .find(|(g, _)| *g == d)
+    .map_or(DARK, |(_, c)| c)
+}
+
+/// For `--render-panel start`: the app list is the design's own and nothing is pinned, so that a published picture shows none of
+/// this machine's apps. The list is kept in the order given (the design's), not A to Z.
+pub fn set_demo(list: Vec<(String, Vec<u16>)>) {
+    *APPS.lock().unwrap() = list;
+    PINNED.lock().unwrap().clear();
+}
+
 /// For `--render-panel`: builtin apps the machine may not have (this one has no Calculator), first in the list.
 pub fn add_demo_builtins() {
     const DEMO: [(&str, &str); 9] = [
