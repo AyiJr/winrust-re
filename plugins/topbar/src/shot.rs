@@ -45,13 +45,28 @@ pub(crate) unsafe fn write_png(bmp: HBITMAP, path: &std::path::Path) -> bool {
     done
 }
 
+/// The Screenshots folder of the user's Pictures folder. Pictures is where Windows says it is (a profile that redirects it, as
+/// OneDrive's folder backup does, keeps it elsewhere than `%USERPROFILE%\Pictures`), and only without an answer is it the usual one.
+pub(crate) fn screenshots_dir() -> PathBuf {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Pictures, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath}};
+    // SAFETY: the returned shell string is read and freed once.
+    let pictures = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Pictures, KNOWN_FOLDER_FLAG(0), None).ok().and_then(|p| {
+            let s = p.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(p.0.cast()));
+            s
+        })
+    };
+    pictures.unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures")).join("Screenshots")
+}
+
 /// Saves a screen bitmap as Pictures\Screenshots\Screenshot <date time>.png (`save`) and puts it on the clipboard (`clip`).
 /// The bitmap is deleted here. Returns what was done, `None` when neither worked.
 pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, clip: bool, save: bool) -> Option<Saved> {
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
     let name = format!("Screenshot {:04}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    let dir = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots");
+    let dir = screenshots_dir();
     let _ = std::fs::create_dir_all(&dir);
     let name = free_name(&dir, &name, "png");
     let path = dir.join(&name);
