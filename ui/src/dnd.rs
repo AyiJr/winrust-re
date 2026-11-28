@@ -35,6 +35,13 @@ fn hdrop_paths(o: &IDataObject) -> Vec<String> {
     }
 }
 
+/// What to answer the drag source: the app's wish, within what the source allows (`allowed`: the effect OLE handed in). A move the source
+/// does not offer becomes a copy (a copy-only source, like an archive or a mail, never deletes anything); a copy it does not offer is refused.
+fn answer(allowed: DROPEFFECT, ok: bool, fx: DropFx) -> DROPEFFECT {
+    let has = |e: DROPEFFECT| allowed.0 & e.0 != 0;
+    if !ok { DROPEFFECT_NONE } else if fx == DropFx::Move && has(DROPEFFECT_MOVE) { DROPEFFECT_MOVE } else if has(DROPEFFECT_COPY) { DROPEFFECT_COPY } else { DROPEFFECT_NONE }
+}
+
 #[implement(IDropTarget)]
 struct Target {
     hwnd: isize,
@@ -53,6 +60,8 @@ impl Target {
 
     fn over(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) {
         let (x, y) = self.client(pt);
+        // SAFETY: OLE gives a valid pointer to the effect, which holds what the source allows.
+        let allowed = unsafe { *effect };
         let paths = self.paths.borrow();
         let mut ok = false;
         let mut fx = DropFx::Copy;
@@ -64,7 +73,7 @@ impl Target {
             });
         }
         // SAFETY: OLE gives a valid pointer to the effect.
-        unsafe { *effect = if !ok { DROPEFFECT_NONE } else if fx == DropFx::Move { DROPEFFECT_MOVE } else { DROPEFFECT_COPY } };
+        unsafe { *effect = answer(allowed, ok, fx) };
     }
 }
 
@@ -93,7 +102,9 @@ impl IDropTarget_Impl for Target_Impl {
         let paths = o.as_ref().map(hdrop_paths).unwrap_or_default();
         self.paths.borrow_mut().clear();
         let (x, y) = self.client(pt);
-        let got = !paths.is_empty();
+        // SAFETY: OLE gives a valid pointer to the effect, which holds what the source allows.
+        let allowed = unsafe { *effect };
+        let got = !paths.is_empty() && answer(allowed, true, DropFx::Copy) != DROPEFFECT_NONE;
         let mut fx = DropFx::Copy;
         // the app is told after OLE has the answer: it may show a dialog, which must not hold the drag source
         event(self.hwnd as _, |h| {
@@ -105,7 +116,7 @@ impl IDropTarget_Impl for Target_Impl {
             None
         });
         // SAFETY: OLE gives a valid pointer to the effect.
-        unsafe { *effect = if !got { DROPEFFECT_NONE } else if fx == DropFx::Move { DROPEFFECT_MOVE } else { DROPEFFECT_COPY } };
+        unsafe { *effect = answer(allowed, got, fx) };
         Ok(())
     }
 }
@@ -125,5 +136,21 @@ pub fn refuse(hwnd: isize) {
     // SAFETY: a window of ours.
     unsafe {
         let _ = RevokeDragDrop(HWND(hwnd as *mut _));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answer_stays_within_what_the_source_allows() {
+        let both = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0);
+        assert_eq!(answer(both, true, DropFx::Move), DROPEFFECT_MOVE);
+        assert_eq!(answer(both, true, DropFx::Copy), DROPEFFECT_COPY);
+        assert_eq!(answer(DROPEFFECT_COPY, true, DropFx::Move), DROPEFFECT_COPY, "a copy-only source is never told about a move");
+        assert_eq!(answer(DROPEFFECT_MOVE, true, DropFx::Copy), DROPEFFECT_NONE, "a copy it does not offer is refused");
+        assert_eq!(answer(DROPEFFECT(4), true, DropFx::Move), DROPEFFECT_NONE, "link only");
+        assert_eq!(answer(both, false, DropFx::Copy), DROPEFFECT_NONE);
     }
 }
