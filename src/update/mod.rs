@@ -8,12 +8,12 @@
 use crate::*;
 mod manifest;
 mod swap;
-use manifest::{sha256_hex, verify, ver};
+use manifest::{is_not_found, sha256_hex, verify, ver};
 use swap::swap_all;
 
 /// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
-pub(crate) const BASE: &str = "https://github.com/Lemxy/WinRust/releases";
+pub(crate) const BASE: &str = "https://github.com/limeflash/winrust-re/releases";
 const TASK: &str = "WinRust-update";
 /// The "Installed apps" entry: WinRust can be removed from Windows Settings even when the downloaded exe is gone (#178).
 const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
@@ -149,8 +149,12 @@ pub(crate) fn look_for_update() -> Option<String> {
 
 fn check(work: &Path) -> Result<String, String> {
     let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-    fetch(&format!("{BASE}/latest/download/manifest.txt"), &mt)?;
-    fetch(&format!("{BASE}/latest/download/manifest.sig"), &ms)?;
+    // a repository that has published no release yet (the fork before its first one) answers 404: nothing to do, not a failure
+    for (url, dst) in [(format!("{BASE}/latest/download/manifest.txt"), &mt), (format!("{BASE}/latest/download/manifest.sig"), &ms)] {
+        if let Err(e) = fetch(&url, dst) {
+            return if is_not_found(&e) { Ok("no release published yet".into()) } else { Err(e) };
+        }
+    }
     let text = fs::read(&mt).map_err(|e| e.to_string())?;
     let sig = fs::read_to_string(&ms).map_err(|e| e.to_string())?;
     let m = verify(&text, &sig, KEY)?;

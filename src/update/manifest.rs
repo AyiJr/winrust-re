@@ -29,6 +29,12 @@ pub(crate) fn ver(s: &str) -> Option<Vec<u64>> {
     s.strip_prefix('v')?.split('.').map(|p| p.parse().ok()).collect()
 }
 
+/// curl -f failed because the page does not exist: a repository with no release yet has no `latest` to download. That is not
+/// an error worth failing the daily task over.
+pub(crate) fn is_not_found(curl_error: &str) -> bool {
+    curl_error.contains("returned error: 404")
+}
+
 pub(crate) fn sha256_hex(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
@@ -104,6 +110,13 @@ mod tests {
             let (t, s, k) = signed(&format!("winrust-manifest 1\nversion v1\n{} {bad}\n", "0".repeat(64)));
             assert!(verify(&t, &s, &k).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_missing_release_is_told_from_other_download_errors() {
+        assert!(is_not_found("curl.exe -fsSL -o x https://h/releases/latest/download/manifest.txt: curl: (22) The requested URL returned error: 404"));
+        assert!(!is_not_found("curl: (6) Could not resolve host: github.com"));
+        assert!(!is_not_found("curl: (22) The requested URL returned error: 500"));
     }
 
     #[test]
