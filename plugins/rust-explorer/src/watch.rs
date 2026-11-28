@@ -96,7 +96,15 @@ impl Watch {
             return None;
         }
         let (dir, change_h, stop_h) = (dir.to_path_buf(), change as isize, stop as isize);
-        let thread = std::thread::Builder::new().name("folder-watch".into()).spawn(move || run(&dir, change_h as HANDLE, stop_h as HANDLE, &tell)).ok()?;
+        let Ok(thread) = std::thread::Builder::new().name("folder-watch".into()).spawn(move || run(&dir, change_h as HANDLE, stop_h as HANDLE, &tell)) else {
+            // no thread to own the handles (the process is at its thread limit): they are closed here, not leaked once per attempt
+            // SAFETY: both handles were made above and nothing else has them.
+            unsafe {
+                FindCloseChangeNotification(change);
+                CloseHandle(stop);
+            }
+            return None;
+        };
         Some(Self { stop: stop as isize, thread: Some(thread) })
     }
 }
