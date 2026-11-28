@@ -30,6 +30,7 @@ pub(crate) unsafe fn run_box() {
 
 /// Alt+Space is down (the hook swallowed it): its key repeat must not toggle the panel again.
 static ALT_SPACE_HELD: AtomicBool = AtomicBool::new(false);
+static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -57,6 +58,17 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             // Win+Shift+S is our own screenshot picker (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+            // Ctrl+Alt+T runs the same tiling action as the gear menu, once per key press
+            if k.vkCode == b'T' as u32 {
+                if !down0 {
+                    if TILE_KEY_DOWN.swap(false, Relaxed) { return 1; }
+                } else if held(VK_CONTROL) && held(VK_MENU) && !held(VK_SHIFT) && !held(VK_LWIN) && !held(VK_RWIN) {
+                    if !TILE_KEY_DOWN.swap(true, Relaxed) {
+                        PostMessageW(BAR.load(Relaxed) as HWND, TILE_WINDOWS, 0, 0);
+                    }
+                    return 1;
+                }
+            }
             let snip_key = !EXPLORER_UP.load(Relaxed) && k.vkCode == VK_SNAPSHOT as u32;
             let win_shift_s = k.vkCode == b'S' as u32 && down0 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_SHIFT);
             // Win+Shift+R is the screen recording: starts the picker for one, or stops the one in progress

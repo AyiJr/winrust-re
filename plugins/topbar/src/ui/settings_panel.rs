@@ -528,7 +528,7 @@ impl SettingsPanel {
         b.stage = 7;
         let hint = format!("{} · {}", side_name(style::side()), size_name(style::bar_size()));
         y = Self::row(b, GO_BAR, y, Row::new(BAR_ICON, t!("Положение, размер, поведение", "Position, size, behavior", ja: "位置、サイズ、動作", pt: "Posição, tamanho, comportamento", zh: "位置、大小、行为")).val(Val::Text(hint))) + 1.0;
-        let tile = Row { check: self.tiled, ..Row::new(TILE_ICON, t!("Разложить окна плиткой", "Tile the windows", ja: "ウィンドウを並べて表示", pt: "Lado a lado", zh: "平铺窗口")) };
+        let tile = Row { check: self.tiled, ..Row::new(TILE_ICON, t!("Разложить окна плиткой", "Tile the windows", ja: "ウィンドウを並べて表示", pt: "Lado a lado", zh: "平铺窗口")).val(Val::Text("Ctrl+Alt+T".to_string())) };
         y = Self::row(b, TILE, y, tile);
         b.stage = 8;
         b.text(Rect::new(18.0, y + 14.0, 340.0, 15.0), "WinRust:RE", LABEL, Tone::Dim);
@@ -1149,6 +1149,7 @@ fn draw_row(c: &mut Canvas<'_>, f: &mut Frame<'_>, it: &Item, row: &Row, d: &Dc<
     }
     if row.check {
         c.icon(CHECK, (r.x + r.w - 10.0 - 8.0, r.cy()), 16.0, 2.6, d.accent, 0.0);
+        right -= 16.0 + 8.0;
     }
     match &row.val {
         Val::None => {}
