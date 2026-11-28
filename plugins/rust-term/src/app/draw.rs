@@ -36,6 +36,8 @@ pub const ID_NEWTAB: Id = 300;
 pub const ID_PICKER: Id = 301;
 /// A hidden item that a render clicks to open what its state shows (`Hook`).
 pub const ID_DEMO: Id = 302;
+/// The caption's "Commands": the palette.
+pub const ID_COMMANDS: Id = 303;
 pub const ID_TAB: Id = 400;
 pub const ID_TAB_X: Id = 500;
 pub const MAX_TABS: usize = 64;
@@ -49,6 +51,7 @@ const DIMMED: f32 = 0.78;
 const CLOSE_X: &str = "M6 6l12 12M18 6L6 18";
 const PLUS: &str = "M12 5v14M5 12h14";
 const CHEVRON: &str = "M6 9l6 6 6-6";
+const GLASS: &str = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4";
 const BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-.01M6 21a3 3 0 1 0 0-.01M18 9c0 6-12 3-12 9";
 
 const fn ink(a: f32) -> Rgba {
@@ -166,6 +169,7 @@ impl Terminal {
         }
         self.bar.panes = panes;
         self.paint_caption(c, f, w);
+        self.paint_over(c, f, Rect::new(0.0, 0.0, w, h));
         if self.hook == super::events::Hook::BlockMenu {
             f.item(ID_DEMO, Rect::new(0.0, 0.0, 1.0, 1.0));
         }
@@ -234,8 +238,22 @@ impl Terminal {
         let bar = Rect::new(0.0, 0.0, w, CAPTION_H);
         c.fill(bar, 0.0, BAR);
         let btns_x = window_buttons(c, f, bar);
+        // "Commands" stands left of the window buttons (the design's gap of 8 and margin of 6), the tabs have the room before it
+        let cmd_font = Font::new(12.5, 400);
+        let cmd_w = 10.0 + 13.0 + 7.0 + c.measure("Commands", cmd_font).ceil() + 10.0;
+        let cmd = Rect::new(btns_x - 14.0 - cmd_w, 8.0, cmd_w, 30.0);
+        let hot = f.item(ID_COMMANDS, cmd);
+        f.hand();
+        f.tip("Command palette (Ctrl+Shift+P)");
+        let open = f32::from(matches!(self.over, Some(super::over::Over::Palette(_))));
+        c.transformed(cmd.cx(), cmd.cy(), 1.0 - 0.06 * hot.press, 0.0, 0.0, |c| {
+            c.fill(cmd, 8.0, ink(0.08 * hot.hover.max(open)));
+            let tone = T2.mix(T1, hot.hover);
+            c.icon(GLASS, (cmd.x + 10.0 + 6.5, cmd.cy()), 13.0, 2.2, tone, 0.0);
+            c.text("Commands", Rect::new(cmd.x + 30.0, cmd.y, cmd_w - 30.0, cmd.h), cmd_font, tone, Align::Start);
+        });
         let x0 = 10.0;
-        let avail = (btns_x - 8.0 - x0 - 50.0 - 2.0).max(60.0);
+        let avail = (cmd.x - 8.0 - x0 - 50.0 - 2.0).max(60.0);
         let n = self.tabs.len().min(MAX_TABS);
         let labels: Vec<String> = self.tabs.iter().take(n).map(|t| t.title(&self.home)).collect();
         let natural: Vec<f32> = labels
@@ -297,9 +315,9 @@ impl Terminal {
         let hot = f.item(ID_PICKER, pick);
         f.hand();
         f.tip("Choose a shell");
-        c.fill(pick, 8.0, ink(0.08 * hot.hover.max(f32::from(f.menu_open()))));
+        let open = f32::from(matches!(self.over, Some(super::over::Over::Picker(_))));
+        c.fill(pick, 8.0, ink(0.08 * hot.hover.max(open)));
         c.icon(CHEVRON, (pick.cx(), pick.cy()), 10.0, 3.0, T3, 0.0);
-        // phase 2: the "Commands" button of the design stands left of the window buttons, and opens the palette
     }
 
     // -----------------------------------------------------------------------------------------------------------------

@@ -1,0 +1,254 @@
+//! The command palette (the design's `.pal`: Ctrl+Shift+P or the caption's "Commands"): everything the window can do in one list that
+//! narrows as a command's name is typed, each with the keys that do the same. The arrows and Enter, or the pointer, run one; Esc closes
+//! it. The list is made from the window as it is (its shells, whether the tab is divided, whether the shell ended), so it never offers
+//! what cannot be done.
+use std::sync::Arc;
+
+use winrust_ui::frame::{Cx, Mods};
+use winrust_ui::widgets::field_model::{Ev, TextField};
+
+use super::actions::Action;
+use super::input::{VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP};
+use super::model::{BeClip, Terminal};
+use super::over::Over;
+
+/// How many rows the list shows at once (the design's `max-height: 340px` of rows 36 tall).
+pub const ROWS: usize = 9;
+
+const PLUS: &str = "M12 5v14M5 12h14";
+const SPLIT: &str = "M4 5h16v14H4zM12 5v14";
+const GLASS: &str = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4";
+const BIN: &str = "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13";
+const CLOCK: &str = "M12 7v5l3 2M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4";
+const BIGGER: &str = "M4 20l6-16 6 16M6.5 14h7M19 8v6M16 11h6";
+const SMALLER: &str = "M4 20l6-16 6 16M6.5 14h7M16 11h6";
+const LETTER: &str = "M4 20l6-16 6 16M6.5 14h7";
+const CLOSE: &str = "M6 6l12 12M18 6L6 18";
+const SHELL: &str = "M5 7l5 5-5 5M12 17h7";
+const STAR: &str = "M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.8 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z";
+const COPY: &str = "M9 9h11v11H9zM5 15V4h11";
+const PASTE: &str = "M8 4h8v3H8zM6 6H5v15h14V6h-1";
+const RIGHT: &str = "M5 12h14M13 6l6 6-6 6";
+const LEFT: &str = "M19 12H5M11 6l-6 6 6 6";
+const AGAIN: &str = "M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5";
+
+/// A command of the palette: what it says, its keys, its icon, what it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub label: String,
+    pub kbd: String,
+    pub icon: &'static str,
+    pub action: Action,
+}
+
+impl Entry {
+    fn new(label: impl Into<String>, icon: &'static str, action: Action) -> Self {
+        Self { label: label.into(), kbd: action.hint(), icon, action }
+    }
+}
+
+#[derive(Default)]
+pub struct Palette {
+    pub tf: TextField,
+    /// The selected row, an index into what the text leaves.
+    pub sel: usize,
+    /// The first row shown: the list scrolls to keep the selected one in view.
+    pub top: usize,
+    /// The row the pointer was over at the last frame: moving onto a row selects it (the design's `onMouseEnter`), a pointer that
+    /// rests does not take the selection back from the keys.
+    pub hovered: Option<usize>,
+}
+
+/// The entries `query` leaves (any case, anywhere in the name), in the list's order: their index and the character the text starts
+/// at in the name.
+#[must_use]
+pub fn matches(all: &[Entry], query: &str) -> Vec<(usize, Option<usize>)> {
+    let q = query.trim().to_lowercase();
+    all.iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            if q.is_empty() {
+                return Some((i, None));
+            }
+            let low = e.label.to_lowercase();
+            low.find(&q).map(|b| (i, Some(low[..b].chars().count())))
+        })
+        .collect()
+}
+
+impl Palette {
+    #[must_use]
+    pub fn query(&self) -> &str {
+        &self.tf.text
+    }
+
+    /// The selection `d` rows on in a list of `n` (it wraps round, as the design's does), kept in view.
+    pub fn step(&mut self, d: i64, n: usize) {
+        if n == 0 {
+            self.sel = 0;
+            return;
+        }
+        self.sel = (self.sel as i64 + d).rem_euclid(n as i64) as usize;
+        self.keep(n);
+    }
+
+    /// The first row shown is moved as little as it takes for the selected one to be in view.
+    pub fn keep(&mut self, n: usize) {
+        self.sel = self.sel.min(n.saturating_sub(1));
+        if self.sel < self.top {
+            self.top = self.sel;
+        } else if self.sel >= self.top + ROWS {
+            self.top = self.sel + 1 - ROWS;
+        }
+        self.top = self.top.min(n.saturating_sub(ROWS));
+    }
+}
+
+/// The palette's commands as the window is now: the design's list first (the tab's commands, the text size, a new tab with each shell,
+/// each shell as the default), then the rest of what the window does.
+#[must_use]
+pub fn entries(t: &Terminal) -> Vec<Entry> {
+    let mut out = vec![
+        Entry::new("New tab", PLUS, Action::NewTab(None)),
+        Entry::new("Split pane right", SPLIT, Action::Split),
+        Entry::new("Find in output", GLASS, Action::Find),
+        Entry::new("Clear the screen", BIN, Action::ClearScreen),
+        Entry::new("Search history", CLOCK, Action::SearchHistory),
+        Entry::new("Bigger text", BIGGER, Action::Zoom(1)),
+        Entry::new("Smaller text", SMALLER, Action::Zoom(-1)),
+        Entry::new("Close pane", CLOSE, Action::ClosePane),
+    ];
+    out.extend(t.profiles.iter().enumerate().map(|(i, p)| Entry::new(format!("New tab: {}", p.name), SHELL, Action::NewTab(Some(i)))));
+    out.extend(t.profiles.iter().enumerate().filter(|(i, _)| *i != t.default).map(|(i, p)| Entry::new(format!("Make default: {}", p.name), STAR, Action::MakeDefault(i))));
+    out.push(Entry::new("Reset text size", LETTER, Action::Zoom(0)));
+    out.push(Entry::new("Copy", COPY, Action::Copy));
+    out.push(Entry::new("Paste", PASTE, Action::Paste));
+    if t.tabs.get(t.active).is_some_and(super::tab::Tab::split) {
+        out.push(Entry::new("Next pane", RIGHT, Action::Pane(1)));
+        out.push(Entry::new("Previous pane", LEFT, Action::Pane(-1)));
+    }
+    if t.tabs.len() > 1 {
+        out.push(Entry::new("Next tab", RIGHT, Action::NextTab));
+        out.push(Entry::new("Previous tab", LEFT, Action::PrevTab));
+    }
+    out.push(Entry::new("Close tab", CLOSE, Action::CloseTab));
+    if t.tab().is_some_and(|p| p.exit.is_some()) {
+        out.push(Entry::new("Start the shell again", AGAIN, Action::Restart));
+    }
+    out
+}
+
+impl Terminal {
+    /// Ctrl+Shift+P, "Commands": the palette opens with the keys, or closes when it is open.
+    pub fn toggle_palette(&mut self, cx: &mut Cx) {
+        self.over = match self.over.take() {
+            Some(Over::Palette(_)) => None,
+            _ => Some(Over::Palette(Palette::default())),
+        };
+        cx.invalidate();
+    }
+
+    /// The palette, when it is the open overlay.
+    pub fn palette_mut(&mut self) -> Option<&mut Palette> {
+        match self.over.as_mut() {
+            Some(Over::Palette(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The entries the palette's text leaves now, and the palette's selection in them.
+    #[must_use]
+    pub fn palette_rows(&self) -> (Vec<Entry>, Vec<(usize, Option<usize>)>) {
+        let all = entries(self);
+        let shown = match self.over.as_ref() {
+            Some(Over::Palette(p)) => matches(&all, p.query()),
+            _ => Vec::new(),
+        };
+        (all, shown)
+    }
+
+    /// A key for the palette: the arrows and the page keys move the selection, Enter runs it, Esc closes, the rest edits the text.
+    pub fn palette_key(&mut self, vk: u32, ctrl: bool, shift: bool, alt: bool, cx: &mut Cx) {
+        let n = self.palette_rows().1.len();
+        let plain = !ctrl && !alt && !shift;
+        let be = Arc::clone(&self.be);
+        let now = winrust_ui::anim::now_ms();
+        let Some(p) = self.palette_mut() else { return };
+        match vk {
+            VK_ESCAPE if plain => self.over = None,
+            VK_DOWN if plain => p.step(1, n),
+            VK_UP if plain => p.step(-1, n),
+            VK_NEXT if plain => p.step(ROWS as i64 - 1, n),
+            VK_PRIOR if plain => p.step(-(ROWS as i64 - 1), n),
+            VK_RETURN if !ctrl && !alt => {
+                let sel = p.sel;
+                self.palette_run(sel, cx);
+            }
+            _ => {
+                if p.tf.key(vk, Mods { ctrl, shift }, alt, now, &mut BeClip(&*be)) == Ev::Edited {
+                    // another text: the list narrows and its first row is selected, as in the design
+                    p.sel = 0;
+                    p.top = 0;
+                }
+            }
+        }
+        cx.invalidate();
+    }
+
+    /// Text typed into the palette.
+    pub fn palette_text(&mut self, s: &str, cx: &mut Cx) {
+        let now = winrust_ui::anim::now_ms();
+        if let Some(p) = self.palette_mut() {
+            p.tf.typed(s, now);
+            p.sel = 0;
+            p.top = 0;
+        }
+        cx.invalidate();
+    }
+
+    /// Row `row` of what the text leaves is run: the palette closes first, so that what the command opens (the find bar, a new tab)
+    /// has the keys.
+    pub fn palette_run(&mut self, row: usize, cx: &mut Cx) {
+        let (all, shown) = self.palette_rows();
+        let Some(&(i, _)) = shown.get(row) else { return };
+        self.over = None;
+        self.run(all[i].action, cx);
+        cx.invalidate();
+    }
+
+    /// The shell at `i` opens with new tabs from now on.
+    pub fn make_default(&mut self, i: usize, cx: &mut Cx) {
+        let Some(p) = self.profiles.get(i) else { return };
+        self.default = i;
+        cx.toast(format!("{} opens in new tabs", p.name), None);
+        cx.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> Vec<Entry> {
+        ["New tab", "Split pane right", "Find in output", "New tab: Command Prompt"].iter().map(|l| Entry::new(*l, PLUS, Action::Find)).collect()
+    }
+
+    #[test]
+    fn the_text_narrows_the_list_wherever_it_is_in_a_name() {
+        assert_eq!(matches(&all(), "").len(), 4);
+        assert_eq!(matches(&all(), "TAB"), [(0, Some(4)), (3, Some(4))]);
+        assert_eq!(matches(&all(), "pane"), [(1, Some(6))]);
+        assert!(matches(&all(), "zz").is_empty());
+    }
+
+    #[test]
+    fn the_selection_wraps_round_and_the_list_follows_it() {
+        let mut p = Palette::default();
+        p.step(-1, 20);
+        assert_eq!((p.sel, p.top), (19, 11), "up from the first is the last, in view");
+        p.step(1, 20);
+        assert_eq!((p.sel, p.top), (0, 0));
+        p.step(10, 20);
+        assert_eq!((p.sel, p.top), (10, 2));
+    }
+}

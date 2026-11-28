@@ -32,8 +32,7 @@ pub const MSG_OUTPUT: u32 = 0x8000 + 1;
 /// The list of shells grew (the WSL distributions were listed).
 pub const MSG_PROFILES: u32 = 0x8000 + 2;
 
-/// Tag of the shell picker's menu, and of the menu of a block.
-pub const TAG_PICKER: u32 = 1;
+/// Tag of the menu of a block.
 pub const TAG_BLOCK: u32 = 2;
 
 /// The block view's text is a face of this many times its own line height (the design's 1.54 over the face's 1.3): taller than the live
@@ -154,6 +153,10 @@ pub struct Terminal {
     pub find: Option<super::find::Find>,
     /// Find tells capitals from small letters.
     pub find_case: bool,
+    /// The overlay that has the keys (the palette, the shell picker), while one is open.
+    pub over: Option<super::over::Over>,
+    /// The palette darkens the window behind it.
+    pub dim_palette: bool,
 }
 
 /// What a render runs once, on the window.
@@ -174,7 +177,7 @@ impl Terminal {
         let home = be.home().to_string_lossy().into_owned();
         let (cols, rows) = estimate_grid(win, DEFAULT_PX);
         let geo = Geo { cols, rows, cell: (DEFAULT_PX * 0.6, (DEFAULT_PX * 1.3 * LINE).round()), ..Geo::default() };
-        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None, menu_key: None, bar: Bar::default(), win, ids: 0, find: None, find_case: false }
+        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None, menu_key: None, bar: Bar::default(), win, ids: 0, find: None, find_case: false, over: None, dim_palette: true }
     }
 
     /// How many columns and rows a pane `width` DIPs wide holds in this window, with the cell of the last frame.
@@ -495,6 +498,10 @@ impl Terminal {
 
     /// Text to the program (typed, or what an IME composed).
     pub fn type_text(&mut self, s: &str, cx: &mut Cx) {
+        if self.over.is_some() {
+            self.over_text(s, cx);
+            return;
+        }
         if self.finding() {
             self.find_text(s, cx);
             return;
@@ -515,6 +522,11 @@ impl Terminal {
 
     /// A key down: true when the window used it (the shortcuts of `actions`, Enter that copies the selection, what the program reads).
     pub fn press(&mut self, vk: u32, ctrl: bool, shift: bool, alt: bool, cx: &mut Cx) -> bool {
+        if self.over.is_some() {
+            // an open overlay has every key
+            self.over_key(vk, ctrl, shift, alt, cx);
+            return true;
+        }
         if let Some(a) = super::actions::shortcut(vk, ctrl, shift, alt, self.alt_screen()) {
             self.run(a, cx);
             return true;
@@ -595,6 +607,22 @@ impl Terminal {
             }
             Action::Paste => self.paste(cx),
             Action::Find => self.open_find(cx),
+            Action::Palette => self.toggle_palette(cx),
+            Action::ClearScreen if !self.live_now() => self.clear_screen(cx),
+            Action::SearchHistory if !self.live_now() => {
+                if let Some(t) = self.tab_mut().filter(|t| t.ready()) {
+                    t.composer.search();
+                }
+                cx.invalidate();
+            }
+            Action::ClearScreen | Action::SearchHistory => {}
+            Action::MakeDefault(i) => self.make_default(i, cx),
+            Action::CloseTab => self.close_tab(self.active, cx),
+            Action::Restart => {
+                if self.tab().is_some_and(|t| t.exit.is_some()) {
+                    self.restart(cx);
+                }
+            }
             Action::Zoom(d) => self.zoom(d, cx),
             Action::ScrollPage(d) if !self.live_now() => self.flow_page(d, cx),
             Action::ScrollTop if !self.live_now() => self.flow_edge(true, cx),

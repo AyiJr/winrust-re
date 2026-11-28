@@ -1,5 +1,5 @@
-//! The things the window does that a key, a button or (later) the command palette asks for, and the keys that ask for them. One list, so
-//! the palette of the next step shows exactly what the shortcuts do, with the same key hints.
+//! The things the window does that a key, a button or the command palette asks for, and the keys that ask for them. One list, so the
+//! palette shows exactly what the shortcuts do, with the same key hints.
 use super::input::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +14,18 @@ pub enum Action {
     Pane(i8),
     /// The find bar (Ctrl+F in the block view, Ctrl+Shift+F anywhere).
     Find,
+    /// The command palette (Ctrl+Shift+P, the caption's "Commands").
+    Palette,
+    /// The blocks of the focused pane are cleared away (Ctrl+L in the composer).
+    ClearScreen,
+    /// The history popup of the composer (Ctrl+R in the composer).
+    SearchHistory,
+    /// New tabs open with the profile at this index from now on.
+    MakeDefault(usize),
+    /// The current tab with all its panes.
+    CloseTab,
+    /// The shell of the focused pane, which ended, starts again (Enter does it too).
+    Restart,
     NextTab,
     PrevTab,
     /// The tab at this place (Alt+1 ..), counted from 0.
@@ -36,13 +48,16 @@ impl Action {
         match self {
             Action::NewTab(None) => "Ctrl+Shift+T".into(),
             Action::NewTab(Some(i)) if i < 9 => format!("Ctrl+Shift+{}", i + 1),
-            Action::NewTab(Some(_)) => String::new(),
-
+            Action::NewTab(Some(_)) | Action::MakeDefault(_) | Action::CloseTab => String::new(),
+            Action::Restart => "Enter".into(),
             Action::ClosePane => "Ctrl+Shift+W".into(),
             Action::Split => "Ctrl+Shift+D".into(),
             Action::Pane(d) if d < 0 => "Alt+\u{2190}".into(),
             Action::Pane(_) => "Alt+\u{2192}".into(),
             Action::Find => "Ctrl+F".into(),
+            Action::Palette => "Ctrl+Shift+P".into(),
+            Action::ClearScreen => "Ctrl+L".into(),
+            Action::SearchHistory => "Ctrl+R".into(),
             Action::NextTab => "Ctrl+Tab".into(),
             Action::PrevTab => "Ctrl+Shift+Tab".into(),
             Action::GoTab(i) => format!("Alt+{}", i + 1),
@@ -72,6 +87,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool, alt_screen: bool) -
             _ if letter('W') => Some(Action::ClosePane),
             _ if letter('D') => Some(Action::Split),
             _ if letter('F') => Some(Action::Find),
+            _ if letter('P') => Some(Action::Palette),
             _ if letter('C') => Some(Action::Copy),
             _ if letter('V') => Some(Action::Paste),
             _ if letter('A') => Some(Action::SelectAll),

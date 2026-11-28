@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use winrust_ui::frame::Cx;
 
+use super::actions::Action;
 use super::demo::{Fake, HOME};
 use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 26] = [
+pub const STATES: [&str; 28] = [
     "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help", "split",
-    "split-live", "find", "find-none", "find-live",
+    "split-live", "find", "find-none", "find-live", "palette", "palette-search",
 ];
 
 const BEL: &str = "\x07";
@@ -374,6 +375,13 @@ pub fn build(state: &str) -> Terminal {
                     "selected" => {
                         t.compose_key(0x26, true, false, false, &mut cx);
                         t.compose_key(0x26, true, false, false, &mut cx);
+                    }
+                    // the design's "Command palette", and the same narrowed by what is typed
+                    "palette" | "palette-search" => {
+                        t.run(Action::Palette, &mut cx);
+                        if st == "palette-search" {
+                            t.palette_text("tab", &mut cx);
+                        }
                     }
                     // the design's "Find in output": `main` found twice in the first block's output
                     "find" | "find-none" => {

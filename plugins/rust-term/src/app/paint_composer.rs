@@ -44,8 +44,8 @@ struct Card {
     split: bool,
     /// This is the pane that has the keys.
     keys: bool,
-    /// The find bar has them for now (the card is not lit and shows no caret).
-    finding: bool,
+    /// The find bar or an overlay has them for now (the card is not lit and shows no caret).
+    elsewhere: bool,
     /// The running command has the keys (what is typed goes to it).
     takeover: bool,
     /// The shell ended, with this code.
@@ -78,7 +78,7 @@ impl Terminal {
             selected: tab.flow.sel.is_some(),
             split,
             keys: self.ids == 0,
-            finding: self.finding(),
+            elsewhere: self.finding() || self.over.is_some(),
             takeover: tab.takeover,
             ended: tab.exit,
         };
@@ -92,7 +92,7 @@ impl Terminal {
     fn paint_card(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect, k: &Card) {
         let card = Rect::new(area.x + 10.0, area.y + area.h - COMPOSER_H + 8.0, area.w - 20.0, COMPOSER_H - 8.0 - 10.0);
         // the design's `.inwrap:focus-within`, and the ring of the pane that has the keys when there are two
-        let focused = f.active() && k.ready && k.keys && !k.finding;
+        let focused = f.active() && k.ready && k.keys && !k.elsewhere;
         c.fill(card, 12.0, ink(if focused { 0.05 } else { 0.035 }));
         c.ring(card, 12.0, 1.0, if focused { accent().alpha(0.55) } else if k.split && k.keys { accent().alpha(0.45) } else { ink(0.06) });
 
@@ -201,7 +201,7 @@ impl Terminal {
                 }
             }
         });
-        if k.ready && k.keys && !k.finding {
+        if k.ready && k.keys && !k.elsewhere {
             let caret = Rect::new(x0 + caret_col as f32 * cell.0, y, 1.5, cell.1);
             f.mo.hits.caret = Some(caret);
             if f.active() {
