@@ -55,20 +55,26 @@ fn parse_disabled(out: &str) -> std::collections::HashSet<String> {
 
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
-/// The exe a Run command line points at, %VARS% expanded; None when it is not an .exe we can tell apart (scripts, URIs).
-fn exe_path(cmd: &str) -> Option<String> {
+/// A Run command line as (exe, the rest of the line), %VARS% expanded in both; None when it is not an .exe we can tell apart
+/// (scripts, URIs).
+fn split_command(cmd: &str) -> Option<(String, String)> {
     let mut c = cmd.trim().to_string();
     while let Some(a) = c.find('%') {
         let b = c[a + 1..].find('%')?;
         let val = std::env::var(&c[a + 1..a + 1 + b]).ok()?;
         c = format!("{}{}{}", &c[..a], val, &c[a + b + 2..]);
     }
-    let path = match c.strip_prefix('"') {
-        Some(rest) => rest.split('"').next()?.to_string(),
+    let (path, rest) = match c.strip_prefix('"') {
+        Some(rest) => { let (p, r) = rest.split_once('"')?; (p.to_string(), r.to_string()) }
         // ASCII lowercase: Unicode lowercase can change a character's length (U+0130), and the offset is used on `c` itself
-        None => c[..c.to_ascii_lowercase().find(".exe")? + 4].to_string(),
+        None => { let end = c.to_ascii_lowercase().find(".exe")? + 4; (c[..end].to_string(), c[end..].to_string()) }
     };
-    path.to_lowercase().ends_with(".exe").then_some(path)
+    path.to_lowercase().ends_with(".exe").then(|| (path, rest.trim().to_string()))
+}
+
+/// The exe a Run command line points at, %VARS% expanded; None when it is not an .exe we can tell apart (scripts, URIs).
+fn exe_path(cmd: &str) -> Option<String> {
+    split_command(cmd).map(|(exe, _)| exe)
 }
 
 /// Everything the shell should start at logon (commands for `cmd /c start ""`).
@@ -120,7 +126,9 @@ fn find_exe(name: &str) -> PathBuf {
     PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join("topbar").join(name)
 }
 
-fn bar_up() -> bool { unsafe { !FindWindowW(wide("topbar").as_ptr(), std::ptr::null()).is_null() } }
+/// The bar's window exists and answers (see `proc::bar_responsive`): a hung bar has hidden the taskbar and does nothing, so
+/// it must count as down. Every caller already waits for several failed looks in a row before it acts.
+fn bar_up() -> bool { winrust_common::proc::bar_responsive() }
 
 /// A minimized window left on screen (or minimized before the hide setting was applied) shows as a caption stub on
 /// the desktop: park it where Windows itself parks hidden minimized windows.
@@ -178,6 +186,10 @@ fn wallpaper_source() -> Option<PathBuf> {
 /// A failed conversion leaves no stale or missing path behind: the old code then pointed Windows at a file that did not
 /// exist, and the desktop went black until the next reboot (#108, #111).
 fn wallpaper_bmp() -> Option<PathBuf> {
+    // one conversion at a time: run_shell converts on a thread and again four seconds later, and two GdiplusStartup /
+    // GdiplusShutdown pairs and two writers of the same file must not overlap (the second then finds the file current and skips)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let src = wallpaper_source()?;
     if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")) {
         let _ = std::fs::remove_file(bmp_copy()?); // the desktop must not keep painting an old conversion
@@ -234,7 +246,13 @@ fn run_shell() {
     let list = autostart();
     log(&format!("autostart: {} entries", list.len()));
     for c in list {
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+        // an .exe is started the way Explorer starts a Run value: CreateProcess on the exe, the rest of the line as its arguments.
+        // Through `cmd /c start` an unquoted path with spaces ran "C:\Program", and & or | in the value were commands for cmd.
+        // Shortcuts, scripts and anything else still go through start (Startup folder entries are quoted paths).
+        let r = match split_command(&c) {
+            Some((exe, rest)) => { let mut p = quiet(exe); if !rest.is_empty() { p.raw_arg(rest); } p.spawn() }
+            None => quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn(),
+        };
         log(&format!("start {c} -> {:?}", r.map(|_| ())));
     }
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
@@ -281,7 +299,8 @@ fn supervise() {
             if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing
                 let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
-                let _ = quiet("explorer.exe").spawn();
+                // %SystemRoot%\explorer.exe, not whatever "explorer.exe" a folder earlier on PATH supplies
+                let _ = winrust_common::proc::start_shell_explorer();
                 std::process::exit(0);
             }
             misses = 0;
@@ -399,7 +418,7 @@ fn overlay() {
 /// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer once both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
-    let (mut starts, mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, 0, false);
+    let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut orphan) = (0, 0, 0, 0, false, 0);
     let (began, mut started_at) = (Instant::now(), Instant::now());
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
     let (expected, untracked) = if replace { expected_autostart(&autostart()) } else { (vec![], 0) };
@@ -424,8 +443,19 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         // desktop for that and brings it back when Settings closes): a desktop raised under it leaves Store apps cloaked
         // asked only when the desktop is missing: a process snapshot plus a PEB read per explorer.exe every 3 s was for nothing
         // the marker first: Settings sets it before it ends our desktop, so the gap until Explorer shows up is covered too
-        let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
-        dmiss = if desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
+        // Only the marker is a lend. A shell Explorer that is still there without it (the process that lent it died before its
+        // cleanup, the marker went with it) is an orphan: after a few looks it is ended and the desktop comes back, or the user
+        // would keep Explorer's taskbar under the bar and no desktop for good.
+        if desktop.exists() && !up() && !winrust_common::settings::explorer_lent() {
+            if replace && killed && !winrust_common::proc::shell_explorers().is_empty() {
+                (orphan, dmiss) = (orphan + 1, 0);
+                if orphan >= 3 { log("orphaned shell Explorer (no lend marker), ending it"); kill_shell_explorer(); orphan = 0; }
+            } else {
+                (orphan, dmiss) = (0, dmiss + 1);
+            }
+        } else {
+            (orphan, dmiss) = (0, 0);
+        }
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
         if bar_up() {
             misses = 0;
@@ -453,6 +483,10 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
 /// can be updated without admin. true = the user-folder shell took over (the loader must not run the shell logic as well).
 /// A missing copy or one that dies within 3 s (it started nothing yet) leaves false: the loader then does the job itself.
 fn bootstrap() -> bool {
+    // an elevated loader must not run a binary that a normal process can replace: the Program Files copy only
+    if winrust_common::proc::elevated() {
+        return false;
+    }
     let Ok(base) = std::env::var("LOCALAPPDATA") else { return false };
     let real = PathBuf::from(base).join(r"plugin-launcher\bin\rs-shell.exe");
     let me = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
@@ -493,7 +527,7 @@ fn main() {
             if !find_exe("topbar.exe").exists() {
                 eprintln!("refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", exe.display());
                 1
-            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &exe.to_string_lossy(), "/f"]).is_some() {
+            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]).is_some() { // quoted: a path with spaces is a command line
                 println!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)");
                 0
             } else { eprintln!("reg add failed"); 1 }
@@ -572,6 +606,11 @@ mod tests {
         assert_eq!(exe_path(r#""C:\a b\x.exe" --hidden"#).as_deref(), Some(r"C:\a b\x.exe"));
         assert_eq!(exe_path(r"C:\d\y.exe /background").as_deref(), Some(r"C:\d\y.exe"));
         assert_eq!(exe_path("script.bat"), None);
+        // the line is cut after the exe: the rest is the exe's arguments, and a path with spaces is not cut at the first space
+        assert_eq!(super::split_command(r#""C:\a b\x.exe" --hidden & calc"#), Some((r"C:\a b\x.exe".into(), "--hidden & calc".into())));
+        assert_eq!(super::split_command(r"C:\Program Files\Foo\app.exe /min"), Some((r"C:\Program Files\Foo\app.exe".into(), "/min".into())));
+        assert_eq!(super::split_command(r"C:\d\y.exe"), Some((r"C:\d\y.exe".into(), String::new())));
+        assert_eq!(super::split_command("cmd /c script.bat"), None);
         // a character whose lowercase is longer (İ) before the .exe must not shift the cut
         assert_eq!(exe_path("C:\\İİ\\z.EXE /x").as_deref(), Some("C:\\İİ\\z.EXE"));
         assert!(exe_path(r"%windir%\system32\z.exe").unwrap().to_lowercase().ends_with(r"system32\z.exe"));

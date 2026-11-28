@@ -1,12 +1,21 @@
 //! topbar: tray (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+/// The window belongs to a process called explorer.exe. `--restore` runs in a second process, where HOST is empty and the live
+/// bar's own Shell_TrayWnd host (created topmost, so found first) looks like Explorer's taskbar: restoring that one hid nothing
+/// back and deleted the saved state.
+unsafe fn of_explorer(h: HWND) -> bool {
+    let mut pid = 0u32;
+    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, &mut pid);
+    winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
+}
+
 /// First top-level window of the class that is not our own tray host (explorer's real taskbar).
 pub(crate) unsafe fn find_other(class: &str) -> HWND {
     let (c, mut h) = (wide(class), null_mut());
     loop {
         h = FindWindowExW(null_mut(), h, c.as_ptr(), null());
-        if h.is_null() || h != HOST.get() {
+        if h.is_null() || (h != HOST.get() && of_explorer(h)) {
             return h;
         }
     }
@@ -34,7 +43,7 @@ pub(crate) unsafe fn taskbar_windows() -> Vec<HWND> {
             if h.is_null() {
                 break;
             }
-            if h != HOST.get() {
+            if h != HOST.get() && of_explorer(h) {
                 v.push(h);
             }
         }
