@@ -437,6 +437,23 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// Review finding: a file of 256 MiB or more is copied with COPY_FILE_NO_BUFFERING, which older Windows refused for a size that is
+    /// not a sector multiple. Measured on this machine (it writes 257 MB, so it is not run by default).
+    #[test]
+    #[ignore = "writes 257 MB"]
+    fn a_big_file_of_an_odd_size_copies_unbuffered() {
+        let d = tmp("bigodd");
+        let size = BIG + 12_345; // not a multiple of any sector size
+        let src = d.join("big.bin");
+        let f = fs::File::create(&src).unwrap();
+        f.set_len(size).unwrap();
+        drop(f);
+        let p = Progress::new(String::new());
+        copy_file(&src, &d.join("copy.bin"), size, &p).unwrap();
+        assert_eq!(fs::metadata(d.join("copy.bin")).unwrap().len(), size);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_copy_stops_on_cancel_leaves_no_half_file_and_a_move_deletes_nothing() {
         let d = tmp("cancel");
