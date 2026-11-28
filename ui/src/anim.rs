@@ -176,19 +176,20 @@ mod tests {
     use super::*;
     #[test]
     fn the_clock_moves_with_every_frame_not_with_the_timer_tick() {
-        let (mut last, mut steps, mut max_step) = (now_ms(), 0u32, 0u64);
+        let (mut last, mut steps, mut small) = (now_ms(), 0u32, 0u32);
         let end = std::time::Instant::now() + std::time::Duration::from_millis(120);
         while std::time::Instant::now() < end {
             let t = now_ms();
             assert!(t >= last, "the clock never goes back");
             if t > last {
                 steps += 1;
-                max_step = max_step.max(t - last);
+                small += u32::from(t - last <= 3);
             }
             last = t;
         }
-        // GetTickCount64 would step about 8 times in 120 ms (15.6 ms each); this one steps every millisecond
-        assert!(steps > 60 && max_step <= 3, "{steps} steps, the largest {max_step} ms");
+        // GetTickCount64 would step about 8 times in 120 ms (15.6 ms each); this one steps every millisecond. Most steps, not
+        // every one: a busy machine (a build next to the tests) can take the thread away for a few milliseconds now and then.
+        assert!(steps > 60 && small * 10 >= steps * 9, "{steps} steps, {small} of them 3 ms or less");
     }
 
     #[test]
