@@ -22,6 +22,18 @@ pub const PWSH_INIT: &str = include_str!("term-init.ps1");
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
+/// The environment block for CreateProcessW: `base` (ours) with `extra` set over it, sorted by name, as UTF-16 `NAME=value\0` ending in
+/// an empty entry. Taken as OS strings: Windows lets a name or value hold an unpaired surrogate, and `std::env::vars()` panics on one.
+fn environment_block(mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)>, extra: &[(String, String)]) -> Vec<u16> {
+    for (key, value) in extra {
+        vars.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        vars.push((key.into(), value.into()));
+    }
+    vars.sort_by_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    let mut block: Vec<u16> = vars.iter().flat_map(|(k, v)| k.encode_wide().chain(Some(b'=' as u16)).chain(v.encode_wide()).chain(Some(0))).collect();
+    block.push(0);
+    block
+}
 fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     let (mut read, mut write) = (null_mut(), null_mut());
     if unsafe { CreatePipe(&mut read, &mut write, null(), 0) } == 0 {
@@ -133,17 +145,7 @@ impl Pty {
         let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         let mut command = wide(std::ffi::OsStr::new(cmdline));
         let directory = cwd.map(|p| wide(p.as_os_str()));
-        let mut vars: Vec<(String, String)> = std::env::vars().collect();
-        for (key, value) in env {
-            vars.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
-            vars.push((key.clone(), value.clone()));
-        }
-        vars.sort_by_key(|(k, _)| k.to_uppercase());
-        let mut environment: Vec<u16> = vars
-            .iter()
-            .flat_map(|(k, v)| format!("{k}={v}\0").encode_utf16().collect::<Vec<_>>())
-            .collect();
-        environment.push(0);
+        let environment = environment_block(std::env::vars_os().collect(), env);
         let ok = unsafe {
             CreateProcessW(
                 null(),
@@ -384,6 +386,16 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64(&[0xFF, 0xFE, 0xFD]), "//79");
+    }
+    #[test]
+    fn environment_block_survives_non_unicode_values() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        let bad = OsString::from_wide(&[0x61, 0xD800, 0x62]); // an unpaired surrogate: not valid Unicode
+        let block = environment_block(vec![("Zed".into(), bad), ("path".into(), "x".into())], &[("PATH".into(), "y".into())]);
+        let mut want: Vec<u16> = "PATH=y\0Zed=a".encode_utf16().collect();
+        want.extend([0xD800, 0x62, 0, 0]);
+        assert_eq!(block, want);
     }
     #[test]
     fn shell_helpers() {

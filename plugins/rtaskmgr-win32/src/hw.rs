@@ -411,7 +411,8 @@ mod tests {
         eprintln!("GPU reg: {:?}", g);
         assert!(!g.driver_version.is_empty(), "{g:?}");
         if !crate::perf::static_info().gpu_name.is_empty() {
-            assert!(g.vram > 512 * 1024 * 1024, "видеопамять не прочиталась: {g:?}");
+            // any size: an integrated GPU may have only 512 MB (or less) of its own, which is not a failed read
+            assert!(g.vram > 0, "видеопамять не прочиталась: {g:?}");
         }
         if let Some(n) = Nvml::new() {
             let t = n.temp().expect("температура");

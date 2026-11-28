@@ -19,12 +19,13 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     cancel: AtomicBool, // Esc: packing and unpacking stop at the next step
+    done: AtomicBool, // this job's own end: its ticker stops on it, not on RUNNING (a job that starts next sets that again)
     started: Instant,
 }
 
 impl Progress {
     fn new(what: String) -> Arc<Progress> {
-        Arc::new(Progress { what, files: 0.into(), total_files: 0.into(), bytes: 0.into(), total_bytes: 0.into(), cancel: false.into(), started: Instant::now() })
+        Arc::new(Progress { what, files: 0.into(), total_files: 0.into(), bytes: 0.into(), total_bytes: 0.into(), cancel: false.into(), done: false.into(), started: Instant::now() })
     }
 
     fn cancelled(&self) -> bool {
@@ -74,7 +75,7 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<(), String>
         let p = p.clone();
         move || {
             // tell the window a few times a second while the job runs: it draws the progress
-            while RUNNING.load(Relaxed) {
+            while !p.done.load(Relaxed) {
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, super::fm::live::MSG_TICK, 0, 0) };
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -84,6 +85,7 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<(), String>
     std::thread::spawn(move || {
         let r = f(&p);
         *JOB.lock().unwrap() = None;
+        p.done.store(true, Relaxed);
         RUNNING.store(false, Relaxed);
         let _ = ticker.join();
         let msg = Box::new(r.err());
@@ -99,15 +101,21 @@ type Entry = (PathBuf, PathBuf, Option<u64>);
 
 /// Everything under `src`, folders before their contents. Links and junctions to folders are not followed (no loops).
 fn walk(src: &Path, rel: PathBuf, out: &mut Vec<Entry>) -> std::io::Result<()> {
+    walk_links(src, rel, out, &mut vec![])
+}
+
+/// [`walk`] that also says which folder links it left out.
+fn walk_links(src: &Path, rel: PathBuf, out: &mut Vec<Entry>, links: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let md = fs::symlink_metadata(src)?;
     if md.is_dir() {
         out.push((src.to_path_buf(), rel.clone(), None));
         for e in fs::read_dir(src)? {
             let e = e?;
-            walk(&e.path(), rel.join(e.file_name()), out)?;
+            walk_links(&e.path(), rel.join(e.file_name()), out, links)?;
         }
     } else if md.file_type().is_symlink() && fs::metadata(src).is_ok_and(|m| m.is_dir()) {
         // a directory link: skipped on purpose
+        links.push(src.to_path_buf());
     } else {
         out.push((src.to_path_buf(), rel, Some(fs::metadata(src).map_or(md.len(), |m| m.len()))));
     }
@@ -130,10 +138,20 @@ pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
 
 /// The destination accepts new files without elevation (otherwise the shell copy asks for it).
 pub fn writable(dir: &Path) -> bool {
-    let t = dir.join(format!(".winrust-{}.tmp", std::process::id()));
-    let ok = fs::File::create(&t).is_ok();
-    let _ = fs::remove_file(&t);
-    ok
+    // `create_new`: a file that is already there (the user's own, or a probe left by a crash) is never truncated, and only a probe made
+    // here is removed. A taken name tries the next one.
+    for n in 0..8 {
+        let t = dir.join(format!(".winrust-{}-{n}.tmp", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&t) {
+            Ok(_) => {
+                let _ = fs::remove_file(&t);
+                return true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Same volume: a move is a rename there, the shell does that instantly.
@@ -191,10 +209,15 @@ pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf, then_delete: bool) -> boo
 
 fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Result<(), String> {
     let mut entries = vec![];
+    let mut links = vec![];
     for src in from {
         let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?.to_string_lossy().into_owned();
         let top = free_name(to, &name, src.is_dir());
-        walk(src, PathBuf::from(top.file_name().unwrap()), &mut entries).map_err(|e| format!("{}: {e}", src.display()))?;
+        walk_links(src, PathBuf::from(top.file_name().unwrap()), &mut entries, &mut links).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    // A move deletes the source tree, and the folder links in it are not copied (a link may point anywhere): refuse before anything is touched.
+    if then_delete && !links.is_empty() {
+        return Err(format!("A folder link ({}) cannot be moved to another drive. Nothing was moved.", links[0].display()));
     }
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
@@ -549,6 +572,35 @@ mod tests {
         let t = Instant::now();
         zip_now(&[small.clone()], &root.join("ours.zip"), &Progress::new(String::new())).unwrap();
         println!("BENCH zip small: ours {:.2} s", t.elapsed().as_secs_f64());
+    }
+
+    #[test]
+    fn write_probe_keeps_existing_files() {
+        let d = tmp("probe");
+        let mine = d.join(format!(".winrust-{}-0.tmp", std::process::id()));
+        fs::write(&mine, "user data").unwrap();
+        assert!(writable(&d));
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "user data", "a file with the probe's name is left alone");
+        assert!(!writable(&d.join("missing")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A move to another drive must not delete a folder link it did not copy (a junction needs no privilege to make).
+    #[test]
+    fn move_refuses_folder_links() {
+        let d = tmp("links");
+        tree(&d);
+        fs::create_dir(d.join("dst")).unwrap();
+        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(d.join("src/jn")).arg(d.join("dst")).output().is_ok_and(|o| o.status.success());
+        if made {
+            let e = copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap_err();
+            assert!(e.contains("jn") && d.join("src/one.txt").is_file() && !d.join("dst/src").exists(), "{e}");
+            // a plain copy still goes on, without the link
+            copy_now(&[d.join("src")], &d.join("dst"), false, &Progress::new(String::new())).unwrap();
+            assert!(d.join("dst/src/one.txt").is_file() && !d.join("dst/src/jn").exists());
+            let _ = fs::remove_dir(d.join("src/jn")); // the junction itself, not what it points at
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
