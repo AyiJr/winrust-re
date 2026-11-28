@@ -65,7 +65,8 @@ fn exe_path(cmd: &str) -> Option<String> {
     }
     let path = match c.strip_prefix('"') {
         Some(rest) => rest.split('"').next()?.to_string(),
-        None => c[..c.to_lowercase().find(".exe")? + 4].to_string(),
+        // ASCII lowercase: Unicode lowercase can change a character's length (U+0130), and the offset is used on `c` itself
+        None => c[..c.to_ascii_lowercase().find(".exe")? + 4].to_string(),
     };
     path.to_lowercase().ends_with(".exe").then_some(path)
 }
@@ -565,6 +566,8 @@ mod tests {
         assert_eq!(exe_path(r#""C:\a b\x.exe" --hidden"#).as_deref(), Some(r"C:\a b\x.exe"));
         assert_eq!(exe_path(r"C:\d\y.exe /background").as_deref(), Some(r"C:\d\y.exe"));
         assert_eq!(exe_path("script.bat"), None);
+        // a character whose lowercase is longer (İ) before the .exe must not shift the cut
+        assert_eq!(exe_path("C:\\İİ\\z.EXE /x").as_deref(), Some("C:\\İİ\\z.EXE"));
         assert!(exe_path(r"%windir%\system32\z.exe").unwrap().to_lowercase().ends_with(r"system32\z.exe"));
     }
     #[test]
