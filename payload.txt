@@ -11,5 +11,6 @@ rs-shell.exe = target/release/rs-shell.exe
 winrust-disk.exe = target/release/winrust-disk.exe
 photoview.exe = target/release/photoview.exe
 rust-settings.exe = target/release/rust-settings.exe
+rs-term.exe = target/release/rs-term.exe
 debloat.exe = target/release/debloat.exe
 purge.exe = target/release/purge.exe

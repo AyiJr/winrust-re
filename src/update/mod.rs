@@ -9,7 +9,7 @@ use crate::*;
 mod manifest;
 mod swap;
 use manifest::{is_not_found, sha256_hex, verify, ver};
-use swap::swap_all;
+pub(crate) use swap::swap_all; // also the installer's update of the terminal, which must not end the open windows
 
 /// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
@@ -37,7 +37,7 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "debloat.exe" => vec![tm_dir().join(name), db_dir().join(name)],
         "topbar.exe" | "reshell.exe" => vec![bar_dir().join(name)],
         "rust-explorer.exe" | "rs-shell.exe" => vec![rx_dir().join(name)],
-        "winrust-disk.exe" | "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
+        "winrust-disk.exe" | "photoview.exe" | "rust-settings.exe" | "rs-term.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
         _ => vec![],
     }
 }
