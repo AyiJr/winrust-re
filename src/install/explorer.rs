@@ -202,22 +202,32 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
     let _ = run("schtasks", &["/delete", "/tn", "rs-overlay", "/f"]);
     let _ = run("reg", &["delete", RX_SWITCH, "/f"]);
+    let mut failed = Vec::new();
     for (i, k) in RX_FOLDERS.iter().enumerate() {
         let _ = run("reg", &["delete", k, "/f"]); // only our HKCU override; the system's verbs under HKLM stay
         let bak = rx_folders_bak(i);
         if bak.is_file() {
-            soft(&tf!("привязка папок {k} не возвращена", "folder verbs {k} were not restored", ja: "フォルダー動詞 {k} を復元できませんでした", pt: "os verbos de pasta {k} não foram restaurados", zh: "文件夹菜单命令 {k} 未恢复"), run("reg", &["import", &bak.display().to_string()]));
+            if let Err(e) = run("reg", &["import", &bak.display().to_string()]) {
+                failed.push(format!("{}: {e}", tf!("привязка папок {k} не возвращена", "folder verbs {k} were not restored", ja: "フォルダー動詞 {k} を復元できませんでした", pt: "os verbos de pasta {k} não foram restaurados", zh: "文件夹菜单命令 {k} 未恢复")));
+            }
         }
     }
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
     }
     let _ = run("powershell", &["-NoProfile", "-Command", r#"if (-not (Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { $_.CommandLine -match '(?i)explorer\.exe"?(\s+/NoUACCheck)?\s*$' })) { runas /trustlevel:0x20000 C:\Windows\explorer.exe }"#]);
+    // The shell is handed back either way. A failed AutoRestartShell write or folder import keeps the folder (it is what marks the
+    // plugin installed, and it holds the .reg backups) and the saved state, so the uninstall can be repeated: deleting them would
+    // lose the other file manager's verbs for good and leave Windows' shell recovery switched off.
+    if let Err(e) = r {
+        failed.insert(0, e);
+    }
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
     let _ = fs::remove_file(rx_lnk());
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
     let _ = fs::remove_dir_all(rx_dir());
-    if r.is_ok() {
-        let _ = run("reg", &["delete", RX_STATE, "/f"]);
-    }
-    r
+    let _ = run("reg", &["delete", RX_STATE, "/f"]);
+    Ok(())
 }
