@@ -2,11 +2,11 @@
 //! the input line with its caret and the grey suggestion) and the popup of completions or history over it. The design's `.inwrap`.
 use winrust_ui::frame::{Cursor, Frame, Id};
 use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
-use winrust_ui::widgets::look::{MENU, T1, T2, T3, T4, accent};
+use winrust_ui::widgets::look::{T1, T2, T3, T4, accent};
 
 use super::backend::Kind as Shell;
 use super::composer::{Kind, PopKind, Popup};
-use super::draw::{COMPOSER_H, ID_INPUT, ID_POP};
+use super::draw::{COMPOSER_H, ID_INPUT, ID_POP, POP_EDGE, plate};
 use super::flow::short_path;
 use super::look::{self, AMBER, BLU};
 use super::model::Terminal;
@@ -223,10 +223,7 @@ impl Terminal {
         let w = 420.0f32.min(area.w - 20.0);
         let h = 6.0 + 22.0 + n * 30.0 + (n - 1.0).max(0.0) + 6.0;
         let r = Rect::new(area.x + 10.0, card.y - 6.0 - h, w, h);
-        c.outside(r, 12.0, |c| c.shadow(r, 12.0, 18.0, 48.0, Rgba::css(0, 0, 0, 0.55)));
-        c.fill(r, 12.0, MENU);
-        c.ring(r.inset(-1.0), 13.0, 1.0, Rgba::css(0, 0, 0, 0.55));
-        c.ring(r, 12.0, 1.0, ink(0.09));
+        plate(c, r, 12.0, &POP_EDGE);
         f.item(ID_POP - 1, r);
         let (title, hint) = match p.kind {
             PopKind::History => ("History", "\u{2191}\u{2193} \u{b7} Enter to run"),

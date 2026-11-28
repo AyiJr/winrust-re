@@ -4,7 +4,7 @@
 use winrust_ui::frame::{Frame, Id};
 use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
 use winrust_ui::widgets::caption::window_buttons;
-use winrust_ui::widgets::look::{T1, T2, T3, T4, accent, focus_ring};
+use winrust_ui::widgets::look::{MENU_SOLID, T1, T2, T3, T4, accent, focus_ring};
 
 use super::backend::Profile;
 use super::look::{self, BAR, PANE};
@@ -46,6 +46,28 @@ const BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-.01M6 21a3 3 0 1 0 0-.01M18 9c0 6
 
 const fn ink(a: f32) -> Rgba {
     Rgba::white(a)
+}
+
+/// How an overlay stands off the window: its shadow (`0 <dy>px <blur>px rgba(0,0,0,<shadow>)`), the dark edge outside it and the light
+/// one inside (the design's `0 0 0 1px rgba(0,0,0,<outer>), inset 0 0 0 1px rgba(var(--ink),<inner>)`).
+pub(super) struct Edge {
+    pub dy: f32,
+    pub blur: f32,
+    pub shadow: f32,
+    pub outer: f32,
+    pub inner: f32,
+}
+
+/// The popup over the composer and the menus (`.pop`, `.cm`).
+pub(super) const POP_EDGE: Edge = Edge { dy: 18.0, blur: 48.0, shadow: 0.55, outer: 0.55, inner: 0.09 };
+
+/// The plate of an overlay: the shadow round it, `--menu` solid (at the design's 98 % the text under it shows through: see
+/// `look::MENU_SOLID`), its two edges.
+pub(super) fn plate(c: &mut Canvas<'_>, r: Rect, radius: f32, e: &Edge) {
+    c.outside(r, radius, |c| c.shadow(r, radius, e.dy, e.blur, Rgba::css(0, 0, 0, e.shadow)));
+    c.fill(r, radius, MENU_SOLID);
+    c.ring(r.inset(-1.0), radius + 1.0, 1.0, Rgba::css(0, 0, 0, e.outer));
+    c.ring(r, radius, 1.0, ink(e.inner));
 }
 
 /// A turning ring: the design's spinner, `r` big, a quarter of it in the accent. It turns with the clock and asks for the frame after it.
