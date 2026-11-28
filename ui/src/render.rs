@@ -50,6 +50,16 @@ const STAGE_INSET: f32 = 40.0;
 /// The stage's colour (`rootBg` of the mockups): the same in both modes.
 const STAGE: u32 = 0xff05_070c;
 
+/// The biggest side of a stage, in device pixels (a typo like `w=1e9` must fail, not try to allocate it).
+const MAX_STAGE_PX: f32 = 16384.0;
+
+/// Whether `o` describes a picture that can be made: finite, positive sizes, a window that fits inside the stage's margin, and a
+/// stage of sane size (a negative `w` once reached the allocation as an enormous pixel count and aborted the process).
+fn sane(o: &Opts) -> bool {
+    let inset = if o.max { 0.0 } else { 2.0 * STAGE_INSET };
+    [o.w, o.h, o.scale].iter().all(|v| v.is_finite() && *v > 0.0) && o.w > inset && o.h > inset && o.w * o.scale <= MAX_STAGE_PX && o.h * o.scale <= MAX_STAGE_PX
+}
+
 /// A frame of `core` into a DIB surface, premultiplied pixels.
 fn frame(g: &mut Gfx, core: &mut Core, surf: &mut Surface, now: u64) -> bool {
     let (w, h) = ((core.size.0 * core.scale).round() as i32, (core.size.1 * core.scale).round() as i32);
@@ -59,6 +69,9 @@ fn frame(g: &mut Gfx, core: &mut Core, surf: &mut Surface, now: u64) -> bool {
 /// Draws `app` the way a user has brought it to (`o`) into the window of a stage and returns the stage's pixels, and its size in
 /// device pixels. The window's pointer events are the ones a mouse would make, one at a time, each with a frame between.
 pub fn render_pixels(app: Box<dyn App>, o: &Opts) -> Option<(Vec<u32>, i32, i32)> {
+    if !sane(o) {
+        return None;
+    }
     let s = o.scale;
     let clicks: Vec<Id> = app.demo_clicks().into_iter().chain(o.click.iter().copied()).collect();
     let px = |d: f32| (d * s).round() as i32;
@@ -107,7 +120,7 @@ pub fn render_pixels(app: Box<dyn App>, o: &Opts) -> Option<(Vec<u32>, i32, i32)
     }
 
     let (sw, sh) = (px(o.w), px(o.h));
-    let mut stage = vec![STAGE; (sw * sh) as usize];
+    let mut stage = vec![STAGE; sw as usize * sh as usize];
     let origin = if o.max { (0, 0) } else { (px(STAGE_INSET), px(STAGE_INSET)) };
     if !o.max {
         let (dw, dh) = shadow_extent(win_w, win_h);
@@ -212,4 +225,18 @@ pub fn cli(args: &[String], demo: fn(&str) -> Box<dyn App>, states: &[&str]) -> 
         return Some(crate::bench::run(rest, demo));
     }
     after("--selftest").map(|rest| crate::selftest::run(rest, demo))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn impossible_sizes_are_refused() {
+        let o = |w, h, scale, max| Opts { w, h, scale, max, ..Opts::default() };
+        assert!(sane(&o(1240.0, 820.0, 1.0, false)) && sane(&o(100.0, 100.0, 2.0, true)));
+        for bad in [o(-1.0, 820.0, 1.0, false), o(-100.0, -100.0, 1.0, false), o(0.0, 820.0, 1.0, true), o(f32::NAN, 820.0, 1.0, false), o(f32::INFINITY, 820.0, 1.0, false), o(1240.0, 820.0, 0.0, false), o(1240.0, 820.0, -1.5, false), o(60.0, 820.0, 1.0, false), o(1e9, 820.0, 1.0, false)] {
+            assert!(!sane(&bad), "{bad:?}");
+        }
+    }
 }
