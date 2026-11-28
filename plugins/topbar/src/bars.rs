@@ -114,6 +114,24 @@ pub(crate) fn work_rect(mon: R4, side: Side, strip: R4) -> R4 {
     }
 }
 
+/// The work area of monitor `mon` once the bar that held `strip` on it is gone, from the work area `work` it stands in now: the
+/// edge that sat against the strip goes back to the monitor's, and every other edge stays (another appbar's reservation is not
+/// ours to erase; it moves into the freed room itself when it hears of the removal). A work area that does not end at the strip
+/// is left as it is.
+pub(crate) fn work_after_leaving(mon: R4, side: Side, strip: R4, work: R4) -> R4 {
+    let mut w = work;
+    if strip.2 <= strip.0 || strip.3 <= strip.1 {
+        return w; // nothing was reserved (auto-hide, or never placed)
+    }
+    match side {
+        Side::Left if w.0 == strip.2 => w.0 = mon.0,
+        Side::Right if w.2 == strip.0 => w.2 = mon.2,
+        Side::Bottom if w.3 == strip.1 => w.3 = mon.3,
+        _ => {}
+    }
+    w
+}
+
 /// The pointer is in the hot zone of a bar's edge of monitor `mon`: `reach` deep from the edge (the bar's own depth while it is out,
 /// a thin strip while it is away), and on that monitor, not on the next one.
 pub(crate) fn pointer_at_edge(mon: R4, side: Side, pt: (i32, i32), reach: i32) -> bool {
@@ -399,8 +417,14 @@ unsafe fn destroy(b: &Rc<BarCx>, monitor_alive: bool) {
         SHAppBarMessage(ABM_REMOVE, &mut ab);
     }
     if monitor_alive {
-        let r = b.rect();
-        set_work_area(RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 }, b.mon.get().id);
+        // only what this bar reserved goes back: the work area was set to the whole monitor here, which also erased what another
+        // appbar on that monitor had reserved
+        let (r, id) = (b.rect(), b.mon.get().id);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        let cur = if GetMonitorInfoW(id as HMONITOR, &mut mi) != 0 { (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) } else { r };
+        let w = work_after_leaving(r, i18n::style::side(), b.strip.get(), cur);
+        set_work_area(RECT { left: w.0, top: w.1, right: w.2, bottom: w.3 }, id);
     }
     BARS.with_borrow_mut(|v| v.retain(|x| !Rc::ptr_eq(x, b)));
     if OPENER.get() == b.hwnd {
@@ -666,6 +690,20 @@ mod tests {
         let (s, ok) = place_budget(span, 10_000 + PLACE_SPAN_MS);
         assert!(ok && s == (10_000 + PLACE_SPAN_MS, 1));
         assert!(place_budget((0, 0), 0).1, "the very first one always goes");
+    }
+
+    #[test]
+    fn a_bar_that_leaves_gives_back_its_own_strip_and_not_another_appbars() {
+        let left = (-1920, 0, 0, 1080);
+        let strip = (-1920, 1026, 0, 1080);
+        assert_eq!(work_after_leaving(left, Side::Bottom, strip, (-1920, 0, 0, 1026)), left, "only our strip was reserved: the whole monitor");
+        // another appbar holds 40 at the top: it stays
+        assert_eq!(work_after_leaving(left, Side::Bottom, strip, (-1920, 40, 0, 1026)), (-1920, 40, 0, 1080));
+        // another appbar sits under ours on the edge: the work area does not end at our strip, it is left to that appbar
+        assert_eq!(work_after_leaving(left, Side::Bottom, strip, (-1920, 0, 0, 986)), (-1920, 0, 0, 986));
+        assert_eq!(work_after_leaving(left, Side::Left, (-1920, 0, -1866, 1080), (-1866, 0, 0, 1080)), left);
+        assert_eq!(work_after_leaving(left, Side::Right, (-54, 0, 0, 1080), (-1920, 0, -54, 1080)), left);
+        assert_eq!(work_after_leaving(left, Side::Bottom, (0, 0, 0, 0), (-1920, 0, 0, 1080)), left, "nothing reserved: untouched");
     }
 
     #[test]
