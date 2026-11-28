@@ -19,12 +19,13 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     cancel: AtomicBool, // Esc: packing and unpacking stop at the next step
+    done: AtomicBool, // this job's own end: its ticker stops on it, not on RUNNING (a job that starts next sets that again)
     started: Instant,
 }
 
 impl Progress {
     fn new(what: String) -> Arc<Progress> {
-        Arc::new(Progress { what, files: 0.into(), total_files: 0.into(), bytes: 0.into(), total_bytes: 0.into(), cancel: false.into(), started: Instant::now() })
+        Arc::new(Progress { what, files: 0.into(), total_files: 0.into(), bytes: 0.into(), total_bytes: 0.into(), cancel: false.into(), done: false.into(), started: Instant::now() })
     }
 
     fn cancelled(&self) -> bool {
@@ -74,7 +75,7 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<(), String>
         let p = p.clone();
         move || {
             // tell the window a few times a second while the job runs: it draws the progress
-            while RUNNING.load(Relaxed) {
+            while !p.done.load(Relaxed) {
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, super::fm::live::MSG_TICK, 0, 0) };
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -84,6 +85,7 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<(), String>
     std::thread::spawn(move || {
         let r = f(&p);
         *JOB.lock().unwrap() = None;
+        p.done.store(true, Relaxed);
         RUNNING.store(false, Relaxed);
         let _ = ticker.join();
         let msg = Box::new(r.err());
