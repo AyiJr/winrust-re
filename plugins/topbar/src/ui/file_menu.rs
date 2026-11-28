@@ -212,6 +212,19 @@ pub fn sub_place(card: Rect, row_y: f32, size: (f32, f32), room: (f32, f32, f32,
     (Rect::new(x, y, size.0, size.1), flip)
 }
 
+/// The scroll offset that shows the row at `y` (`h` high) in a view `view_h` high that stands at `scroll`: unchanged when it is
+/// in view already, else as little as it takes.
+#[must_use]
+pub fn reveal(scroll: f32, y: f32, h: f32, view_h: f32) -> f32 {
+    if y < scroll {
+        y
+    } else if y + h > scroll + view_h {
+        y + h - view_h
+    } else {
+        scroll
+    }
+}
+
 /// The next item of `rows` after `from` going `down` or up, round the ends; from nothing: the first going down, the last going up.
 #[must_use]
 pub fn step(rows: &[Row], from: Option<usize>, down: bool) -> Option<usize> {
@@ -1004,10 +1017,22 @@ impl FileMenu {
                 }
             };
             match vk {
-                DOWN | TAB => set(&mut st, step(&list, o.f, true)),
-                UP => set(&mut st, step(&list, o.f, false)),
-                HOME => set(&mut st, step(&list, None, true)),
-                END => set(&mut st, step(&list, None, false)),
+                DOWN | TAB => {
+                    set(&mut st, step(&list, o.f, true));
+                    self.sub_reveal(&mut st, &list);
+                }
+                UP => {
+                    set(&mut st, step(&list, o.f, false));
+                    self.sub_reveal(&mut st, &list);
+                }
+                HOME => {
+                    set(&mut st, step(&list, None, true));
+                    self.sub_reveal(&mut st, &list);
+                }
+                END => {
+                    set(&mut st, step(&list, None, false));
+                    self.sub_reveal(&mut st, &list);
+                }
                 LEFT => {
                     st.sub = None;
                     st.foc = Some(o.parent);
@@ -1021,6 +1046,7 @@ impl FileMenu {
                 0x41..=0x5A => {
                     if let Some(j) = jump(&list, o.f, vk as u8 as char) {
                         set(&mut st, Some(j));
+                        self.sub_reveal(&mut st, &list);
                     }
                 }
                 _ => return false,
@@ -1080,6 +1106,17 @@ impl FileMenu {
         let h = (content_h + 2.0 * SUB_PAD).min(room.3 - room.1 - 2.0 * EDGE);
         let (r, flip) = sub_place(self.card(st.more), self.row_top(st.more, o.parent, st.scroll), (w, h), room);
         Some((r, flip, list, o.parent))
+    }
+
+    /// Brings the submenu's lit row into view when the submenu is taller than its card (the keyboard moved the light, as `focus`
+    /// does for the menu: Enter would otherwise press a row nobody sees).
+    fn sub_reveal(&self, st: &mut St, list: &[Row]) {
+        let Some(f) = st.sub.and_then(|o| o.f) else { return };
+        let Some((card, ..)) = self.sub_card_with(st) else { return };
+        let (placed, content_h) = stack(list);
+        let Some(&(y, h)) = placed.get(f) else { return };
+        let max = (content_h + 2.0 * SUB_PAD - card.h).max(0.0);
+        st.sub_scroll = reveal(st.sub_scroll, y, h, card.h - 2.0 * SUB_PAD).clamp(0.0, max);
     }
 
     /// Lights row `to` (the keyboard) and brings it into view.
@@ -1284,6 +1321,15 @@ mod tests {
         assert_eq!(sub_width(&[item("Notepad", Do::Nothing)]), 220.0);
         assert_eq!(sub_width(&[item(&"x".repeat(60), Do::Nothing)]), 300.0);
         assert_eq!(sub_width(&[item("Visual Studio Code", Do::Nothing).badge("Default")]), ((18.0f32 + 8.0) * 6.9 + 70.0).round());
+    }
+
+    #[test]
+    fn a_row_the_keyboard_lights_is_scrolled_into_view() {
+        // rows of 32 in a view of 160 standing at 100
+        assert_eq!(reveal(100.0, 120.0, 32.0, 160.0), 100.0, "in view: stays");
+        assert_eq!(reveal(100.0, 64.0, 32.0, 160.0), 64.0, "above the view: its top is the view's");
+        assert_eq!(reveal(100.0, 256.0, 32.0, 160.0), 128.0, "under the view: its foot is the view's");
+        assert_eq!(reveal(100.0, 100.0, 32.0, 160.0), 100.0);
     }
 
     #[test]
