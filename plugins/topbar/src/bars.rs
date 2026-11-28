@@ -458,7 +458,16 @@ pub(crate) unsafe fn sync() {
     let Some(main) = main_bar() else { return };
     // the main bar follows the primary monitor (the user may have made another one primary)
     if let Some(&m) = want.first() {
+        let was = main.mon.get();
         main.mon.set(m);
+        if was.dpi != m.dpi {
+            // another scale (the primary monitor's setting changed, or another monitor became primary): like the other bars, the
+            // main one makes its renderer again (its surfaces and fonts are in device pixels), and the scale the shared sizes use
+            // follows; the bar kept the scale it started with until the next start
+            main.scale.set(m.scale());
+            SCALE.set(m.scale());
+            *main.ui.borrow_mut() = barui::Bar::new(m.scale()).ok();
+        }
         if let Some(r) = main.ui.borrow_mut().as_mut() {
             r.set_origin((m.rect.0, m.rect.1));
         }
