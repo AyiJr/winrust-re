@@ -136,6 +136,9 @@ pub struct Core {
     press: Option<(Id, Button)>,
     pub pointer: Option<(f32, f32)>,
     last_click: Option<(Id, u64, f32, f32)>,
+    /// Until when (the clock of `draw`) the item under a pointer that stands still is looked up again after every frame: a wheel
+    /// notch moves the content under it and Windows sends no mouse message for that.
+    rehover_until: u64,
     cursor: Option<Cursor>,
     pub hwnd: isize,
     /// Shift and Ctrl at the last click or key: what the host tells it (`Cx::mods`).
@@ -160,6 +163,7 @@ impl Core {
             press: None,
             pointer: None,
             last_click: None,
+            rehover_until: 0,
             cursor: None,
             hwnd: 0,
             held: Mods::default(),
@@ -196,6 +200,18 @@ impl Core {
         }
         self.mo.sweep(now);
         self.redraw = false;
+        // The content glides under a pointer that has not moved: what is under it now is what it hovers and what a click would hit.
+        if now < self.rehover_until
+            && self.press.is_none()
+            && let Some((x, y)) = self.pointer
+        {
+            let over = self.mo.hits.at(x, y).map(|h| h.id);
+            if over != self.hover {
+                self.hover = over;
+                self.sync_tip(now);
+                self.redraw = true;
+            }
+        }
     }
 
     /// Frames must go on: something moves.
@@ -356,6 +372,7 @@ impl Core {
         let mut cx = self.cx();
         self.app.wheel_at(id, x, y, dx, dy, mods, &mut cx);
         self.finish(cx, now);
+        self.rehover_until = now + 400;
         self.redraw = true;
     }
 

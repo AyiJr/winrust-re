@@ -70,15 +70,13 @@ impl Disk {
         let map = Rect::new(16.0, BAR_H + TOOL_H, w - SIDE_W - 40.0, h - BAR_H - TOOL_H - STATUS_H - 12.0);
         let side = Rect::new(w - 12.0 - SIDE_W, BAR_H + TOOL_H, SIDE_W, map.h);
         self.ensure_layout((map.w, map.h));
-        self.hot = f.hover.and_then(|id| self.record_of(id)).or_else(|| {
-            let k = f.hover.filter(|id| (ID_TOP..ID_TOP + 5).contains(id))?;
-            self.tops.get((k - ID_TOP) as usize).copied().filter(|r| self.layout.as_ref().is_some_and(|l| l.items.iter().any(|i| i.id == *r)))
-        });
+        // Only a tile or a row of the list is "the item under the pointer". The rows of "Biggest here" and the legend are buttons of
+        // the details column itself: if hovering one of them changed what the column shows, the rows would move under the pointer,
+        // the column's height would change and its scroll offset would be clamped, which is the flicker the owner saw. They act on
+        // a click (or Enter) only, and hovering them is a light background and nothing else.
+        self.hot = f.hover.and_then(|id| self.record_of(id));
         let cats = self.cat_list();
-        let hl = match f.hover {
-            Some(id) if (ID_LEGEND..ID_LEGEND + cats.len() as Id).contains(&id) => Some(cats[(id - ID_LEGEND) as usize]),
-            _ => self.pin_hl,
-        };
+        let hl = self.pin_hl;
 
         c.fill(Rect::new(0.0, 0.0, w, h), 0.0, look::WIN);
         self.draw_map(c, f, map, hl);
@@ -668,7 +666,19 @@ impl Disk {
         let mut used_h = 0.0;
         // the scroll state is out of `self` while the content is drawn, which needs the rest of it
         let mut sc = std::mem::take(&mut self.side);
+        self.side_reveal = None;
         scroll(c, f, ID_SIDE, r, &mut sc, content_h, |c, f, v| used_h = self.side_content(c, f, v, cats, hl));
+        // What was just drawn is what the next wheel notch and the bar's thumb must be measured against, not the frame before it.
+        sc.set_extent(used_h.max(r.h), r.h);
+        // A row that Tab has just reached is brought into view once; a column that kept pulling it back would fight the wheel.
+        match self.side_reveal.take() {
+            Some((id, top, h)) if self.side_focus != Some(id) => {
+                sc.ensure_visible(top - 4.0, h + 8.0, f.now);
+                self.side_focus = Some(id);
+            }
+            Some(_) => {}
+            None => self.side_focus = None,
+        }
         self.side = sc;
         // the height is known only once drawn: a frame more when it changed
         if (used_h - self.side_h).abs() > 0.5 {
@@ -730,10 +740,18 @@ impl Disk {
                     ly += 24.0 + 2.0;
                 }
                 let b = Rect::new(lx, v.at(ly), iw, 24.0);
-                let hot = f.item(ID_LEGEND + k as Id, b);
+                // a category is a button (it pins the highlight of the map: a click or Enter); Free is only a label
+                let hot = if *is_cat { f.focusable(ID_LEGEND + k as Id, b) } else { f.item(ID_LEGEND + k as Id, b) };
+                if *is_cat {
+                    f.hand();
+                    if hot.focus {
+                        self.side_reveal = Some((ID_LEGEND + k as Id, ly, 24.0));
+                    }
+                }
                 let dim = if *is_cat { hl.is_some_and(|h| Some(h) != cats.get(k).copied()) } else { hl.is_some() };
                 let op = f.tween(ID_LEGEND + k as Id, 13, if dim { 0.5 } else { 1.0 }, 200, EASE);
                 c.fill(b, 7.0, Rgba::white(0.07 * hot.hover));
+                ring_focus(c, b, 7.0, hot.focus);
                 c.fill(Rect::new(b.x + 6.0, b.cy() - 4.0, 8.0, 8.0), 2.5, tone.fade(op));
                 c.text(name, Rect::new(b.x + 6.0 + 8.0 + 6.0, b.y, iw, b.h), lf, ui::T1.fade(op), Align::Start);
                 c.text(size, Rect::new(b.x + 6.0 + 8.0 + 6.0 + lw + 6.0, b.y, iw, b.h), sf, ui::T3.fade(op), Align::Start);
@@ -828,6 +846,9 @@ impl Disk {
             let hot = f.focusable(ID_ACT + k as Id, b);
             f.hand();
             f.tip(*tip);
+            if hot.focus {
+                self.side_reveal = Some((ID_ACT + k as Id, y, 32.0));
+            }
             c.transformed(b.cx(), b.cy(), 1.0 - 0.03 * hot.press, 0.0, 0.0, |c| {
                 let (bg, ink) = if *danger {
                     (look::red_bg(), look::RED)
@@ -869,9 +890,13 @@ impl Disk {
             let max = inside[0].1.max(1);
             for (k, (tid, bytes)) in inside.iter().enumerate() {
                 let b = Rect::new(x - 6.0, v.at(y), w + 12.0, 36.0);
-                let hot = f.item(ID_TOP + k as Id, b);
+                let hot = f.focusable(ID_TOP + k as Id, b);
                 f.hand();
+                if hot.focus {
+                    self.side_reveal = Some((ID_TOP + k as Id, y, 36.0));
+                }
                 c.fill(b, 8.0, Rgba::white(0.07 * hot.hover));
+                ring_focus(c, b, 8.0, hot.focus);
                 c.text_fit(data.name(*tid), Rect::new(x, b.y + 6.0, w - 70.0, 15.0), font(12.5, 500), ui::T1, Align::Start);
                 c.text(&human(*bytes), Rect::new(x, b.y + 6.0, w, 15.0), font(12.5, 400).tabular(), ui::T2, Align::End);
                 let bar = Rect::new(x, b.y + 6.0 + 15.0 + 5.0, w, 4.0);
