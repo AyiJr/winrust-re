@@ -222,6 +222,7 @@ unsafe fn show(h: HWND, run: bool) {
         let w = st(|s| (W as f32 * s.scale) as i32);
         (mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 5)
     };
+    QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // an answer still in flight from before the card was closed is stale
     st(|s| {
         s.text.clear();
         s.run = run;
@@ -641,7 +642,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             let a = ANSWER.lock().unwrap().take();
             // drop answers to queries the user has typed past, or that arrive after the card closed
             if let Some((seq, res)) = a {
-                if seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst) && st(|s| s.ta > 0.0 && s.rename.is_none()) {
+                if seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst) && st(|s| s.ta > 0.0 && s.rename.is_none() && !s.run) { // Run mode never asks the service
                     apply_results(h, res);
                 }
             }
