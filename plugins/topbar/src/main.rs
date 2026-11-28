@@ -23,6 +23,8 @@ mod snip;
 mod hist;
 mod fly;
 mod apps;
+mod tabs;
+mod start_demo;
 mod audio;
 mod quick;
 mod tray;
@@ -2407,7 +2409,26 @@ pub(crate) unsafe fn start_toggle() {
         let a = anchor(0)?;
         apps::pinned_load(); // the search box (rs-launcher) can add to this list from another process
         thread::spawn(apps::load); // apps installed since the last open show up
-        Some((Box::new(ui::start_panel::StartPanel::new()), a))
+        // the desktops stand in a row at the launcher's top; a single one that cannot get a neighbour is not worth the row
+        let (desks, cur) = vdesk::desktops();
+        let can_add = EXPLORER_UP.load(Relaxed) && desks.len() < 8;
+        let list: Vec<ui::taskview::Desk> = if desks.len() < 2 && !can_add {
+            Vec::new()
+        } else {
+            let mini = vdesk::miniatures(&desks, cur);
+            desks.iter().zip(mini).enumerate().map(|(i, (d, wins))| ui::taskview::Desk { name: d.name.clone(), current: i == cur, wallpaper: d.wallpaper.clone(), wins }).collect()
+        };
+        let room = ui::start_panel::StartPanel::bar_room(&a, SCALE.get());
+        let panel = ui::start_panel::StartPanel::new(a.side, room, list, can_add, move |p| {
+            // SAFETY: keys go to the system, which switches or makes the desktop.
+            unsafe {
+                match p {
+                    ui::start_panel::DeskPick::Go(i) => vdesk::go(cur, i),
+                    ui::start_panel::DeskPick::New => vdesk::add(),
+                }
+            }
+        });
+        Some((Box::new(panel), a))
     });
 }
 

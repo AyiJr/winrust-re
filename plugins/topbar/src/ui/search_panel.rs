@@ -40,7 +40,7 @@ const FOLDER: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5
 
 /// What a row shows on its tile: a line icon, or the shell's picture of a file or app.
 #[derive(Clone)]
-enum Glyph {
+pub(super) enum Glyph {
     Path(&'static str),
     Shell(String),
     App(Vec<u16>),
@@ -48,7 +48,7 @@ enum Glyph {
 
 /// What a row does.
 #[derive(Clone)]
-enum Run {
+pub(super) enum Run {
     App(App),
     /// A command as typed or listed (`control`, `%appdata%`).
     Cmd(String),
@@ -59,17 +59,17 @@ enum Run {
 }
 
 #[derive(Clone)]
-struct Row {
-    name: String,
-    sub: String,
-    action: &'static str,
-    glyph: Glyph,
-    run: Run,
+pub(super) struct Row {
+    pub(super) name: String,
+    pub(super) sub: String,
+    pub(super) action: &'static str,
+    pub(super) glyph: Glyph,
+    pub(super) run: Run,
 }
 
-struct Group {
-    title: &'static str,
-    rows: Vec<Row>,
+pub(super) struct Group {
+    pub(super) title: &'static str,
+    pub(super) rows: Vec<Row>,
 }
 
 /// A file the service found.
@@ -85,7 +85,7 @@ static FILE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 
 /// Asks the rust-search service (when it runs) for files, off the UI thread and after a short pause, so typing does not queue
 /// a search per letter; the panel repaints when the answer is in.
-fn ask_files(q: &str) {
+pub(super) fn ask_files(q: &str) {
     use std::sync::atomic::Ordering::Relaxed;
     let q = q.trim().to_string();
     let gen_ = FILE_GEN.fetch_add(1, Relaxed) + 1;
@@ -110,6 +110,98 @@ fn ask_files(q: &str) {
             super::panel::refresh();
         }
     });
+}
+
+/// The file search has answered something other than what `seen` was built from: the list is due again.
+pub(super) fn files_changed(seen: &str) -> bool {
+    FILES.lock().unwrap().0 != seen
+}
+
+/// Makes up what the file search answered for `q` (the renderer of previews: the service is not asked).
+pub(crate) fn set_files(q: &str, files: Vec<(String, bool)>) {
+    *FILES.lock().unwrap() = (q.trim().to_lowercase(), files.into_iter().map(|(path, dir)| FileHit { path, dir }).collect());
+}
+
+/// What a typed query finds, in the groups the box lists: apps, commands, files (what the service has answered for this very
+/// query so far) and Windows settings, `PER_GROUP` of each and `max_rows` in all; and the query the files belong to. The Start
+/// launcher lists the same groups under its own field, so both find the same things.
+pub(super) fn find(q: &str, max_rows: usize) -> (Vec<Group>, String) {
+    let sub_app = t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用");
+    let open = t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开");
+    let mut groups: Vec<Group> = Vec::new();
+    let found = apps::search(q).into_iter().take(PER_GROUP);
+    let rows = found.map(|a| Row { name: a.name.clone(), sub: sub_app.to_string(), action: open, glyph: Glyph::App(a.path.clone()), run: Run::App(a) }).collect();
+    groups.push(Group { title: t!("Приложения", "Apps", ja: "アプリ", pt: "Aplicativos", zh: "应用"), rows });
+    groups.push(Group { title: t!("Команды", "Commands", ja: "コマンド", pt: "Comandos", zh: "命令"), rows: commands(q).into_iter().take(PER_GROUP).collect() });
+    let (seen, files) = {
+        let f = FILES.lock().unwrap();
+        (f.0.clone(), if f.0 == q { f.1.clone() } else { Vec::new() })
+    };
+    let rows = files
+        .into_iter()
+        .map(|h| {
+            let name = std::path::Path::new(&h.path).file_name().map_or_else(|| h.path.clone(), |n| n.to_string_lossy().to_string());
+            let _ = h.dir;
+            Row { name, sub: parent_of(&h.path), action: open, glyph: Glyph::Shell(h.path.clone()), run: Run::Open(h.path) }
+        })
+        .collect();
+    groups.push(Group { title: t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件"), rows });
+    groups.push(Group { title: t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"), rows: settings(q) });
+    // what does not fit under the field is dropped from the end
+    let mut left = max_rows;
+    for g in &mut groups {
+        g.rows.truncate(left);
+        left -= g.rows.len();
+    }
+    groups.retain(|g| !g.rows.is_empty());
+    (groups, seen)
+}
+
+/// Does what a row is for. True when it pressed a switch (night light, Bluetooth): its row reads the new state a moment later.
+pub(super) fn run_row(row: Row, admin: bool, cx: &mut Cx) -> bool {
+    match row.run {
+        Run::NightLight => {
+            let on = crate::quick::night_light().unwrap_or(false);
+            if !crate::quick::set_night_light(!on) {
+                cx.close_then(|| open_str("ms-settings:nightlight"));
+            }
+            true
+        }
+        Run::Bluetooth => match crate::quick::bluetooth() {
+            Some(on) => {
+                crate::quick::set(false, !on);
+                true
+            }
+            None => {
+                cx.close_then(|| open_str("ms-settings:bluetooth"));
+                false
+            }
+        },
+        Run::App(a) => {
+            cx.close_then(move || if admin && apps::is_file(&a) { apps::launch_admin(&a) } else { apps::launch(&a) });
+            false
+        }
+        Run::Cmd(c) => {
+            cx.close_then(move || run_command(&c, admin));
+            false
+        }
+        Run::Open(p) => {
+            cx.close_then(move || open_str(&p));
+            false
+        }
+        Run::Uri(u) => {
+            cx.close_then(move || open_str(u));
+            false
+        }
+    }
+}
+
+/// Runs what was typed as a command, the way the Run box does (nothing was found, or the user chose to run it).
+pub(super) fn run_typed(query: &str, admin: bool, cx: &mut Cx) {
+    let c = query.trim().to_string();
+    if !c.is_empty() {
+        cx.close_then(move || run_command(&c, admin));
+    }
 }
 
 pub struct SearchPanel {
@@ -172,7 +264,7 @@ impl SearchPanel {
         let mut p = Self::blank(screen_h);
         p.query = query.to_string();
         p.recent_files = recent;
-        *FILES.lock().unwrap() = (query.trim().to_lowercase(), files.into_iter().map(|(path, dir)| FileHit { path, dir }).collect());
+        set_files(query, files);
         p.rebuild();
         p
     }
@@ -192,8 +284,7 @@ impl SearchPanel {
     /// Finds what the query asks for and lays the rows out.
     fn rebuild(&mut self) {
         let q = self.q();
-        let sub_app = t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用");
-        let (open, run) = (t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"), t!("Запустить", "Run", ja: "実行", pt: "Executar", zh: "运行"));
+        let open = t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开");
         let mut groups: Vec<Group> = Vec::new();
         if q.is_empty() {
             let cmds = recent_commands();
@@ -209,36 +300,17 @@ impl SearchPanel {
                 .map(|r| Row { name: r.name.clone(), sub: parent_of(&r.path), action: open, glyph: Glyph::Shell(r.path.clone()), run: Run::Open(r.path.clone()) })
                 .collect();
             groups.push(Group { title: t!("Недавние файлы", "Recent files", ja: "最近使ったファイル", pt: "Arquivos recentes", zh: "最近的文件"), rows });
+            groups.retain(|g| !g.rows.is_empty());
+            // what does not fit under the field is dropped from the end
+            let mut left = self.max_rows;
+            for g in &mut groups {
+                g.rows.truncate(left);
+                left -= g.rows.len();
+            }
+            groups.retain(|g| !g.rows.is_empty());
         } else {
-            let found = apps::search(&q).into_iter().take(PER_GROUP);
-            let rows = found.map(|a| Row { name: a.name.clone(), sub: sub_app.to_string(), action: open, glyph: Glyph::App(a.path.clone()), run: Run::App(a) }).collect();
-            groups.push(Group { title: t!("Приложения", "Apps", ja: "アプリ", pt: "Aplicativos", zh: "应用"), rows });
-            groups.push(Group { title: t!("Команды", "Commands", ja: "コマンド", pt: "Comandos", zh: "命令"), rows: commands(&q).into_iter().take(PER_GROUP).collect() });
-            let files = {
-                let f = FILES.lock().unwrap();
-                self.files_seen = f.0.clone();
-                if f.0 == q { f.1.clone() } else { Vec::new() }
-            };
-            let rows = files
-                .into_iter()
-                .map(|h| {
-                    let name = std::path::Path::new(&h.path).file_name().map_or_else(|| h.path.clone(), |n| n.to_string_lossy().to_string());
-                    let _ = h.dir;
-                    Row { name, sub: parent_of(&h.path), action: open, glyph: Glyph::Shell(h.path.clone()), run: Run::Open(h.path) }
-                })
-                .collect();
-            groups.push(Group { title: t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件"), rows });
-            groups.push(Group { title: t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"), rows: settings(&q) });
+            (groups, self.files_seen) = find(&q, self.max_rows);
         }
-        groups.retain(|g| !g.rows.is_empty());
-        // what does not fit under the field is dropped from the end
-        let mut left = self.max_rows;
-        for g in &mut groups {
-            g.rows.truncate(left);
-            left -= g.rows.len();
-        }
-        groups.retain(|g| !g.rows.is_empty());
-        let _ = run;
         self.groups = groups;
         self.sel = self.sel.min(self.row_count().saturating_sub(1));
         self.layout();
@@ -276,32 +348,12 @@ impl SearchPanel {
     fn act(&mut self, idx: Option<usize>, admin: bool, cx: &mut Cx) {
         let row = idx.and_then(|i| self.flat().nth(i)).cloned();
         match row {
-            Some(row) => match row.run {
-                Run::NightLight => {
-                    let on = crate::quick::night_light().unwrap_or(false);
-                    if !crate::quick::set_night_light(!on) {
-                        cx.close_then(|| open_str("ms-settings:nightlight"));
-                    }
+            Some(row) => {
+                if run_row(row, admin, cx) {
                     self.reread_at = reread_time();
                 }
-                Run::Bluetooth => match crate::quick::bluetooth() {
-                    Some(on) => {
-                        crate::quick::set(false, !on);
-                        self.reread_at = reread_time();
-                    }
-                    None => cx.close_then(|| open_str("ms-settings:bluetooth")),
-                },
-                Run::App(a) => cx.close_then(move || if admin && apps::is_file(&a) { apps::launch_admin(&a) } else { apps::launch(&a) }),
-                Run::Cmd(c) => cx.close_then(move || run_command(&c, admin)),
-                Run::Open(p) => cx.close_then(move || open_str(&p)),
-                Run::Uri(u) => cx.close_then(move || open_str(u)),
-            },
-            None => {
-                let c = self.query.trim().to_string();
-                if !c.is_empty() {
-                    cx.close_then(move || run_command(&c, admin));
-                }
             }
+            None => run_typed(&self.query, admin, cx),
         }
     }
 
@@ -374,7 +426,7 @@ impl SearchPanel {
 }
 
 /// When a switch that was just pressed should be read again.
-fn reread_time() -> u64 {
+pub(super) fn reread_time() -> u64 {
     // SAFETY: a plain clock read.
     unsafe { crate::now_ms() + 400 }
 }

@@ -749,6 +749,7 @@ impl Popup {
         }
         self.ptr = Some((x, y));
         let (lx, ly) = self.local(x, y);
+        cx.pointer = Some((lx, ly)); // a content that opens a menu of its own at the pointer needs the point, not only the item
         self.hover = self.content.hit(lx, ly);
         if let Some(id) = self.hover {
             self.press = Some(id);
@@ -769,6 +770,11 @@ impl Popup {
         let mut cx = Cx { at: self.at, scale: self.scale, ..Cx::default() };
         if let Some(id) = self.press.take() {
             self.content.released(id, &mut cx);
+            // what was dropped may have changed what lies under the pointer
+            if let Some((x, y)) = self.ptr {
+                let (lx, ly) = self.local(x, y);
+                self.hover = self.content.hit(lx, ly);
+            }
         }
         cx
     }
@@ -797,7 +803,7 @@ impl Popup {
 
     /// A key went down; Esc closes, arrows move the hover, Enter and Space click it.
     pub fn key(&mut self, vk: u32, mods: Mods) -> Cx {
-        let mut cx = Cx { at: self.at, scale: self.scale, ..Cx::default() };
+        let mut cx = Cx { at: self.at, scale: self.scale, mods, ..Cx::default() };
         if self.closing.is_some() || self.content.key(vk, &mut cx) {
             return cx;
         }
@@ -1889,9 +1895,9 @@ mod tests {
             grabbed.borrow_mut().push((x, y, w, h));
             Some(vec![0xff10_1010u32; (w * h) as usize])
         };
-        let start = Popup::new(&mut g, Box::new(StartPanel::with_state("", 0, Vec::new(), Vec::new(), ("A".into(), String::new()))), anchor, 0, &mut grab);
-        // centred on that monitor, 12 above its bar: the same as on the primary one, moved by the monitor's corner
-        assert_eq!(start.rect(), (ox + (1920 - 648) / 2, 1026 - 12 - 569, 648, 569));
+        let start = Popup::new(&mut g, Box::new(StartPanel::with_data(crate::start_demo::data("default", 1), Side::Bottom, 54.0)), anchor, 0, &mut grab);
+        // the launcher covers that monitor, whatever the button's place
+        assert_eq!(start.rect(), (ox, oy, 1920, 1080));
         assert_eq!(start.monitor(), (ox, oy, 1920, 1080));
         assert!(grabbed.borrow().iter().all(|&(x, y, w, h)| x >= ox && y >= oy && x + w <= ox + 1920 && y + h <= oy + 1080), "what the glass blurs is on that monitor: {:?}", grabbed.borrow());
         assert!(!grabbed.borrow().is_empty());
@@ -1920,8 +1926,8 @@ mod tests {
         let anchor = Anchor { side: Side::Bottom, button: (552, 852, 594, 894), bar: (0, 846, 1440, 900), screen: (1440, 900), origin: (0, 0) };
         let mut grab = |_x, _y, w: i32, h: i32| Some(vec![0xff10_1010u32; (w * h) as usize]);
 
-        let mut start = Popup::new(&mut g, Box::new(StartPanel::with_state("", 0, Vec::new(), Vec::new(), ("A".into(), String::new()))), anchor, 0, &mut grab);
-        assert_eq!(start.rect(), (396, 846 - 12 - 569, 648, 569)); // centred on the screen, 12 above the bar, whatever the button's place
+        let mut start = Popup::new(&mut g, Box::new(StartPanel::with_data(crate::start_demo::data("default", 1), Side::Bottom, 54.0)), anchor, 0, &mut grab);
+        assert_eq!(start.rect(), (0, 0, 1440, 900)); // the whole screen, whatever the button's place
         let shown = start.frame(&mut g, 5000);
         assert!(shown.scrim.is_none() && !shown.busy, "Start dims nothing and has settled");
 
