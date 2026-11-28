@@ -186,6 +186,10 @@ fn wallpaper_source() -> Option<PathBuf> {
 /// A failed conversion leaves no stale or missing path behind: the old code then pointed Windows at a file that did not
 /// exist, and the desktop went black until the next reboot (#108, #111).
 fn wallpaper_bmp() -> Option<PathBuf> {
+    // one conversion at a time: run_shell converts on a thread and again four seconds later, and two GdiplusStartup /
+    // GdiplusShutdown pairs and two writers of the same file must not overlap (the second then finds the file current and skips)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let src = wallpaper_source()?;
     if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")) {
         let _ = std::fs::remove_file(bmp_copy()?); // the desktop must not keep painting an old conversion
