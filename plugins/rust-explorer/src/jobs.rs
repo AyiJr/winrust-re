@@ -130,10 +130,20 @@ pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
 
 /// The destination accepts new files without elevation (otherwise the shell copy asks for it).
 pub fn writable(dir: &Path) -> bool {
-    let t = dir.join(format!(".winrust-{}.tmp", std::process::id()));
-    let ok = fs::File::create(&t).is_ok();
-    let _ = fs::remove_file(&t);
-    ok
+    // `create_new`: a file that is already there (the user's own, or a probe left by a crash) is never truncated, and only a probe made
+    // here is removed. A taken name tries the next one.
+    for n in 0..8 {
+        let t = dir.join(format!(".winrust-{}-{n}.tmp", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&t) {
+            Ok(_) => {
+                let _ = fs::remove_file(&t);
+                return true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Same volume: a move is a rename there, the shell does that instantly.
@@ -549,6 +559,17 @@ mod tests {
         let t = Instant::now();
         zip_now(&[small.clone()], &root.join("ours.zip"), &Progress::new(String::new())).unwrap();
         println!("BENCH zip small: ours {:.2} s", t.elapsed().as_secs_f64());
+    }
+
+    #[test]
+    fn write_probe_keeps_existing_files() {
+        let d = tmp("probe");
+        let mine = d.join(format!(".winrust-{}-0.tmp", std::process::id()));
+        fs::write(&mine, "user data").unwrap();
+        assert!(writable(&d));
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "user data", "a file with the probe's name is left alone");
+        assert!(!writable(&d.join("missing")));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
