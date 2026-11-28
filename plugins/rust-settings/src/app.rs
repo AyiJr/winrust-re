@@ -2,7 +2,10 @@
 //! display change, and what a click, a key or a message from a worker does. It never sees a window, and it reads and changes the system
 //! only through `os()`, so `--render`, `--bench` and the tests run it on the demo source (see os.rs).
 //! How it looks is draw.rs.
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::{
+    Arc,
+    atomic::{AtomicIsize, Ordering::Relaxed},
+};
 
 use winrust_ui::{
     anim,
@@ -21,7 +24,8 @@ use winrust_ui::{
 use windows_sys::Win32::NetworkManagement::WiFi::wlan_notification_acm_connection_complete;
 
 use crate::{
-    Cmd, Done, GAct, Line, Op, Page, Row, audio, choices, choose, display, finish_confirm, forget_programs, is_seg, listed, more, os::{Note, Ping, os}, page, pages, search, slider_value, toggle_adapter, wifi,
+    pair::{self, Dialog, Eff, Left, Stage},
+    Cmd, Done, GAct, Line, Op, Page, Row, audio, bt, choices, choose, display, finish_confirm, forget_programs, is_seg, listed, more, os::{Note, Ping, os}, page, pages, search, slider_value, toggle_adapter, wifi,
     APPS_PAGE, BT_PAGE, CONFIRM_SECS, NET_PAGE, PAGES, PERSONALIZE, POWER_PAGE,
 };
 
@@ -42,6 +46,11 @@ pub const ID_RD_SCRIM: Id = 35;
 pub const ID_DLG_SCRIM: Id = 30;
 pub const ID_DLG_REVERT: Id = 31;
 pub const ID_DLG_KEEP: Id = 32;
+pub const ID_PAIR_SCRIM: Id = 560; // the pairing dialog: its scrim, the dialog itself (where the focus rests while nothing is to be
+pub const ID_PAIR_DLG: Id = 561; // typed or pressed), the PIN field, and the two buttons
+pub const ID_PAIR_PIN: Id = 562;
+pub const ID_PAIR_SEC: Id = 564;
+pub const ID_PAIR_PRI: Id = 565;
 pub const ID_ARR: Id = 500; // + the display
 pub const ID_IDENTIFY: Id = 510;
 pub const ID_HERO: Id = 511;
@@ -69,6 +78,8 @@ pub const MSG_NOTE: u32 = 0x8000 + 3;
 pub const MSG_REFRESH: u32 = 0x8000 + 4;
 /// Posted to ourselves at the start: the first message asks the host for the timer of the 4-second reading.
 pub const MSG_KICK: u32 = 0x8000 + 5;
+/// The pairing thread has something to say: Windows asks the person for something, or the pairing is over.
+pub const MSG_PAIR: u32 = 0x8000 + 6;
 
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 
@@ -78,6 +89,16 @@ fn ping() -> Ping {
         let h = MAIN.load(Relaxed);
         if h != 0 {
             post(h, MSG_REFRESH, 0, 0);
+        }
+    })
+}
+
+/// What the pairing thread calls to wake the window (from any thread): the window then reads what was said, on its own thread.
+fn pair_notify() -> bt::Notify {
+    Arc::new(|| {
+        let h = MAIN.load(Relaxed);
+        if h != 0 {
+            post(h, MSG_PAIR, 0, 0);
         }
     })
 }
@@ -108,6 +129,8 @@ pub enum Fid {
     Try,
     /// The About page's new computer name.
     Pc,
+    /// The PIN of the Bluetooth pairing dialog.
+    Pin,
 }
 
 pub struct Fields {
@@ -119,11 +142,12 @@ pub struct Fields {
     pub pac: TextField,
     pub tryit: TextField,
     pub pc: TextField,
+    pub pin: TextField,
 }
 
 impl Fields {
     fn new() -> Self {
-        Self { user: TextField::new(), pass: TextField::password(), ssid: TextField::new(), pass2: TextField::password(), proxy: TextField::new(), pac: TextField::new(), tryit: TextField::new(), pc: TextField::new() }
+        Self { user: TextField::new(), pass: TextField::password(), ssid: TextField::new(), pass2: TextField::password(), proxy: TextField::new(), pac: TextField::new(), tryit: TextField::new(), pc: TextField::new(), pin: TextField::new() }
     }
 
     pub fn get(&mut self, f: Fid) -> &mut TextField {
@@ -136,6 +160,7 @@ impl Fields {
             Fid::Pac => &mut self.pac,
             Fid::Try => &mut self.tryit,
             Fid::Pc => &mut self.pc,
+            Fid::Pin => &mut self.pin,
         }
     }
 
@@ -200,8 +225,14 @@ pub struct Settings {
     pub field_err_key: String,
     /// (SSID, profile, made just now): a connection is being waited for.
     pub connecting: Option<(String, String, bool)>,
-    pub pairing: Option<String>,
-    pub pin_err: Option<String>,
+    /// The Bluetooth pairing that runs, or that is shown as it ended (its dialog, and the state of the device's row).
+    pub pair: Option<Dialog>,
+    /// What the row of a device says after its dialog closed: the device's id, and how it ended.
+    pub pair_note: Option<(String, Left)>,
+    /// The number of the last pairing attempt (each one has its own, so a late word of an abandoned one is ignored).
+    pair_seq: u32,
+    /// The change of stage the focus has followed.
+    pair_seen: u32,
     pub cleaning: bool,
     /// "Sync now" is waiting for the time service.
     pub syncing: bool,
@@ -273,8 +304,10 @@ impl Settings {
             field_err: String::new(),
             field_err_key: String::new(),
             connecting: None,
-            pairing: None,
-            pin_err: None,
+            pair: None,
+            pair_note: None,
+            pair_seq: 0,
+            pair_seen: 0,
             cleaning: false,
             syncing: false,
             confirm: None,
@@ -389,7 +422,8 @@ impl Settings {
 
     fn schedule(&mut self, cx: &mut Cx) {
         let now = anim::now_ms();
-        let next = [Some(self.next_refresh), self.follow, self.give_up, self.tick_at].into_iter().flatten().min();
+        let pair = self.pair.as_ref().and_then(Dialog::due);
+        let next = [Some(self.next_refresh), self.follow, self.give_up, self.tick_at, pair].into_iter().flatten().min();
         if let Some(t) = next {
             cx.wake_in(t.saturating_sub(now).clamp(1, u64::from(u32::MAX)) as u32);
         }
@@ -573,14 +607,18 @@ impl Settings {
                         }
                     }
                     Cmd::BtPair(id) => {
-                        self.pairing = Some(id.clone());
-                        self.pin_err = None;
-                        self.say(t!("Сопряжение…", "Pairing…", ja: "ペアリング中…", pt: "Pareando…", zh: "正在配对…"), cx);
-                        o.bt_pair(id, ping());
+                        if self.pair_note.as_ref().is_some_and(|(n, l)| *n == id && *l == Left::Unsupported) {
+                            o.open_link("ms-settings:bluetooth"); // a device that wants a password: Windows' own settings ask for it
+                        } else {
+                            self.pair_start(id, label.to_string(), cx);
+                        }
                     }
                     Cmd::BtScan => {
+                        if self.pair.is_some() {
+                            return; // one thing at a time: the search starts again once the pairing is over
+                        }
+                        self.pair_note = None;
                         o.bt_scan(ping());
-                        self.pairing = None;
                     }
                     Cmd::WuUninstall => o.open_link("shell:::{d450a8a1-9568-45c7-9c0e-b4f9fb4537bd}"),
                     Cmd::WuAdvanced => o.open_link("ms-settings:windowsupdate-options"),
@@ -904,7 +942,7 @@ impl Settings {
             (Row::Item(_, _, Cmd::SyncTime), P_CTL) if self.syncing => Do::Nothing,
             (Row::Item(_, _, Cmd::Rename), P_ACT) => Do::RenameSave,
             (Row::Item(_, _, Cmd::Rename), p) if p == P_ACT + 1 => Do::RenameCancel,
-            (Row::Item(_, _, cmd), P_CTL) if !line.busy && !(matches!(cmd, Cmd::BtPair(_)) && self.pairing.is_some()) => Do::Cmd(cmd.clone()),
+            (Row::Item(_, _, cmd), P_CTL) if !line.busy && !(matches!(cmd, Cmd::BtPair(_)) && self.pair.is_some()) => Do::Cmd(cmd.clone()),
             (Row::Adapter(a, _), P_BODY) => Do::Adapter(a.name.clone()),
             (Row::Wifi(..), P_BODY) => Do::Toggle,
             (Row::Wifi(n, _), P_ACT) if n.connected => Do::Disconnect(n.iface),
@@ -1141,9 +1179,17 @@ impl App for Settings {
         self.demo_clicks.clone()
     }
 
+    /// The window is closing: a pairing that waits for an answer is let go, nothing is accepted.
+    fn close(&mut self, _cx: &mut Cx) -> bool {
+        self.pair_abort();
+        true
+    }
+
     fn down(&mut self, id: Id, _b: Button, x: f32, y: f32, cx: &mut Cx) {
         let now = anim::now_ms();
         match id {
+            ID_PAIR_PIN => self.fields.pin.mouse_down(x, cx.mods.shift, now),
+            _ if self.pair_shown() => {}
             ID_SEARCH => self.q.mouse_down(x, cx.mods.shift, now),
             ID_AQ => self.aq.mouse_down(x, cx.mods.shift, now),
             i if i == scroll::bar_id(ID_SCROLL) => {
@@ -1168,6 +1214,7 @@ impl App for Settings {
     fn drag(&mut self, id: Id, x: f32, y: f32, cx: &mut Cx) {
         let now = anim::now_ms();
         match id {
+            ID_PAIR_PIN => self.fields.pin.mouse_drag(x, now),
             ID_SEARCH => self.q.mouse_drag(x, now),
             ID_AQ => self.aq.mouse_drag(x, now),
             i if i == scroll::bar_id(ID_SCROLL) => scroll::bar_drag(&mut self.scroll, y, now),
@@ -1203,7 +1250,7 @@ impl App for Settings {
             _ => {}
         }
         self.hold = None;
-        for f in [Fid::User, Fid::Pass, Fid::Ssid, Fid::Pass2, Fid::Proxy, Fid::Pac, Fid::Try] {
+        for f in [Fid::User, Fid::Pass, Fid::Ssid, Fid::Pass2, Fid::Proxy, Fid::Pac, Fid::Try, Fid::Pin] {
             self.fields.get(f).mouse_up();
         }
         if let Some(d) = self.arr.take() {
@@ -1225,6 +1272,12 @@ impl App for Settings {
     }
 
     fn click(&mut self, id: Id, b: Button, _x: f32, _y: f32, cx: &mut Cx) {
+        // the pairing dialog is modal: its own buttons, and nothing under the scrim
+        if self.pair_shown() {
+            self.pair_click(id, cx);
+            self.schedule(cx);
+            return;
+        }
         match id {
             ID_FIRST_SELECT => {
                 if let Some(f) = self.first_select {
@@ -1314,6 +1367,9 @@ impl App for Settings {
     }
 
     fn wheel(&mut self, _id: Option<Id>, _dx: f32, dy: f32, _m: Mods, cx: &mut Cx) {
+        if self.pair_shown() {
+            return;
+        }
         scroll::wheel(&mut self.scroll, cx.pointer, dy, 48.0, anim::now_ms());
     }
 
@@ -1341,6 +1397,10 @@ impl App for Settings {
                 cx.invalidate();
             }
             return true;
+        }
+        // the pairing dialog takes every key: Esc, Tab round its own items, Enter on the one that has the focus, the PIN field's keys
+        if self.pair_shown() {
+            return self.pair_key(vk, m, cx);
         }
         // the confirmation of a display change takes Enter and Esc before anything
         if self.confirm.is_some() {
@@ -1447,7 +1507,19 @@ impl App for Settings {
 
     fn text(&mut self, s: &str, cx: &mut Cx) {
         let now = anim::now_ms();
-        if let Some(fid) = self.focus_field(cx.focus) {
+        if cx.focus == Some(ID_PAIR_PIN) {
+            if self.pair_shown() {
+                // a PIN is up to 16 characters without spaces; typing takes away the "wrong PIN" under the field
+                field::text(&mut self.fields.pin, &s.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>(), now);
+                if self.fields.pin.text.chars().count() > pair::PIN_MAX {
+                    let cut: String = self.fields.pin.text.chars().take(pair::PIN_MAX).collect();
+                    self.fields.pin.set_text(&cut);
+                }
+                if let Some(d) = self.pair.as_mut() {
+                    d.wrong_pin = false;
+                }
+            }
+        } else if let Some(fid) = self.focus_field(cx.focus) {
             field::text(self.fields.get(fid), s, now);
             self.field_err.clear();
         } else if cx.focus == Some(ID_SEARCH) {
@@ -1491,11 +1563,17 @@ impl App for Settings {
                 self.refresh(cx);
                 cx.invalidate();
             }
+            MSG_PAIR => self.pair_read(cx),
             MSG_REFRESH => {
                 self.cleaning = false;
-                self.pairing = None;
                 if let Some(m) = os().bt_take_note() {
                     self.say(m, cx);
+                }
+                if let Some((id, Left::Connected)) = &self.pair_note
+                    && self.pair.is_none()
+                    && os().bt_state().paired.iter().any(|d| d.id == *id)
+                {
+                    self.pair_note = None;
                 }
                 self.refresh(cx);
                 cx.invalidate();
@@ -1514,6 +1592,10 @@ impl Settings {
     /// What the timer of the host does at `now` (the tests give their own clock): the countdown of a display change, the Wi-Fi follow-up,
     /// the connection that gave up, the reading of the pages that change by themselves.
     pub fn tick(&mut self, now: u64, cx: &mut Cx) {
+        if let Some(d) = self.pair.as_mut() {
+            let eff = d.tick(now);
+            self.pair_do(eff, now, cx);
+        }
         if self.tick_at.is_some_and(|t| t <= now) {
             // the countdown of an unconfirmed display change: at 0 it goes back by itself
             self.tick_at = Some(now + 1000);
@@ -1556,6 +1638,179 @@ impl Settings {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// the Bluetooth pairing dialog
+
+impl Settings {
+    /// The dialog is on screen: it takes the clicks and the keys.
+    #[must_use]
+    pub fn pair_shown(&self) -> bool {
+        self.pair.as_ref().is_some_and(|d| d.visible(anim::now_ms()))
+    }
+
+    /// "Pair" on a device: asks Windows to pair it. The dialog comes once Windows asks the person something.
+    fn pair_start(&mut self, id: String, name: String, cx: &mut Cx) {
+        if self.pair.is_some() {
+            return;
+        }
+        self.pair_seq += 1;
+        self.pair_note = None;
+        self.fields.pin.set_text("");
+        self.pair = Some(Dialog::new(&id, &name, self.pair_seq, anim::now_ms()));
+        os().bt_pair(id, self.pair_seq, pair_notify());
+        cx.invalidate();
+    }
+
+    /// The window goes away or the page is left in the middle of a pairing: the request that waits is let go.
+    pub fn pair_abort(&mut self) {
+        if let Some(d) = self.pair.take() {
+            os().bt_pair_cancel(d.session);
+        }
+    }
+
+    /// What the pairing thread said: Windows asks, or the pairing ended. What belongs to an attempt that was given up is not listened
+    /// to, and a request that nobody waits for is let go unaccepted.
+    fn pair_read(&mut self, cx: &mut Cx) {
+        let now = anim::now_ms();
+        let o = os();
+        for ev in o.bt_pair_poll() {
+            let Some(d) = self.pair.as_mut().filter(|d| d.session == ev.session) else {
+                if matches!(ev.what, bt::PairWhat::Request { .. }) {
+                    o.bt_pair_cancel(ev.session);
+                }
+                continue;
+            };
+            let eff = match ev.what {
+                bt::PairWhat::Request { kind, pin } => d.request(kind, &pin, now),
+                bt::PairWhat::Result { outcome, status } => d.result(outcome, &status, now),
+            };
+            self.pair_do(eff, now, cx);
+        }
+        self.schedule(cx);
+    }
+
+    /// Does what the state machine asked, then lets the window follow (the focus, the closing).
+    fn pair_do(&mut self, eff: Eff, now: u64, cx: &mut Cx) {
+        let o = os();
+        if let Some(d) = self.pair.as_mut() {
+            match eff {
+                Eff::None => {}
+                Eff::Accept(pin) => o.bt_pair_accept(d.session, pin),
+                Eff::Cancel => o.bt_pair_cancel(d.session),
+                Eff::Restart => {
+                    self.pair_seq += 1;
+                    d.session = self.pair_seq;
+                    o.bt_pair(d.id.clone(), d.session, pair_notify());
+                }
+                Eff::Refresh => o.bt_refresh(ping()),
+            }
+        }
+        self.pair_sync(now, cx);
+    }
+
+    /// The focus follows the stage; a dialog that has faded out is dropped, and what it leaves goes on the device's row.
+    fn pair_sync(&mut self, now: u64, cx: &mut Cx) {
+        let Some(d) = self.pair.as_ref() else { return };
+        if d.over(now) {
+            if let Some(d) = self.pair.take() {
+                let left = d.left();
+                let key = match left {
+                    Some(Left::Connected) => format!("bt:{}", d.id),
+                    _ => format!("near:{}", d.id),
+                };
+                if let Some(l) = left {
+                    self.pair_note = Some((d.id, l));
+                }
+                // the focus goes back to the device's row (to its button, or after a success to the row it moved to)
+                if let Some(flat) = self.flat_of(|l| l.key == key) {
+                    let part = if key.starts_with("bt:") { P_BODY } else { P_CTL };
+                    cx.focus(row_id(flat, part));
+                }
+                self.read_page();
+            }
+        } else if d.stage_no != self.pair_seen {
+            self.pair_seen = d.stage_no;
+            if d.visible(now) {
+                let focus = match d.stage {
+                    Stage::Compare => ID_PAIR_SEC,
+                    Stage::EnterPin => ID_PAIR_PIN,
+                    Stage::Failed(_) => ID_PAIR_PRI,
+                    _ => ID_PAIR_DLG,
+                };
+                if d.stage == Stage::EnterPin && d.wrong_pin {
+                    self.fields.pin.select_all(); // the refused PIN is replaced by typing
+                }
+                cx.focus(focus);
+            }
+        }
+        cx.invalidate();
+    }
+
+    /// The items Tab walks through, in the order they are on the dialog.
+    fn pair_ring(&self) -> Vec<Id> {
+        let Some(d) = self.pair.as_ref() else { return Vec::new() };
+        match d.stage {
+            Stage::Compare | Stage::Failed(_) => vec![ID_PAIR_SEC, ID_PAIR_PRI],
+            Stage::EnterPin if self.fields.pin.text.trim().is_empty() => vec![ID_PAIR_PIN, ID_PAIR_SEC],
+            Stage::EnterPin => vec![ID_PAIR_PIN, ID_PAIR_SEC, ID_PAIR_PRI],
+            Stage::Connected => vec![ID_PAIR_DLG],
+            _ => vec![ID_PAIR_DLG, ID_PAIR_SEC],
+        }
+    }
+
+    /// A click on the dialog: "Cancel"/"Close" or the main button. The scrim and the dialog itself do nothing.
+    fn pair_click(&mut self, id: Id, cx: &mut Cx) {
+        let now = anim::now_ms();
+        let eff = match (id, self.pair.as_mut()) {
+            (ID_PAIR_SEC, Some(d)) => d.cancel(now),
+            (ID_PAIR_PRI, Some(d)) => d.primary(&self.fields.pin.text, now),
+            _ => return,
+        };
+        self.pair_do(eff, now, cx);
+    }
+
+    /// A key while the dialog is up (the dialog takes all of them).
+    fn pair_key(&mut self, vk: u32, m: Mods, cx: &mut Cx) -> bool {
+        const TAB: u32 = 0x09;
+        const ENTER: u32 = 0x0D;
+        const ESC: u32 = 0x1B;
+        const SPACE: u32 = 0x20;
+        let now = anim::now_ms();
+        let focus = cx.focus;
+        let pin_focused = focus == Some(ID_PAIR_PIN);
+        match vk {
+            ESC => self.pair_click(ID_PAIR_SEC, cx),
+            TAB => {
+                let ring = self.pair_ring();
+                let n = ring.len();
+                if n > 0 {
+                    let at = focus.and_then(|f| ring.iter().position(|&i| i == f));
+                    let to = match (at, m.shift) {
+                        (None, false) => 0,
+                        (None, true) => n - 1,
+                        (Some(i), false) => (i + 1) % n,
+                        (Some(i), true) => (i + n - 1) % n,
+                    };
+                    cx.focus(ring[to]);
+                }
+            }
+            ENTER if pin_focused => self.pair_click(ID_PAIR_PRI, cx),
+            ENTER | SPACE if matches!(focus, Some(ID_PAIR_SEC | ID_PAIR_PRI)) => self.pair_click(focus.unwrap_or_default(), cx),
+            _ if pin_focused => {
+                if let Ev::Edited = field::key(&mut self.fields.pin, cx, vk, m, now)
+                    && let Some(d) = self.pair.as_mut()
+                {
+                    d.wrong_pin = false;
+                }
+            }
+            _ => {}
+        }
+        cx.invalidate();
+        self.schedule(cx);
+        true
+    }
+}
+
 /// What the demo (`--render`, the tests) does to a window to bring it to a state of the design.
 impl Settings {
     /// Reads the page again (a state has changed what the source says).
@@ -1594,7 +1849,6 @@ impl Settings {
     }
 
     /// Where the line `pred` picks is (its flat number).
-    #[cfg(test)]
     pub fn flat_of(&self, pred: impl Fn(&Line) -> bool) -> Option<usize> {
         let mut flat = 0;
         for g in &self.pg.groups {
@@ -1612,6 +1866,9 @@ impl Settings {
 impl Settings {
     fn focus_field(&self, focus: Option<Id>) -> Option<Fid> {
         let id = focus?;
+        if id == ID_PAIR_PIN {
+            return Some(Fid::Pin);
+        }
         if !(ID_ROW..ID_HIT).contains(&id) {
             return None;
         }
@@ -1656,7 +1913,7 @@ impl Settings {
             Fid::Proxy => self.commit_proxy(false, cx),
             Fid::Pac => self.commit_proxy(true, cx),
             Fid::Ssid | Fid::Pass2 => self.connect_hidden(cx),
-            Fid::Try => {}
+            Fid::Try | Fid::Pin => {}
             Fid::Pc => self.save_rename(cx),
             Fid::User | Fid::Pass => {
                 let n = self.open.as_deref().and_then(|k| self.pg.groups.iter().flat_map(|g| &g.rows).find(|l| l.key == k)).and_then(|l| if let Row::Wifi(n, _) = &l.row { Some(clone_net(n)) } else { None });

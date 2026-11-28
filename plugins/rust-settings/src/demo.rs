@@ -17,15 +17,21 @@ use crate::{
     os::{Battery, Note, Os, Ping, WuExtra, set_os},
     power, wifi, wu,
 };
+use crate::{
+    bt::{PairKind, PairOutcome},
+    pair::{Dialog, Fail, Left},
+};
 use windows_sys::core::GUID;
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, the pages, and a few more.
-pub const STATES: [&str; 70] = [
+pub const STATES: [&str; 84] = [
     "display", "sound", "power", "network", "bluetooth", "apps", "update", "personal", "about", "battery-charging", "battery-on-battery", "battery-low", "battery-none", "net-wifi", "net-ethernet", "net-no-wifi-adapter",
     "net-offline", "net-airplane", "identify", "bt-paired", "bt-searching", "bt-needs-pin", "bt-off", "wu-up-to-date", "wu-available", "wu-installing", "wu-restart", "dialog-none", "dialog-keep-display", "appearance-dark",
     "appearance-light", "appearance-night-light", "wifi-password", "wifi-connected-open", "adapter-open", "dropdown", "search", "search-page", "search-none", "display-single", "sound-muted", "power-plans-many", "update-checking",
     "bt-pairing", "network-hidden", "proxy-on", "personal-light", "apps-many", "apps-search", "apps-none", "notify", "notify-open", "notify-off", "keyboard", "time", "privacy", "privacy-camera-off", "privacy-scanning",
     "privacy-location", "defaults", "defaults-lookup", "defaults-none", "wu-stale", "wu-available-optional", "wu-downloading", "wu-restart-schedule", "wu-scheduled", "wu-failed", "wu-history", "wu-restart-dialog",
+    "bt-pair-compare", "bt-pair-compare-late", "bt-pair-display", "bt-pair-pin", "bt-pair-pin-wrong", "bt-pair-connecting", "bt-pair-connected",
+    "bt-pair-failed", "bt-pair-timeout", "bt-pair-other", "bt-pair-long-name", "bt-pair-cancelled", "bt-pair-unsupported", "bt-pair-row-failed",
 ];
 
 fn guid() -> GUID {
@@ -100,6 +106,8 @@ struct State {
 pub struct Demo {
     s: RefCell<State>,
     log: RefCell<Vec<String>>,
+    /// What the Bluetooth pairing "said" and the window has not read yet (a test or a state of the design puts it there).
+    said: RefCell<Vec<bt::PairEvent>>,
 }
 
 fn ipv4(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
@@ -322,7 +330,7 @@ impl Demo {
             pc_pending: None,
             assoc: std::collections::HashMap::new(),
         };
-        Self { s: RefCell::new(s), log: RefCell::new(Vec::new()) }
+        Self { s: RefCell::new(s), log: RefCell::new(Vec::new()), said: RefCell::new(Vec::new()) }
     }
 
     /// What was asked of the "system" so far (only what would change something).
@@ -341,6 +349,12 @@ impl Demo {
     #[cfg(test)]
     pub fn clear_log(&self) {
         self.log.borrow_mut().clear();
+    }
+
+    /// Makes the pairing of `session` say `what` (the window reads it on its next `bt_pair_poll`).
+    #[cfg(test)]
+    pub fn say(&self, session: u32, what: bt::PairWhat) {
+        self.said.borrow_mut().push(bt::PairEvent { session, what });
     }
 
     fn note(&self, s: impl Into<String>) {
@@ -380,6 +394,14 @@ impl Demo {
             "bt-searching" | "bt-pairing" => {
                 s.bt.scanning = name == "bt-searching";
                 s.bt.nearby = vec![bt::Dev { id: "px".into(), name: "Pixel 8 Pro".into(), connected: false }];
+            }
+            // the states of the pairing dialog: the nearby list of the prototype
+            n if n.starts_with("bt-pair-") => {
+                let dev = |id: &str, name: &str| bt::Dev { id: id.into(), name: name.into(), connected: false };
+                s.bt.nearby = vec![dev("px", "Pixel 8 Pro"), dev("mxk", "MX Keys"), dev("jvc", "JVC Car Audio"), dev("jbl", "JBL Flip 6"), dev("tab", "Galaxy Tab S9")];
+                if n == "bt-pair-long-name" {
+                    s.bt.nearby[0].name = "Alex\u{2019}s Pixel 8 Pro (work phone, second SIM, do not disturb)".into();
+                }
             }
             "bt-needs-pin" => s.bt.nearby = vec![bt::Dev { id: "gb".into(), name: "Galaxy Buds2".into(), connected: false }],
             "bt-off" => s.bt.bt = Some(false),
@@ -631,8 +653,20 @@ impl Os for Demo {
             s.bt.nearby = vec![bt::Dev { id: "px".into(), name: "Pixel 8 Pro".into(), connected: false }];
         });
     }
-    fn bt_pair(&self, id: String, _done: Ping) {
-        self.note(format!("bt_pair {id}"));
+    fn bt_pair(&self, id: String, session: u32, _notify: bt::Notify) {
+        self.note(format!("bt_pair {id} #{session}"));
+    }
+    fn bt_pair_poll(&self) -> Vec<bt::PairEvent> {
+        std::mem::take(&mut *self.said.borrow_mut())
+    }
+    fn bt_pair_accept(&self, session: u32, pin: Option<String>) {
+        self.note(match pin {
+            Some(p) => format!("bt_pair_accept #{session} pin={p}"),
+            None => format!("bt_pair_accept #{session}"),
+        });
+    }
+    fn bt_pair_cancel(&self, session: u32) {
+        self.note(format!("bt_pair_cancel #{session}"));
     }
     fn bt_unpair(&self, id: String, _done: Ping) {
         self.note(format!("bt_unpair {id}"));
@@ -1047,7 +1081,7 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
         "sound" | "sound-muted" => 1,
         "power" | "battery-charging" | "battery-on-battery" | "battery-low" | "battery-none" | "power-plans-many" => 2,
         "network" | "net-wifi" | "net-ethernet" | "net-no-wifi-adapter" | "net-offline" | "net-airplane" | "wifi-password" | "wifi-connected-open" | "adapter-open" | "network-hidden" | "proxy-on" => 3,
-        "bluetooth" | "bt-paired" | "bt-searching" | "bt-needs-pin" | "bt-off" | "bt-pairing" => 4,
+        "bluetooth" | "bt-paired" | "bt-searching" | "bt-needs-pin" | "bt-off" | "bt-pairing" | "bt-pair-compare" | "bt-pair-compare-late" | "bt-pair-display" | "bt-pair-pin" | "bt-pair-pin-wrong" | "bt-pair-connecting" | "bt-pair-connected" | "bt-pair-failed" | "bt-pair-timeout" | "bt-pair-other" | "bt-pair-long-name" | "bt-pair-cancelled" | "bt-pair-unsupported" | "bt-pair-row-failed" => 4,
         "apps" | "apps-many" | "apps-search" | "apps-none" => 5,
         "update" | "wu-up-to-date" | "wu-available" | "wu-installing" | "wu-restart" | "update-checking" | "wu-stale" | "wu-available-optional" | "wu-downloading" | "wu-restart-schedule" | "wu-scheduled" | "wu-failed" | "wu-history" | "wu-restart-dialog" => crate::WU_PAGE,
         "defaults" | "defaults-lookup" | "defaults-none" => crate::DEFAULTS_PAGE,
@@ -1067,8 +1101,45 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
         "adapter-open" => crate::toggle_adapter("Ethernet"),
         "network-hidden" => s.demo_open("wifi:other", None),
         "identify" => s.demo_identify = true,
-        "bt-needs-pin" => s.pin_err = Some("gb".into()),
-        "bt-pairing" => s.pairing = Some("px".into()),
+        "bt-pairing" => s.pair = Some(demo_pair("px", "Pixel 8 Pro", &[(PairKind::ConfirmOnly, "")], 0)),
+        "bt-pair-compare" => s.pair = Some(demo_pair("px", "Pixel 8 Pro", &[(PairKind::ConfirmPinMatch, "482915")], 9_000)),
+        "bt-pair-compare-late" => s.pair = Some(demo_pair("px", "Pixel 8 Pro", &[(PairKind::ConfirmPinMatch, "482915")], 24_000)),
+        "bt-pair-long-name" => s.pair = Some(demo_pair("px", "Alex\u{2019}s Pixel 8 Pro (work phone, second SIM, do not disturb)", &[(PairKind::ConfirmPinMatch, "482915")], 9_000)),
+        "bt-pair-display" => s.pair = Some(demo_pair("mxk", "MX Keys", &[(PairKind::DisplayPin, "123456")], 6_000)),
+        "bt-pair-pin" => s.pair = Some(demo_pair("jvc", "JVC Car Audio", &[(PairKind::ProvidePin, "")], 4_000)),
+        "bt-pair-pin-wrong" => {
+            let mut d = demo_pair("jvc", "JVC Car Audio", &[(PairKind::ProvidePin, "")], 0);
+            d.primary("0000", winrust_ui::anim::now_ms());
+            d.result(PairOutcome::AuthFailed, "AuthenticationFailure", winrust_ui::anim::now_ms());
+            s.fields.pin.set_text("0000");
+            s.fields.pin.select_all();
+            s.pair = Some(d);
+        }
+        "bt-pair-connecting" => {
+            let mut d = demo_pair("jbl", "JBL Flip 6", &[(PairKind::ConfirmPinMatch, "739204")], 0);
+            d.primary("", winrust_ui::anim::now_ms());
+            s.pair = Some(d);
+        }
+        "bt-pair-connected" => {
+            let mut d = demo_pair("px", "Pixel 8 Pro", &[(PairKind::ConfirmPinMatch, "482915")], 0);
+            d.primary("", winrust_ui::anim::now_ms());
+            d.result(PairOutcome::Paired, "Paired", winrust_ui::anim::now_ms());
+            s.pair = Some(d);
+        }
+        "bt-pair-failed" | "bt-pair-timeout" | "bt-pair-other" => {
+            let mut d = demo_pair("px", "Pixel 8 Pro", &[(PairKind::ConfirmPinMatch, "482915")], 0);
+            d.primary("", winrust_ui::anim::now_ms());
+            let (o, st) = match name {
+                "bt-pair-failed" => (PairOutcome::Declined, "ConnectionRejected"),
+                "bt-pair-timeout" => (PairOutcome::TimedOut, "AuthenticationTimeout"),
+                _ => (PairOutcome::Other, "HardwareFailure"),
+            };
+            d.result(o, st, winrust_ui::anim::now_ms());
+            s.pair = Some(d);
+        }
+        "bt-pair-cancelled" => s.pair_note = Some(("px".into(), Left::Cancelled)),
+        "bt-pair-unsupported" => s.pair_note = Some(("jvc".into(), Left::Unsupported)),
+        "bt-pair-row-failed" => s.pair_note = Some(("px".into(), Left::Failed(Fail::TimedOut))),
         "dropdown" => s.demo_clicks.push(crate::app::ID_FIRST_SELECT), // the Resolution line
         "apps-search" => s.demo_app_search("micro"),
         "apps-none" => s.demo_app_search("photoshop"),
@@ -1089,6 +1160,17 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
     }
     s.reread();
     (s, d)
+}
+
+/// A pairing dialog brought to the stage the requests `asked` lead to, `ago` milliseconds after that stage began (the ring shows it).
+fn demo_pair(id: &str, name: &str, asked: &[(PairKind, &str)], ago: u64) -> Dialog {
+    let now = winrust_ui::anim::now_ms();
+    let mut d = Dialog::new(id, name, 1, now);
+    for (kind, pin) in asked {
+        d.request(*kind, pin, now);
+    }
+    d.since = now.saturating_sub(ago);
+    d
 }
 
 /// The window of `state` as a boxed [`App`] (what `--render`, `--bench` and `--selftest` take).

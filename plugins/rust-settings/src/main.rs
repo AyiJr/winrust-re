@@ -42,6 +42,7 @@ mod look;
 mod more;
 mod net;
 mod os;
+mod pair;
 mod power;
 mod search;
 mod sys;
@@ -1103,10 +1104,14 @@ fn power_rows() -> Vec<Group> {
 pub fn device_icon(name: &str) -> &'static str {
     let n = name.to_lowercase();
     let has = |ks: &[&str]| ks.iter().any(|k| n.contains(k));
-    if has(&["mouse", "master", "mx "]) {
-        "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v3"
-    } else if has(&["keyboard", "keychron", "k3"]) {
+    if has(&["keyboard", "keychron", "k3", "mx keys"]) {
         "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8"
+    } else if has(&["mouse", "master", "mx "]) {
+        "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v3"
+    } else if has(&["car", "jvc", "auto"]) {
+        "M5 16l1.5-5h11L19 16M4 16h16v3H4zM7.5 17.5h.01M16.5 17.5h.01"
+    } else if has(&["tab", "ipad"]) {
+        "M6 3h12v18H6zM11.5 18h1"
     } else if has(&["buds", "airpods", "pods"]) {
         "M8 6a3 3 0 0 1 3 3v6H8a3 3 0 0 1 0-6zM16 6a3 3 0 0 0-3 3v6h3a3 3 0 0 0 0-6z"
     } else if has(&["wh-", "head", "wf-", "bose"]) {
@@ -1117,6 +1122,32 @@ pub fn device_icon(name: &str) -> &'static str {
         "M8 3h8v18H8zM11.5 18h1"
     } else {
         look::BLUETOOTH
+    }
+}
+
+/// What kind of device a Bluetooth device is, guessed from its name as `device_icon` guesses its glyph (the radio API gives no kind).
+#[must_use]
+pub fn device_kind(name: &str) -> &'static str {
+    let n = name.to_lowercase();
+    let has = |ks: &[&str]| ks.iter().any(|k| n.contains(k));
+    if has(&["keyboard", "keychron", "k3", "mx keys"]) {
+        t!("Клавиатура", "Keyboard", ja: "キーボード", pt: "Teclado", zh: "键盘")
+    } else if has(&["mouse", "master", "mx "]) {
+        t!("Мышь", "Mouse", ja: "マウス", pt: "Mouse", zh: "鼠标")
+    } else if has(&["buds", "airpods", "pods"]) {
+        t!("Наушники-вкладыши", "Earbuds", ja: "イヤホン", pt: "Fones intra-auriculares", zh: "耳塞式耳机")
+    } else if has(&["wh-", "head", "wf-", "bose"]) {
+        t!("Наушники", "Headphones", ja: "ヘッドホン", pt: "Fones de ouvido", zh: "耳机")
+    } else if has(&["car", "jvc", "auto"]) {
+        t!("Автомагнитола", "Car audio", ja: "カーオーディオ", pt: "Áudio automotivo", zh: "车载音响")
+    } else if has(&["speaker", "flip", "jbl", "boom"]) {
+        t!("Колонка", "Speaker", ja: "スピーカー", pt: "Caixa de som", zh: "扬声器")
+    } else if has(&["tab", "ipad"]) {
+        t!("Планшет", "Tablet", ja: "タブレット", pt: "Tablet", zh: "平板电脑")
+    } else if has(&["pixel", "iphone", "galaxy s", "phone"]) {
+        t!("Телефон", "Phone", ja: "スマートフォン", pt: "Telefone", zh: "手机")
+    } else {
+        t!("Устройство Bluetooth", "Bluetooth device", ja: "Bluetooth デバイス", pt: "Dispositivo Bluetooth", zh: "蓝牙设备")
     }
 }
 
@@ -1153,7 +1184,7 @@ fn bt_rows() -> Vec<Group> {
             .nearby
             .iter()
             .filter(|d| !s.paired.iter().any(|p| p.id == d.id))
-            .map(|d| Line::new(Row::Item(d.name.clone(), t!("Сопрячь", "Pair", ja: "ペアリング", pt: "Parear", zh: "配对").into(), Cmd::BtPair(d.id.clone()))).key(format!("near:{}", d.id)).subtitle(t!("Готово к сопряжению", "Ready to pair")).tile(Tile::Quiet(device_icon(&d.name))))
+            .map(|d| Line::new(Row::Item(d.name.clone(), t!("Сопрячь", "Pair", ja: "ペアリング", pt: "Parear", zh: "配对").into(), Cmd::BtPair(d.id.clone()))).key(format!("near:{}", d.id)).subtitle(t!("Готово к сопряжению", "Ready to pair", ja: "ペアリングの準備ができました", pt: "Pronto para parear", zh: "可以配对")).tile(Tile::Quiet(device_icon(&d.name))))
             .collect();
         let mut g = Group::new(t!("Устройства поблизости", "Nearby devices", ja: "近くのデバイス", pt: "Dispositivos próximos", zh: "附近的设备")).act(if s.scanning { t!("Поиск", "Searching") } else { t!("Найти устройства", "Find devices", ja: "デバイスを検索", pt: "Procurar dispositivos", zh: "查找设备") }, s.scanning, GAct::Cmd(Cmd::BtScan));
         g.radar = s.scanning;
