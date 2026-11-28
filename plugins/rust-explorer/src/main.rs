@@ -33,6 +33,7 @@ mod shellwin; // registers the window as a shell window: "Show in folder" from o
 mod menu; // the folder's own menu, painted in our colours
 mod shellmenu; // the bar's menu for files and folders: the shell's items offered to it, what it chooses run here
 mod ui; // what the desktop and the menus still use of the old look: scale, GDI helpers, the pins of Quick access
+mod power; // the desktop's Alt+F4: shut down, restart, sleep, sign out
 mod watch; // a folder watcher: the window and the desktop list the folder again when something in it changed
 mod fm; // the file manager window (winrust-ui): tabs, toolbar, sidebar, table, preview
 
@@ -1211,6 +1212,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_DESKWATCH => { desk_changed(h); 0 }
             WM_TIMER if wp == 9 => { KillTimer(h, 9); desk_changed(h); 0 }
             WM_TIMER if wp == 7 => { desk::check_live(ST.with_borrow(|st| st.list)); 0 }
+            // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it
+            // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
+            WM_CLOSE => { power::ask(); 0 }
             WM_DESTROY => { DESK_WATCH.set(Vec::new()); shellwin::revoke(); PostQuitMessage(0); 0 }
             _ => DefWindowProcW(h, m, wp, lp),
         }
