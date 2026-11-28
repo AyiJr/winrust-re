@@ -191,7 +191,13 @@ pub fn apply(m: Mode, save: bool) -> bool {
 
 /// Back to the saved mode (and the screen mode from before an unconfirmed change).
 pub fn revert() {
+    // a null name is the main display only: a temporary mode of another display (`change`) is taken back under its own name
     unsafe { ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null()) };
+    for (n, primary) in attached() {
+        if !primary {
+            unsafe { ChangeDisplaySettingsExW(n.as_ptr(), null(), null_mut(), 0, null()) };
+        }
+    }
     if let Some(t) = PREV_TOPO.take() {
         set_topology(t);
     }

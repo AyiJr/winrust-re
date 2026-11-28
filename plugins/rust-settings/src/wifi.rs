@@ -229,13 +229,15 @@ pub fn connect(profile: &str, guid: &GUID) -> bool {
     unsafe { WlanConnect(c.0, guid, &p, null()) == 0 }
 }
 
-pub fn disconnect() -> bool {
-    open_all().is_some_and(|(c, guids)| guids.iter().fold(false, |any, g| unsafe { WlanDisconnect(c.0, g, null()) == 0 } || any))
+/// Disconnects the adapter `iface` (the one that holds the connection shown), not the other Wi-Fi adapters of the machine.
+pub fn disconnect(iface: &GUID) -> bool {
+    open_all().is_some_and(|(c, guids)| guids.iter().filter(|g| same_iface(g, iface)).fold(false, |any, g| unsafe { WlanDisconnect(c.0, g, null()) == 0 } || any))
 }
 
-/// Deletes a saved profile (Windows forgets the password; a connected network drops).
-pub fn forget(profile: &str) -> bool {
-    open_all().is_some_and(|(c, guids)| guids.iter().fold(false, |any, g| unsafe { WlanDeleteProfile(c.0, g, wide(profile).as_ptr(), null()) == 0 } || any))
+/// Deletes a saved profile (Windows forgets the password; a connected network drops) of the adapter `iface`; `None`: of every adapter
+/// (a connection that failed is reported with a profile name only).
+pub fn forget(profile: &str, iface: Option<&GUID>) -> bool {
+    open_all().is_some_and(|(c, guids)| guids.iter().filter(|g| iface.is_none_or(|w| same_iface(g, w))).fold(false, |any, g| unsafe { WlanDeleteProfile(c.0, g, wide(profile).as_ptr(), null()) == 0 } || any))
 }
 
 /// Windows' own (localized) text for a WLAN reason code.
@@ -285,7 +287,7 @@ pub fn add_and_connect(ssid: &str, raw: &[u8], sec: Sec, key: &str, hidden: bool
         return Err(if rc == ERROR_ACCESS_DENIED { t!("Windows запретила сохранять сети (политика)", "Windows refused to save networks (policy)", ja: "Windows がネットワークの保存を拒否しました (ポリシー)", pt: "O Windows recusou salvar redes (política)", zh: "Windows 拒绝保存网络（策略限制）").into() } else { tf!("Профиль не принят: {}", "Profile rejected: {}", ja: "プロファイルが受け付けられませんでした: {}", pt: "Perfil rejeitado: {}", zh: "配置文件被拒绝：{}", reason_text(reason)) });
     }
     if !connect(ssid, &guid) {
-        forget(ssid);
+        forget(ssid, Some(&guid));
         return Err(t!("Не удалось начать подключение", "Could not start connecting", ja: "接続を開始できませんでした", pt: "Não foi possível iniciar a conexão", zh: "无法开始连接").into());
     }
     Ok(ssid.to_string())
@@ -333,11 +335,11 @@ pub fn add_eap_and_connect(ssid: &str, raw: &[u8], auth: &str, user: &str, pass:
     let rc = unsafe { WlanSetProfileEapXmlUserData(c.0, &guid, wide(ssid).as_ptr(), 0, creds.as_ptr(), null()) };
     creds.fill(0); // the password is in there: not left in freed memory
     if rc != 0 {
-        forget(ssid);
+        forget(ssid, Some(&guid));
         return Err(tf!("Не удалось сохранить учётные данные: {}", "Could not save the credentials: {}", ja: "資格情報を保存できませんでした: {}", pt: "Não foi possível salvar as credenciais: {}", zh: "无法保存凭据：{}", reason_text(rc)));
     }
     if !connect(ssid, &guid) {
-        forget(ssid);
+        forget(ssid, Some(&guid));
         return Err(t!("Не удалось начать подключение", "Could not start connecting", ja: "接続を開始できませんでした", pt: "Não foi possível iniciar a conexão", zh: "无法开始连接").into());
     }
     Ok(ssid.to_string())

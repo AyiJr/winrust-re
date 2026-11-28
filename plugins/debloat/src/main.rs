@@ -558,6 +558,20 @@ fn restored(ok: bool) -> &'static str {
     }
 }
 
+/// Whether an undo line (split at `|`) is something `--apply` could have written. The undo file sits in ProgramData, where a user
+/// can create the folder and the file before the first (elevated) `--apply`, so `--undo` runs only the services, values and tasks
+/// this program manages, with the start modes and DWORDs it writes, and nothing else the file might say.
+fn undo_known(f: &[&str]) -> bool {
+    let task = |n: &str| n.eq_ignore_ascii_case(WINGET_TASK) || UPD_TASKS.iter().any(|p| n.to_lowercase().starts_with(&p.to_lowercase()));
+    match f {
+        ["svc", name, mode] => ["auto", "demand", "delayed-auto"].contains(mode) && services().iter().chain(&upd_services()).any(|(s, _)| s.eq_ignore_ascii_case(name)),
+        ["reg", key, value, old] => (*old == "-" || old.parse::<u32>().is_ok()) && regs().iter().chain(&ntfs_regs()).any(|(k, v, ..)| k.eq_ignore_ascii_case(key) && v.eq_ignore_ascii_case(value)),
+        ["task", name] => task(name),
+        ["newtask", name] => name.eq_ignore_ascii_case(WINGET_TASK),
+        _ => true,
+    }
+}
+
 fn undo(g: Group) -> Result<(), String> {
     let path = undo_path(g);
     let Ok(text) = fs::read_to_string(&path) else {
@@ -568,6 +582,11 @@ fn undo(g: Group) -> Result<(), String> {
     // the first line per item holds the ORIGINAL value (an earlier --apply may have logged the same item again)
     for line in text.lines().rev() {
         let f: Vec<&str> = line.splitn(4, '|').collect();
+        if !undo_known(&f) {
+            failed += 1;
+            println!("{}", tf!("{0}  {1}  (такой записи программа не делает: пропущено)", "{0}  {1}  (not something this program writes: skipped)", ja: "{0}  {1}  (このプログラムが書く内容ではありません: スキップしました)", pt: "{0}  {1}  (não é algo que este programa grava: ignorado)", zh: "{0}  {1}  （不是本程序写入的内容：已跳过）", restored(false), line));
+            continue;
+        }
         let ok = match f.as_slice() {
             ["svc", name, mode] => run("sc.exe", &["config", name, "start=", mode]).0,
             ["reg", key, value, "-"] => run("reg.exe", &["delete", key, "/v", value, "/f"]).0 || reg_val(key, value) == Val::Missing, // never written (the change itself failed): nothing to remove
@@ -671,6 +690,20 @@ mod tests {
         assert_eq!(strip_block(&with_tail), "# Copyright\r\n127.0.0.1 localhost\r\n10.0.0.1 nas\r\n");
         assert_eq!(strip_block(&hosts_block()), "");
         assert_eq!(strip_block(orig), orig);
+    }
+
+    #[test]
+    fn undo_runs_only_what_apply_writes() {
+        let l = |s: &'static str| s.splitn(4, '|').collect::<Vec<_>>();
+        assert!(undo_known(&l("svc|DiagTrack|auto")) && undo_known(&l("svc|dbupdate|delayed-auto")));
+        assert!(undo_known(&l(r"reg|HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection|AllowTelemetry|-")));
+        assert!(undo_known(&l(r"reg|HKLM\SYSTEM\CurrentControlSet\Control\FileSystem|NtfsDisableLastAccessUpdate|2147483649")));
+        assert!(undo_known(&l(r"task|\Mozilla\Firefox Background Update 308046B0AF4A39CB")) && undo_known(&l(r"newtask|\WinRust\Update apps")));
+        // lines a user could have planted
+        assert!(!undo_known(&l("svc|WinDefend|disabled")) && !undo_known(&l("svc|DiagTrack|boot")));
+        assert!(!undo_known(&l(r"reg|HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters|AutoShareWks|0")));
+        assert!(!undo_known(&l(r"reg|HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection|AllowTelemetry|1 /f & calc")));
+        assert!(!undo_known(&l(r"task|\Microsoft\Windows\Defrag\ScheduledDefrag")) && !undo_known(&l(r"newtask|\Evil")));
     }
 
     #[test]

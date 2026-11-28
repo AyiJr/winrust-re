@@ -3,6 +3,9 @@ use super::grid::{Cell, Color, Flags, Grid, Pen};
 use std::collections::VecDeque;
 use vte::{Params, Perform};
 
+/// Most distinct OSC 8 hyperlinks one session keeps; past it a link is not made (the text is shown as it is).
+const MAX_LINKS: usize = 65_536;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mouse {
     Off,
@@ -526,13 +529,19 @@ impl Perform for Term {
             }
             Some(b"8") => {
                 if let Some(uri) = rest(2) {
-                    // ponytail: every link keeps its uri for the session's life (cells in the history point at it); recycle
-                    // ids no line uses any more if a program floods links
+                    // ponytail: every link keeps its uri for the session's life (cells in the history point at it); ids no line
+                    // uses any more are not recycled, so a program that floods links gets the same id for a repeated uri and,
+                    // past MAX_LINKS, no link at all (the text still shows), instead of growing the session without end
+                    let uri = String::from_utf8_lossy(&uri);
                     let id = if uri.is_empty() {
                         0
-                    } else {
-                        self.links.push(String::from_utf8_lossy(&uri).into_owned());
+                    } else if self.links.last().is_some_and(|l| *l == uri) {
                         self.links.len() as u32
+                    } else if self.links.len() < MAX_LINKS {
+                        self.links.push(uri.into_owned());
+                        self.links.len() as u32
+                    } else {
+                        0
                     };
                     self.grid.pen_mut().link = id;
                 }
@@ -691,6 +700,20 @@ mod tests {
         assert_eq!(t.link(id), Some("https://example.test"));
         assert_eq!(t.grid.cell(0, 1).pen.link, id);
         assert_eq!(t.grid.cell(0, 2).pen.link, 0);
+    }
+    #[test]
+    fn a_flood_of_hyperlinks_is_bounded() {
+        let mut t = Term::new(10, 2);
+        for i in 0..MAX_LINKS + 50 {
+            t.feed(format!("]8;;https://example.test/{i}a]8;;").as_bytes());
+        }
+        assert_eq!(t.links.len(), MAX_LINKS);
+        t.feed(b"]8;;https://example.test/same");
+        t.feed(b"]8;;https://example.test/same"); // beyond the cap: still no growth
+        assert_eq!(t.links.len(), MAX_LINKS);
+        let mut t = Term::new(10, 2);
+        t.feed(b"]8;;ua]8;;ub");
+        assert_eq!((t.links.len(), t.grid.cell(0, 0).pen.link, t.grid.cell(0, 1).pen.link), (1, 1, 1), "a repeated link reuses its id");
     }
     #[test]
     fn marks() {

@@ -42,11 +42,12 @@ pub fn data_runs(b: &[u8]) -> Option<Vec<(u64, u64)>> {
     while let Some(&h) = b.get(p) {
         if h == 0 { break; }
         let (ln, on) = ((h & 15) as usize, (h >> 4) as usize);
+        if ln > 8 || on > 8 { return None; } // a length or offset wider than 8 bytes is a damaged run list, not a number
         let clusters = rd(b, p + 1, ln)?;
         let off = rd(b, p + 1 + ln, on)?;
         let shift = 64 - 8 * on as u32;
         let delta = if on == 0 { 0 } else { ((off << shift) as i64) >> shift };
-        lcn += delta;
+        lcn = lcn.checked_add(delta)?;
         runs.push((if on == 0 { 0 } else { lcn as u64 }, clusters));
         p += 1 + ln + on;
     }
@@ -157,6 +158,8 @@ pub fn scan_with(drive: char, progress: &mut dyn FnMut(u64, u64)) -> Result<Hash
     let ok = unsafe { DeviceIoControl(h, FSCTL_GET_NTFS_VOLUME_DATA, ptr::null(), 0, &mut vd as *mut _ as _, size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32, &mut n, ptr::null_mut()) };
     if ok == 0 { return Err(tf!("{0}: не NTFS (код {1})", "{0}: is not NTFS (error {1})", ja: "{0}: は NTFS ではありません (エラー {1})", pt: "{0}: não é NTFS (erro {1})", zh: "{0}: 不是 NTFS（错误 {1}）", drive, unsafe { GetLastError() })); }
     let (rs, cl) = (vd.BytesPerFileRecordSegment as usize, vd.BytesPerCluster as u64);
+    // a header that no NTFS volume has would divide by zero or ask for an enormous buffer below
+    if !matches!(rs, 512 | 1024 | 2048 | 4096) || cl == 0 || vd.MftValidDataLength < 0 { return Err(tf!("{0}: заголовок тома NTFS повреждён", "{0}: the NTFS volume header is damaged", ja: "{0}: NTFS ボリューム ヘッダーが壊れています", pt: "{0}: o cabeçalho do volume NTFS está danificado", zh: "{0}: NTFS 卷头已损坏", drive)); }
     // Record 0 is $MFT itself: its data runs say where the whole table lives, then we read it in big chunks.
     let mut out = vec![0u8; 12 + rs];
     let inp = NTFS_FILE_RECORD_INPUT_BUFFER { FileReferenceNumber: 0 };
@@ -173,10 +176,10 @@ pub fn scan_with(drive: char, progress: &mut dyn FnMut(u64, u64)) -> Result<Hash
     let (mut idx, mut buf) = (0u32, vec![0u8; 4 << 20]);
     let (mut seen, mut magic) = (0u32, 0u32);
     for (lcn, clusters) in runs {
-        let mut len = (clusters * cl).min(left);
+        let mut len = clusters.saturating_mul(cl).min(left);
         left -= len;
         if lcn == 0 { idx += (len / rs as u64) as u32; pace.at(u64::from(idx), progress); continue; } // sparse hole
-        let mut pos = (lcn * cl) as i64;
+        let Some(mut pos) = lcn.checked_mul(cl).and_then(|p| i64::try_from(p).ok()) else { return Err(t!("в списке фрагментов $MFT неверный адрес", "an address in the $MFT run list is out of range", ja: "$MFT のラン一覧に範囲外のアドレスがあります", pt: "um endereço na lista de runs da $MFT está fora do intervalo", zh: "$MFT 数据运行列表中有超出范围的地址").to_string()) };
         while len > 0 {
             let want = len.min(buf.len() as u64) as usize;
             let mut got = 0u32;
@@ -238,6 +241,32 @@ pub fn totals(recs: &HashMap<u32, Rec>, logical: bool) -> HashMap<u32, u64> {
         }
     }
     tot
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    /// A record 0 whose $DATA run list is `runs`.
+    fn rec(runs: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 256];
+        b[0x14] = 0x38;
+        b[0x38..0x3C].copy_from_slice(&0x80u32.to_le_bytes());
+        b[0x3C] = 0x48; b[0x40] = 1; b[0x58] = 0x40;
+        b[0x78..0x78 + runs.len()].copy_from_slice(runs);
+        b
+    }
+
+    #[test]
+    fn a_damaged_run_list_is_refused_not_decoded() {
+        assert_eq!(data_runs(&rec(&[0x11, 0x08, 0x20, 0x00])).unwrap(), vec![(0x20, 8)]);
+        assert!(data_runs(&rec(&[0x91, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0])).is_none(), "offset of 9 bytes");
+        assert!(data_runs(&rec(&[0x1A, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0])).is_none(), "length of 10 bytes");
+        // two runs whose offsets add up past i64
+        let mut r = vec![0x81, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x81, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0];
+        assert!(data_runs(&rec(&r)).is_none());
+        r.clear();
+    }
 }
 
 #[cfg(test)]

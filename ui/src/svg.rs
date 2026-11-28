@@ -302,9 +302,7 @@ pub fn parse(d: &str) -> Result<Vec<Seg>, ParseError> {
                 let large = p.flag()?;
                 let sweep = p.flag()?;
                 let end = p.point(cur, rel)?;
-                if rx < 0.0 || ry < 0.0 {
-                    return Err(ParseError { at: p.i });
-                }
+                // a negative radius is its absolute value (SVG 1.1, F.6.2); `arc` takes it
                 arc(&mut out, cur, end, (rx, ry), angle, large, sweep);
                 cur = end;
             }
@@ -386,6 +384,7 @@ mod tests {
                 && (b.y - 15.0).abs() < 0.5
         );
         assert!(parse("M0 0a1 1 0 011 1").is_ok());
+        assert_eq!(parse("M0 0a-5-5 0 0 1 10 0").unwrap(), parse("M0 0a5 5 0 0 1 10 0").unwrap(), "negative radii are dropped of their sign");
     }
 
     /// Every icon of the design parses and stays inside its 24×24 box.

@@ -442,7 +442,8 @@ pub fn exe_from_command(cmd: &str) -> Option<String> {
     let path = if let Some(rest) = c.strip_prefix('"') {
         rest.split('"').next()?.to_string()
     } else {
-        let l = c.to_lowercase();
+        // ASCII only: `to_lowercase` changes the byte length of some letters (U+023A), and the index is used on `c`
+        let l = c.to_ascii_lowercase();
         let end = l.find(".exe").map(|i| i + 4).unwrap_or(c.len());
         c[..end].to_string()
     };
@@ -459,6 +460,7 @@ mod tests {
         assert_eq!(exe_from_command(r#""C:\Program Files\X\x.exe" --silent"#).as_deref(), Some(r"C:\Program Files\X\x.exe"));
         assert_eq!(exe_from_command(r"C:\Tools\a.exe -k b").as_deref(), Some(r"C:\Tools\a.exe"));
         assert_eq!(exe_from_command("cmd /c foo"), None);
+        assert_eq!(exe_from_command("C:\\\u{23A}\\tool.EXE /s").as_deref(), Some("C:\\\u{23A}\\tool.EXE"), "a letter whose lowercase is longer");
     }
 
     #[test]

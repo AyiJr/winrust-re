@@ -35,14 +35,18 @@ const BRIGHT: i32 = 22;
 const DEVICE: i32 = 23;
 const MEDIA: i32 = 24; // 24 previous, 25 play / pause, 26 next
 const GEAR: i32 = 27;
-const DEV: i32 = 300; // 300.. the outputs, 340.. the inputs
+// The devices and networks come in any number, so each has a range of its own (a row's id is its place in the list): the outputs from
+// DEV, the inputs from DEV + IN_AT, the networks from NET; 1000 each, clear of the fixed ids and of MENU.
+const DEV: i32 = 2000;
+const IN_AT: i32 = 500;
+const LISTED: i32 = 500; // how many of a kind are told apart
 const SOUND_MORE: i32 = 380;
 const BACK: i32 = 40;
 const SWITCH: i32 = 41;
 const NETWORKS: i32 = 42;
 const DISCONNECT: i32 = 43;
 const DISMISS: i32 = 44;
-const NET: i32 = 60; // 60.. the networks in the order they are listed
+const NET: i32 = 1000; // 1000.. the networks in the order they are listed
 const MENU: i32 = 90; // 90.. the items of the context menu
 
 const INK: Rgba = Rgba::css(236, 238, 244, 1.0);
@@ -358,7 +362,7 @@ impl Line {
     fn id(self) -> i32 {
         match self {
             Self::Title(_) => -1,
-            Self::Device(out, n) => DEV + if out { 0 } else { 40 } + n as i32,
+            Self::Device(out, n) => DEV + if out { 0 } else { IN_AT } + n as i32,
             Self::More => SOUND_MORE,
         }
     }
@@ -1219,7 +1223,7 @@ impl Content for QuickPanel {
         }
         if b == Button::Right {
             // the context menu of a network
-            if (NET..NET + 40).contains(&id) {
+            if (NET..NET + LISTED).contains(&id) {
                 self.ctx = self.wifi.nets.get((id - NET) as usize).map(|n| n.ssid.clone());
             } else if id == DISCONNECT {
                 self.ctx = self.wifi.nets.iter().find(|n| n.connected).map(|n| n.ssid.clone());
@@ -1235,8 +1239,8 @@ impl Content for QuickPanel {
             MUTE => self.host.mute(),
             DEVICE => self.toggle = true,
             SOUND_MORE => self.host.settings("ms-settings:sound", cx),
-            d if (DEV..SOUND_MORE).contains(&d) => {
-                let (input, n) = if d >= DEV + 40 { (true, (d - DEV - 40) as usize) } else { (false, (d - DEV) as usize) };
+            d if (DEV..DEV + 2 * IN_AT).contains(&d) => {
+                let (input, n) = if d >= DEV + IN_AT { (true, (d - DEV - IN_AT) as usize) } else { (false, (d - DEV) as usize) };
                 let audio = Rc::clone(&self.st.audio);
                 if let Some(dev) = (if input { &audio.inputs } else { &audio.outputs }).get(n) {
                     self.host.audio_set(input, &dev.id);
@@ -1252,7 +1256,7 @@ impl Content for QuickPanel {
             SWITCH => self.host.wifi_power(!self.wifi.on),
             NETWORKS => self.host.settings("ms-settings:network-wifi", cx),
             DISCONNECT => self.host.wifi_leave(),
-            n if (NET..NET + 40).contains(&n) => {
+            n if (NET..NET + LISTED).contains(&n) => {
                 let Some(net) = self.wifi.nets.get((n - NET) as usize) else { return };
                 if !net.connected {
                     let ssid = net.ssid.clone();

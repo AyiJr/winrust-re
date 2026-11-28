@@ -49,7 +49,7 @@ pub const ID_COLS: Id = 150;
 pub const ID_CHART: Id = 160;
 pub const ID_UMET: Id = 200;
 pub const ID_USER: Id = 210;
-pub const ID_UEND: Id = 230;
+pub const ID_UEND: Id = 20_000; // "End task" of the Users page's apps: one id each (+ 10 000 for the row's hover), however many apps there are
 pub const ID_UBTN: Id = 290;
 pub const ID_PROF: Id = 300;
 pub const ID_MEM_CLEAR: Id = 310;
@@ -1180,9 +1180,11 @@ impl Tm {
             // signing someone out or messaging them is not something this program does (yet)
             return self.say(t!("Это пока недоступно", "This is not available yet", ja: "この機能はまだ利用できません", pt: "Isso ainda não está disponível", zh: "此功能暂不可用"), crate::look::DOT_WARN);
         }
-        if (ID_UEND..ID_UEND + 60).contains(&id) {
+        if (ID_UEND..ID_UEND + 10_000).contains(&id) {
             let k = (id - ID_UEND) as usize;
-            let pids: Vec<u32> = users.iter().filter(|u| self.u_open.contains(&u.key)).flat_map(|u| u.apps.iter()).nth(k).map(|a| a.pids.clone()).unwrap_or_default();
+            // the order of the drawn rows: the apps of each open user sorted by the chosen metric
+            let metric = self.u_metric;
+            let pids: Vec<u32> = users.iter().filter(|u| self.u_open.contains(&u.key)).flat_map(|u| crate::draw::sorted_apps(u, metric)).nth(k).map(|a| a.pids.clone()).unwrap_or_default();
             if pids.is_empty() {
                 return;
             }

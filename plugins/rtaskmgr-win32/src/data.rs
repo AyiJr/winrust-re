@@ -464,6 +464,11 @@ impl Data {
                 push(&mut d.s_rd, (ds.rd / 1_048_576.0) as f32);
                 push(&mut d.s_wr, (ds.wr / 1_048_576.0) as f32);
             }
+            // a disk that is gone from the counters (a USB drive was unplugged) goes too; an empty sample is a failed read, not "no disks"
+            if !self.sample.disks.is_empty() {
+                let alive: Vec<u32> = self.sample.disks.iter().map(|d| d.number).collect();
+                self.disks.retain(|d| alive.contains(&d.number));
+            }
             self.disks.sort_by_key(|d| d.number);
             for n in &self.sample.nics {
                 let i = match self.nics.iter().position(|x| x.name == n.name) {

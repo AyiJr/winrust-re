@@ -110,8 +110,8 @@ pub trait Os {
     fn wifi_scan(&self);
     fn wifi_set_radio(&self, on: bool);
     fn wifi_connect(&self, profile: &str, iface: &windows_sys::core::GUID) -> bool;
-    fn wifi_disconnect(&self) -> bool;
-    fn wifi_forget(&self, profile: &str) -> bool;
+    fn wifi_disconnect(&self, iface: &windows_sys::core::GUID) -> bool;
+    fn wifi_forget(&self, profile: &str, iface: Option<&windows_sys::core::GUID>) -> bool;
     /// The password goes into the profile Windows keeps, nowhere else.
     fn wifi_add_and_connect(&self, ssid: &str, raw: &[u8], sec: wifi::Sec, key: &str, hidden: bool, iface: Option<&windows_sys::core::GUID>) -> Result<String, String>;
     #[allow(clippy::too_many_arguments)]
@@ -139,7 +139,8 @@ pub trait Os {
     fn wu_cancel(&self);
     /// Sets a restart for later (`shutdown /r /t`); false when Windows refused.
     fn wu_schedule(&self, s: wu::Sched) -> bool;
-    fn wu_unschedule(&self);
+    /// Whether Windows took the scheduled restart back (the page forgets the schedule either way).
+    fn wu_unschedule(&self) -> bool;
     /// This window runs with administrator rights.
     fn wu_admin(&self) -> bool;
     /// The apps with a window open now: what a restart would close.
@@ -420,11 +421,11 @@ impl Os for Live {
     fn wifi_connect(&self, profile: &str, iface: &windows_sys::core::GUID) -> bool {
         wifi::connect(profile, iface)
     }
-    fn wifi_disconnect(&self) -> bool {
-        wifi::disconnect()
+    fn wifi_disconnect(&self, iface: &windows_sys::core::GUID) -> bool {
+        wifi::disconnect(iface)
     }
-    fn wifi_forget(&self, profile: &str) -> bool {
-        wifi::forget(profile)
+    fn wifi_forget(&self, profile: &str, iface: Option<&windows_sys::core::GUID>) -> bool {
+        wifi::forget(profile, iface)
     }
     fn wifi_add_and_connect(&self, ssid: &str, raw: &[u8], sec: wifi::Sec, key: &str, hidden: bool, iface: Option<&windows_sys::core::GUID>) -> Result<String, String> {
         wifi::add_and_connect(ssid, raw, sec, key, hidden, iface)
@@ -479,8 +480,8 @@ impl Os for Live {
     fn wu_schedule(&self, s: wu::Sched) -> bool {
         wu::schedule(s)
     }
-    fn wu_unschedule(&self) {
-        wu::cancel_restart();
+    fn wu_unschedule(&self) -> bool {
+        wu::cancel_restart()
     }
     fn wu_admin(&self) -> bool {
         winrust_common::proc::elevated()

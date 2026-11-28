@@ -429,3 +429,13 @@ fn an_app_far_over_its_usual_can_be_ended_from_the_page_and_the_dialog_asks_for_
     assert_eq!(dialogs(&cx), vec![TAG_END], "six processes: asked first");
     assert!(fake.changes().is_empty(), "nothing is ended until the red button");
 }
+
+#[test]
+fn the_users_page_ends_the_app_whose_row_was_clicked() {
+    let (mut tm, fake) = window("users");
+    click(&mut tm, ID_UMET + 1); // by CPU: the rows are no longer in the order the processes came in
+    let rows: Vec<Vec<u32>> = crate::draw::sorted_apps(&tm.users()[0], tm.u_metric).iter().map(|a| a.pids.clone()).collect();
+    assert_ne!(rows[1], tm.users()[0].apps[1].pids, "the order differs, or this test proves nothing");
+    click(&mut tm, ID_UEND + 1);
+    assert_eq!(fake.changes(), vec![format!("kill {}", rows[1][0])]);
+}

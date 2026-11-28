@@ -163,20 +163,32 @@ pub fn set_enabled(it: &Item, on: bool) -> Result<(), u32> {
     match it.source {
         TASK => return cmd_ok("schtasks.exe", &["/change", "/tn", &it.name, if on { "/enable" } else { "/disable" }]),
         SERVICE => {
-            cmd_ok("sc.exe", &["config", &it.name, "start=", if on { "auto" } else { "demand" }])?;
-            // отключённая здесь служба остаётся в списке: иначе её не включить обратно
-            if let Some(k) = create(HKEY_LOCAL_MACHINE, SVC_OFF) {
-                unsafe {
-                    if on {
-                        RegDeleteValueW(k, w(&it.name).as_ptr());
+            // отключённая здесь служба остаётся в списке: иначе её не включить обратно. The mark is written BEFORE the service is
+            // switched off: a service off without its mark drops off this page and cannot be turned on again from here.
+            let mark = |on: bool| -> Result<(), u32> {
+                let k = create(HKEY_LOCAL_MACHINE, SVC_OFF).ok_or(5u32)?;
+                let rc = unsafe {
+                    let rc = if on {
+                        RegDeleteValueW(k, w(&it.name).as_ptr())
                     } else {
                         let one = 1u32;
-                        RegSetValueExW(k, w(&it.name).as_ptr(), 0, REG_DWORD, &one as *const u32 as *const u8, 4);
-                    }
+                        RegSetValueExW(k, w(&it.name).as_ptr(), 0, REG_DWORD, &one as *const u32 as *const u8, 4) as u32 as _
+                    };
                     RegCloseKey(k);
-                }
+                    rc
+                };
+                if rc == 0 || (on && rc == 2) { Ok(()) } else { Err(rc as u32) } // 2: nothing to delete
+            };
+            if !on {
+                mark(false)?;
             }
-            return Ok(());
+            let r = cmd_ok("sc.exe", &["config", &it.name, "start=", if on { "auto" } else { "demand" }]);
+            match (on, r) {
+                (true, Ok(())) => _ = mark(true), // the mark is only a list entry: a failure to remove it leaves the row, harmless
+                (false, Err(_)) => _ = mark(true), // not switched off after all: no mark
+                _ => {}
+            }
+            return r;
         }
         _ => {}
     }
