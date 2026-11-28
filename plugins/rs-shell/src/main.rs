@@ -527,7 +527,7 @@ fn main() {
             if !find_exe("topbar.exe").exists() {
                 eprintln!("refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", exe.display());
                 1
-            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &exe.to_string_lossy(), "/f"]).is_some() {
+            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]).is_some() { // quoted: a path with spaces is a command line
                 println!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)");
                 0
             } else { eprintln!("reg add failed"); 1 }
