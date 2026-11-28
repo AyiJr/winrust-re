@@ -203,6 +203,7 @@ fn window_size() -> (f32, f32) {
 }
 
 fn main() {
+    winrust_common::crash::install("installer"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = env::args().skip(1).collect();
     if !args.is_empty() {
         std::process::exit(cli(&args));

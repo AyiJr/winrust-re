@@ -552,6 +552,16 @@ thread_local! {
 }
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
+/// The number of a new menu session. The window lets the bar's answer message through UIPI (the bar may run elevated), so any process
+/// that can post to the window could send "run item 0x8004" with the number of the open menu: a counter from 1 is found in a few
+/// thousand posts. The number is a random one (a hash with a per-process random key), never 0.
+fn new_session() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(NEXT.fetch_add(1, Relaxed));
+    ((h.finish() >> 16) as u32).max(1)
+}
+
 impl Live {
     /// What the worker has said since: (handle, items) for the bar.
     fn drain(&mut self) -> Vec<(u32, Vec<ShellItem>)> {
@@ -641,7 +651,7 @@ fn offer_now(hw: *mut c_void, dir: &Path, paths: &[PathBuf], key_at: Option<(i32
     if crate::desk() { flags |= rq::DESKTOP; } else { flags |= rq::TAB; }
     if one { flags |= rq::CAN_RENAME; }
     if one && paths[0].is_dir() && crate::ui::pins().contains(&paths[0]) { flags |= rq::PINNED; }
-    let id = NEXT.fetch_add(1, Relaxed);
+    let id = new_session();
     let req = Request { session: id, at, flags, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), items };
     // kept before the bar is asked: its first message back can come while it is still answering
     SESSION.set(Some(Live { id, dir: dir.to_path_buf(), paths: paths.to_vec(), worker, late }));
@@ -669,19 +679,27 @@ pub(crate) fn row_at(list: *mut c_void) -> Option<(i32, i32)> {
 }
 
 fn set_clipboard_text(h: HWND, text: &str) {
-    use windows::Win32::{Foundation::HANDLE, System::{DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}}};
+    use windows::Win32::{Foundation::{GlobalFree, HANDLE, HGLOBAL}, System::{DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}}};
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: the standard way to put text on the clipboard: a moveable block the clipboard owns after SetClipboardData.
     unsafe {
-        if OpenClipboard(Some(h)).is_err() { return; }
+        // the block is made and filled first: the old clipboard is emptied only when there is something to put in its place
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return };
+        let p = GlobalLock(mem) as *mut u16;
+        if p.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+        let _ = GlobalUnlock(mem);
+        if OpenClipboard(Some(h)).is_err() {
+            let _ = GlobalFree(Some(mem));
+            return;
+        }
         let _ = EmptyClipboard();
-        if let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
-            let p = GlobalLock(mem) as *mut u16;
-            if !p.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-                let _ = GlobalUnlock(mem);
-                let _ = SetClipboardData(13, Some(HANDLE(mem.0))); // CF_UNICODETEXT
-            }
+        // the clipboard owns the block after a successful SetClipboardData; after a failed one it is still ours to free
+        if SetClipboardData(13, Some(HANDLE(mem.0))).is_err() { // CF_UNICODETEXT
+            let _ = GlobalFree(Some(HGLOBAL(mem.0)));
         }
         let _ = CloseClipboard();
     }
@@ -844,6 +862,16 @@ pub(crate) fn act_with(w: &dyn Win, hw: *mut c_void, wp: usize, lp: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_session_numbers_cannot_be_counted_up_to() {
+        let ids: Vec<u32> = (0..200).map(|_| new_session()).collect();
+        assert!(ids.iter().all(|&i| i != 0));
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "no two menus share a number");
+        assert!(ids.windows(2).any(|w| w[1] != w[0].wrapping_add(1)), "not a counter");
+        assert!(ids.iter().any(|&i| i > 1 << 24), "spread over the whole range, not a small number");
+    }
 
     #[test]
     fn a_submenu_that_is_still_filling_is_told_when_it_has_something_and_when_it_changes() {

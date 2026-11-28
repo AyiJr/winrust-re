@@ -57,7 +57,8 @@ pub fn busy() -> bool {
     RUNNING.load(Relaxed)
 }
 
-/// Asks the running pack / unpack to stop (a copy ignores it). The half-made archive or folder is removed.
+/// Asks the running job to stop: a copy stops inside the file it is on (what was copied before stays, a move deletes nothing), a pack
+/// or unpack removes its half-made archive or folder. Only a 7z unpack cannot be stopped (its library has no hook).
 pub fn cancel() {
     if let Some(p) = JOB.lock().unwrap().as_ref() {
         p.cancel.store(true, Relaxed);
@@ -128,7 +129,12 @@ pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
         Some((s, e)) if !is_dir && !s.is_empty() => (s.to_string(), format!(".{e}")),
         _ => (name.to_string(), String::new()),
     };
-    (1..).map(|n| dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| fs::symlink_metadata(p).is_err()).unwrap()
+    // only "not found" means the name is free: access denied or a network glitch on a name that is there must not hand it out (the copy
+    // would merge into that folder). Any other error counts as taken; after 10,000 tries (a name Windows refuses outright, which no
+    // number helps) the last candidate is returned and the operation reports the real error.
+    let free = |p: &Path| fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let cand = |n: u32| dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") });
+    (1..10_000).map(cand).find(|p| free(p)).unwrap_or_else(|| cand(10_000))
 }
 
 /// Plain paths on a drive (not shell items like a phone or a library), and the destination not inside a source.
@@ -163,7 +169,7 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
 // ---------- copying ----------
 
 /// Whether the volume of `p` is a spinning disk (seeking costs time: copy one file at a time there).
-fn seek_penalty(p: &Path) -> bool {
+pub fn seek_penalty(p: &Path) -> bool {
     use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
     let Some(letter) = p.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic()) else { return false };
     let dev: Vec<u16> = format!(r"\\.\{letter}:").encode_utf16().chain([0]).collect();
@@ -190,9 +196,10 @@ fn copy_file(src: &Path, dst: &Path, size: u64, p: &Progress) -> std::io::Result
         let (prog, last) = unsafe { &mut *(data as *mut (&Progress, u64)) };
         prog.bytes.fetch_add(done as u64 - *last, Relaxed);
         *last = done as u64;
-        0 // PROGRESS_CONTINUE
+        if prog.cancelled() { 1 } else { 0 } // PROGRESS_CANCEL: the copy of this file stops and its half-written target is deleted by Windows
     }
-    let w = |p: &Path| -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(p.as_os_str()).chain([0]).collect() };
+    // a path past MAX_PATH goes to CopyFileExW in its \\?\ form (it would not find the file otherwise)
+    let w = |p: &Path| -> Vec<u16> { crate::longpath::wide(p) };
     let mut state: (&Progress, u64) = (p, 0);
     let flags = COPY_FILE_FAIL_IF_EXISTS | if size >= BIG { COPY_FILE_NO_BUFFERING } else { 0 };
     let ok = unsafe { CopyFileExW(w(src).as_ptr(), w(dst).as_ptr(), Some(cb), &mut state as *mut _ as _, std::ptr::null_mut(), flags) } != 0;
@@ -235,6 +242,9 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         for _ in 0..threads {
             s.spawn(|| {
                 while let Some(e) = files.get(next.fetch_add(1, Relaxed) as usize) {
+                    if p.cancelled() {
+                        break;
+                    }
                     let dst = to.join(&e.1);
                     match copy_file(&e.0, &dst, e.2.unwrap(), p) {
                         Ok(()) => _ = p.files.fetch_add(1, Relaxed),
@@ -245,6 +255,11 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         }
     });
     let errors = errors.into_inner().unwrap();
+    if p.cancelled() {
+        // stopped on request: the files that were stopped are not listed as errors, a move deletes nothing, and the window is told
+        // (an error, so that a cut stays on the clipboard)
+        return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消").to_string());
+    }
     if !errors.is_empty() {
         let more = if errors.len() > 5 { format!("\n... and {} more", errors.len() - 5) } else { String::new() };
         let kept = if then_delete { "\nNothing was deleted from the source." } else { "" };
@@ -396,6 +411,10 @@ mod tests {
         assert_eq!(free_name(&d, "y.txt", false), d.join("y.txt"));
         assert_eq!(free_name(&d, "dir.v2", true), d.join("dir.v2 (2)"));
         assert_eq!(free_name(&d, ".gitignore", false), d.join(".gitignore"));
+        // a name Windows refuses (every stat fails with something other than "not found") ends after a bounded search, not never
+        let t = std::time::Instant::now();
+        let bad = free_name(&d, "a<b.txt", false);
+        assert!(bad.starts_with(&d) && t.elapsed().as_secs() < 20, "{bad:?}");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -415,6 +434,66 @@ mod tests {
         copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap();
         assert!(d.join("dst/src (2)/a/two.bin").is_file() && !d.join("src").exists());
         assert!(!can_fast_copy(&[d.join("dst")], &d.join("dst/src")), "into itself");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Review finding: a file of 256 MiB or more is copied with COPY_FILE_NO_BUFFERING, which older Windows refused for a size that is
+    /// not a sector multiple. Measured on this machine (it writes 257 MB, so it is not run by default).
+    #[test]
+    #[ignore = "writes 257 MB"]
+    fn a_big_file_of_an_odd_size_copies_unbuffered() {
+        let d = tmp("bigodd");
+        let size = BIG + 12_345; // not a multiple of any sector size
+        let src = d.join("big.bin");
+        let f = fs::File::create(&src).unwrap();
+        f.set_len(size).unwrap();
+        drop(f);
+        let p = Progress::new(String::new());
+        copy_file(&src, &d.join("copy.bin"), size, &p).unwrap();
+        assert_eq!(fs::metadata(d.join("copy.bin")).unwrap().len(), size);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_stops_on_cancel_leaves_no_half_file_and_a_move_deletes_nothing() {
+        let d = tmp("cancel");
+        tree(&d);
+        fs::create_dir(d.join("dst")).unwrap();
+        // cancelled before it starts: nothing is copied, nothing deleted, the answer is an error (so a cut stays on the clipboard)
+        let p = Progress::new(String::new());
+        p.cancel.store(true, Relaxed);
+        let r = copy_now(&[d.join("src")], &d.join("dst"), true, &p);
+        assert_eq!(r, Err("Отменено".to_string()), "tests run in Russian");
+        assert!(d.join("src/one.txt").is_file() && d.join("src/a/two.bin").is_file(), "the source is whole");
+        assert!(!d.join("dst/src/one.txt").exists());
+        // cancelled inside a file (the callback of CopyFileExW says stop): an error and no half-written target
+        let (src, dst) = (d.join("big.bin"), d.join("big-copy.bin"));
+        fs::write(&src, vec![3u8; 8 << 20]).unwrap();
+        assert!(copy_file(&src, &dst, 8 << 20, &p).is_err());
+        assert!(!dst.exists(), "Windows deletes the half-written file");
+        // not cancelled: the same call works
+        assert!(copy_file(&src, &dst, 8 << 20, &Progress::new(String::new())).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A tree whose paths pass MAX_PATH (260): std's own calls cope, CopyFileExW does not without the \\?\ form.
+    #[test]
+    fn copies_a_tree_deeper_than_max_path() {
+        let d = tmp("long");
+        let mut deep = d.join("src");
+        for _ in 0..5 {
+            deep.push("a-folder-name-that-is-rather-long-so-that-five-of-them-pass-the-limit");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("file.txt"), "deep hello").unwrap();
+        assert!(deep.join("file.txt").as_os_str().len() > 300, "the test needs a path past MAX_PATH");
+        fs::create_dir(d.join("dst")).unwrap();
+        let p = Progress::new(String::new());
+        copy_now(&[d.join("src")], &d.join("dst"), true, &p).unwrap(); // a move across drives: copy, then delete the source
+        let back = deep.strip_prefix(&d).unwrap().to_path_buf();
+        assert_eq!(fs::read_to_string(d.join("dst").join(back).join("file.txt")).unwrap(), "deep hello");
+        assert!(!d.join("src").exists(), "the source went away");
+        assert_eq!((p.files.load(Relaxed), p.total_files.load(Relaxed)), (1, 1));
         let _ = fs::remove_dir_all(&d);
     }
 

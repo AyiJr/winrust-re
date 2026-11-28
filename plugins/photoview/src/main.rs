@@ -25,6 +25,7 @@ use winrust_ui::window::{Options, quit, run};
 pub const EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"];
 
 fn main() {
+    winrust_common::crash::install("photoview"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = winrust_ui::render::cli(&args, viewer::demo, &viewer::STATES) {
         quit(code as u32);

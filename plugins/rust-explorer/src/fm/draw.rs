@@ -1,6 +1,6 @@
 //! Painting: the caption with the tabs, the toolbar, the sidebar, the table (or the tiles), the status line, the preview, the empty states.
 //! Every size is the design's (Explorer.v2.html), in DIPs.
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
 use winrust_common::{t, tf};
 use winrust_ui::{
@@ -100,7 +100,7 @@ fn row_kind(rows: &[Row], drives: &[DriveInfo], places: &super::backend::Places,
 }
 
 /// The one picture of a thumbnail, made on this device (again after the device was lost).
-fn picture_of<'a>(c: &mut Canvas<'_>, thumbs: &'a mut HashMap<std::path::PathBuf, Thumb>, p: &Path) -> Option<&'a Picture> {
+fn picture_of<'a>(c: &mut Canvas<'_>, thumbs: &'a mut super::thumbcache::Lru<Thumb>, p: &Path) -> Option<&'a Picture> {
     let t = thumbs.get_mut(p)?;
     if t.pic.as_ref().is_none_or(|pic| c.picture_stale(pic)) {
         t.pic = c.pixels(&t.px, t.w, t.h);

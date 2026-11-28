@@ -7,7 +7,7 @@
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
 // middle click on a folder = open it in a new tab, Space = a quick look at a file (the preview pane when there is none).
-// shortcuts: std::fs listing (not FindFirstFileEx large fetch), the Size of a folder is filled in by a worker (read_dir, no cache),
+// shortcuts: folders are listed with FindFirstFileExW (listing.rs), the Size of a folder is filled in by a worker (read_dir, no cache),
 // icons are drawn from the design's set (the shell's own only for exe/lnk/ico/url/scr), thumbnails: one background thread, no disk cache,
 // search blocks the UI while it waits for the service (no async), the service pipe is admin-only so run as admin,
 // tabs remember only the folder (no selection/scroll), eject of a USB drive is only drawn.
@@ -27,6 +27,9 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, Invalida
 mod desktop;
 use desktop::*;
 
+mod natural; // names in natural order (file2 before file10)
+mod listing; // a folder listed in one pass with FindFirstFileExW (large fetch)
+mod longpath; // the \\?\ form of a path past MAX_PATH, for the Win32 calls that take a plain path
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
@@ -93,6 +96,11 @@ fn row(name: String, m: Option<&fs::Metadata>) -> Row {
     Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), icon: -1, hdr: false }
 }
 
+/// The row of an entry [`listing::list_dir`] found.
+fn row_of(i: listing::Item) -> Row {
+    Row { dir: i.is_dir(), size: i.size, time: i.write, name: i.name, icon: -1, hdr: false }
+}
+
 /// Folders first (unless "Folders first" is off in the folder's menu, #162); inside each group by the column (0 name, 1 size, 2 modified), ties by name.
 fn sort_rows(rows: &mut [Row], col: usize, asc: bool) {
     let group = group_on();
@@ -102,12 +110,21 @@ fn sort_rows(rows: &mut [Row], col: usize, asc: bool) {
 
 /// [`sort_rows`] with its three settings given (the date headings need `bucket_refresh` or `bucket_set` first).
 fn sort_rows_with(rows: &mut [Row], col: usize, asc: bool, mixed: bool, group: bool) {
-    let key = |r: &Row| r.name.rsplit('\\').next().unwrap_or("").to_lowercase();
-    rows.sort_by(|a, b| {
-        let o = match col { 1 => a.time.cmp(&b.time), 2 => type_text(&a.name, a.dir).cmp(&type_text(&b.name, b.dir)), 3 => a.size.cmp(&b.size), _ => key(a).cmp(&key(b)) };
+    // names compare in natural order (file2 before file10, as Explorer does) on the slice of the name: no allocation per comparison
+    fn key(r: &Row) -> &str { r.name.rsplit('\\').next().unwrap_or("") }
+    // the Type column's text is made once per row, not on every comparison
+    let types: Vec<String> = if col == 2 { rows.iter().map(|r| type_text(&r.name, r.dir)).collect() } else { Vec::new() };
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&i, &j| {
+        let (a, b) = (&rows[i], &rows[j]);
+        let o = match col { 1 => a.time.cmp(&b.time), 2 => types[i].cmp(&types[j]), 3 => a.size.cmp(&b.size), _ => natural::natural_cmp(key(a), key(b)) };
         let dirs = if mixed { std::cmp::Ordering::Equal } else { (!a.dir).cmp(&!b.dir) };
-        dirs.then(if asc { o } else { o.reverse() }).then_with(|| key(a).cmp(&key(b)))
+        dirs.then(if asc { o } else { o.reverse() }).then_with(|| natural::natural_cmp(key(a), key(b)))
     });
+    // the rows move to their places without a clone (a blank row stands in for a moment)
+    let blank = || Row { name: String::new(), dir: false, size: 0, time: 0, icon: -1, hdr: false };
+    let moved: Vec<Row> = order.into_iter().map(|i| std::mem::replace(&mut rows[i], blank())).collect();
+    for (slot, r) in rows.iter_mut().zip(moved) { *slot = r; }
     // grouped by date: the groups are contiguous (the stable sort keeps the order above inside each one)
     if group { rows.sort_by_cached_key(|r| bucket(r.time)); }
 }
@@ -256,11 +273,27 @@ fn paste(h: HWND, dir: &PathBuf) {
     let Some((paths, cut)) = sh::clip_get() else { return };
     let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
     if fast && !jobs::busy() {
-        jobs::copy(h as isize, paths, dir.clone(), cut);
-    } else {
-        let _ = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir);
+        // the clipboard is emptied when the move has arrived (cut_finished, from WM_JOB), not before: a failed or cancelled move keeps its cut
+        if cut { *PENDING_CUT.lock().unwrap() = paths.clone(); }
+        if !jobs::copy(h as isize, paths, dir.clone(), cut) { PENDING_CUT.lock().unwrap().clear(); }
+    } else if sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir).is_ok() && cut {
+        sh::clip_clear();
     }
-    if cut { sh::clip_clear(); }
+}
+
+/// What a cut handed to our own copier: the clipboard is emptied only when that job ended well and still holds the same cut.
+static PENDING_CUT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a finished move empties the clipboard: it did not fail, and the clipboard still holds the cut that was moved (a new Ctrl+C
+/// or Ctrl+X made while the job ran is not to be wiped).
+fn clears_cut(pending: &[PathBuf], ok: bool, clip: Option<(Vec<PathBuf>, bool)>) -> bool {
+    ok && !pending.is_empty() && clip.is_some_and(|(paths, cut)| cut && paths == pending)
+}
+
+/// The copier's job ended (WM_JOB), `ok` = with no error: empties the clipboard of a cut that arrived.
+pub(crate) fn cut_finished(ok: bool) {
+    let pending = std::mem::take(&mut *PENDING_CUT.lock().unwrap());
+    if clears_cut(&pending, ok, if pending.is_empty() { None } else { sh::clip_get() }) { sh::clip_clear(); }
 }
 
 const MENU_ZIP: u32 = 0x9001;
@@ -570,13 +603,15 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     if desk() { dirs.extend(desktop::desktop_dirs().into_iter().skip(1)); }
     let mut rows = vec![];
     for (n, d) in dirs.iter().enumerate() {
-        let Ok(rd) = fs::read_dir(d) else { if n == 0 { return None } else { continue } };
-        for e in rd.flatten() {
-            let m = e.metadata().ok();
-            if (desk() || !SHOW_HIDDEN.load(Relaxed)) && m.as_ref().is_some_and(|m| m.file_attributes() & 2 != 0) { continue; } // FILE_ATTRIBUTE_HIDDEN
-            let name = if n == 0 { e.file_name().to_string_lossy().into_owned() } else { e.path().to_string_lossy().into_owned() };
-            rows.push(row(name, m.as_ref()));
-        }
+        let hide = desk() || !SHOW_HIDDEN.load(Relaxed);
+        // one pass over the folder gives names, attributes, sizes and times (listing.rs)
+        let listed = listing::list_dir(d, |it| {
+            if hide && it.hidden() { return; }
+            let mut r = row_of(it);
+            if n != 0 { r.name = d.join(&r.name).to_string_lossy().into_owned(); } // the public desktop's items carry their whole path
+            rows.push(r);
+        });
+        if listed.is_err() && n == 0 { return None; }
     }
     sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
     add_headers(&mut rows);
@@ -811,7 +846,12 @@ mod sh {
             let data: IDataObject = ui(HWND(h), paths)?;
             let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
             let hg = GlobalAlloc(GMEM_MOVEABLE, 4)?;
-            *(GlobalLock(hg) as *mut u32) = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 };
+            let effect = GlobalLock(hg) as *mut u32;
+            if effect.is_null() { // a failed lock must not be written through
+                let _ = GlobalFree(Some(hg));
+                return Err(windows::core::Error::from_thread());
+            }
+            *effect = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 };
             let _ = GlobalUnlock(hg);
             let med = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: hg }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
             data.SetData(&fmt, &med, true)?; // the data object owns the memory from here
@@ -882,6 +922,12 @@ mod sh {
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 for h in top_windows().into_iter().filter(|h| !before.contains(h)) {
                     let h = HWND(h as *mut c_void);
+                    // only what the command put up for our window (a dialog owned by it, or one of this process): the app that "Open"
+                    // started is placed by its own settings, and a window meant to straddle two monitors is left where it is
+                    let pid_of = |w: HWND| { let mut p = 0u32; GetWindowThreadProcessId(w, Some(&mut p)); p };
+                    let owner = GetWindow(h, GW_OWNER).unwrap_or_default();
+                    let mine = std::process::id();
+                    if pid_of(h) != mine && (owner.0.is_null() || pid_of(owner) != mine) { continue; }
                     let mut r = RECT::default();
                     if !IsWindowVisible(h).as_bool() || IsZoomed(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r.right <= r.left { continue; }
                     let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO { cbSize: size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32, ..Default::default() };
@@ -1200,6 +1246,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_APP => { reload(h); 0 }
             WM_JOB => {
                 let err = *Box::from_raw(wp as *mut Option<String>);
+                cut_finished(err.is_none());
                 reload(h);
                 if let Some(e) = err { MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
                 0
@@ -1235,6 +1282,7 @@ fn render_language(args: &[String]) {
 }
 
 fn main() {
+    winrust_common::crash::install("rust-explorer"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     // The renders, the benchmark and the self-tests come first of all: they run on a made-up machine (no folder of this one is read,
     // nothing is changed), and the window they make is never the desktop.
     let args: Vec<String> = env::args().skip(1).collect();
@@ -1293,6 +1341,37 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cut_empties_the_clipboard_only_when_the_move_arrived_and_the_clipboard_is_still_that_cut() {
+        let p = |s: &str| PathBuf::from(s);
+        let cut = Some((vec![p(r"C:\a"), p(r"C:\b")], true));
+        let pending = [p(r"C:\a"), p(r"C:\b")];
+        assert!(super::clears_cut(&pending, true, cut.clone()));
+        assert!(!super::clears_cut(&pending, false, cut.clone()), "a failed or cancelled move keeps the cut");
+        assert!(!super::clears_cut(&[], true, cut), "not a cut of ours");
+        assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\a"), p(r"C:\b")], false))), "it was copied again meanwhile");
+        assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\z")], true))), "something else was cut meanwhile");
+        assert!(!super::clears_cut(&pending, true, None));
+    }
+
+    #[test]
+    fn names_sort_like_explorer_numbers_by_value_folders_first() {
+        let r = |name: &str, dir: bool, size: u64| super::Row { name: name.into(), dir, size, time: 0, icon: -1, hdr: false };
+        let mut rows = vec![r("file10.txt", false, 1), r("File2.txt", false, 2), r("zdir", true, 0), r("file1.txt", false, 3), r("adir10", true, 0), r("adir9", true, 0)];
+        let names = |rows: &[super::Row]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        super::sort_rows_with(&mut rows, 0, true, false, false);
+        assert_eq!(names(&rows), ["adir9", "adir10", "zdir", "file1.txt", "File2.txt", "file10.txt"]);
+        super::sort_rows_with(&mut rows, 0, false, false, false); // descending: folders still first
+        assert_eq!(names(&rows), ["zdir", "adir10", "adir9", "file10.txt", "File2.txt", "file1.txt"]);
+        super::sort_rows_with(&mut rows, 0, true, true, false); // mixed
+        assert_eq!(names(&rows), ["adir9", "adir10", "file1.txt", "File2.txt", "file10.txt", "zdir"]);
+        super::sort_rows_with(&mut rows, 3, true, false, false); // by size, ties by name
+        assert_eq!(names(&rows), ["adir9", "adir10", "zdir", "file10.txt", "File2.txt", "file1.txt"]);
+        super::sort_rows_with(&mut rows, 2, true, false, false); // by type: all folders alike, then names
+        assert_eq!(names(&rows)[..3], ["adir9", "adir10", "zdir"]);
+        assert_eq!(names(&rows)[3..], ["file1.txt", "File2.txt", "file10.txt"]);
+    }
+
     #[test]
     fn typing_a_name_finds_the_row_not_the_first_one() {
         let rows = [None, Some("Apps"), Some("Documentos"), Some("docs.txt"), None, Some("Música"), Some("zip")];

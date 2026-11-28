@@ -16,6 +16,7 @@ pub mod look;
 pub mod model;
 pub mod ops;
 pub mod text;
+pub mod thumbcache;
 #[cfg(test)]
 mod tests;
 

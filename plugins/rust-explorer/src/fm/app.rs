@@ -616,6 +616,7 @@ impl App for Fm {
                 // SAFETY: `wp` is the `Box<Option<String>>` the job's worker posted, taken back exactly once.
                 let err = unsafe { *Box::from_raw(wp as *mut Option<String>) };
                 self.job = None;
+                crate::cut_finished(err.is_none());
                 self.reload(cx);
                 if let Some(e) = err {
                     cx.toast(e, None);

@@ -858,6 +858,49 @@ fn this_pc_sorts_its_drives_and_has_the_drives_menu() {
 }
 
 #[test]
+fn the_rows_of_quick_access_never_reach_the_id_of_this_pc() {
+    // the click handler maps ID_PLACE..ID_PLACE + 90 to places, and ID_PC is the next id after the last one
+    assert_eq!(MAX_PLACES, 90);
+    assert!(ID_PLACE + MAX_PLACES as Id <= ID_PC);
+}
+
+#[test]
+fn a_watcher_reload_keeps_a_folders_size_only_while_its_time_is_the_same() {
+    let mut t = T::new("images");
+    let (dir, w) = (t.fm.dir.clone(), t.row("Screenshots"));
+    t.fm.rows[w].size = 777; // what the size worker found
+    t.fm.quiet = true;
+    t.fake.take_calls();
+    t.fm.load(dir.clone(), false, true, &mut Cx::default());
+    assert_eq!(t.fm.rows[t.row("Screenshots")].size, 777, "nothing was written to it: the size stays");
+    assert!(!t.fake.take_calls().iter().any(|c| c.starts_with("Sizes") && c.contains("Screenshots")), "and is not measured again");
+    // the folder was written to since that size was measured (its time differs from the listing's): measured again, not shown stale
+    let w = t.row("Screenshots");
+    t.fm.rows[w].size = 777;
+    t.fm.rows[w].time = t.fm.rows[w].time.wrapping_sub(10_000_000);
+    t.fake.take_calls();
+    t.fm.load(dir, false, true, &mut Cx::default());
+    assert_ne!(t.fm.rows[t.row("Screenshots")].size, 777, "the old total is dropped");
+    assert!(t.fake.take_calls().iter().any(|c| c.starts_with("Sizes") && c.contains("Screenshots")), "and measured again");
+}
+
+#[test]
+fn this_pc_keeps_the_sort_of_the_header_when_it_is_read_again_and_sorts_the_type_column_by_kind() {
+    let mut t = T::new("this-pc");
+    t.fm.set_sort(1, false, &mut Cx::default()); // free space, the most first
+    assert_eq!(t.names(), [r"D:\", r"C:\", r"Z:\", r"E:\"]);
+    let d = t.fm.dir.clone();
+    t.fm.load(d, false, true, &mut Cx::default()); // the window reads This PC again (F5, a USB stick arrives)
+    assert_eq!(t.names(), [r"D:\", r"C:\", r"Z:\", r"E:\"], "the arrow in the header still describes the order");
+    assert!(t.fm.drives.iter().map(|d| d.root.clone()).eq(t.fm.rows.iter().map(|r| PathBuf::from(&r.name))), "drives and rows in step");
+    // the Type column shows the kind, so it sorts by it: SSD, HDD, USB, network
+    t.fm.set_sort(2, true, &mut Cx::default());
+    assert_eq!(t.names(), [r"C:\", r"D:\", r"E:\", r"Z:\"]);
+    t.fm.set_sort(2, false, &mut Cx::default());
+    assert_eq!(t.names(), [r"Z:\", r"E:\", r"D:\", r"C:\"]);
+}
+
+#[test]
 fn the_first_listing_of_a_window_does_not_slide_but_the_next_ones_do() {
     let mut t = T::new("folder");
     assert!(!t.fm.nav_fresh && t.fm.nav_at == 0);
@@ -1058,4 +1101,30 @@ fn a_watched_folder_that_goes_takes_the_window_to_the_nearest_folder_above_and_s
     let era = t.fm.era;
     watch(&mut t, false);
     assert_eq!(t.fm.era, era);
+}
+
+#[test]
+fn pictures_past_the_old_600_cap_are_kept_and_the_oldest_leave_when_the_budget_is_passed() {
+    let mut t = T::new("folder");
+    let era = t.fm.era;
+    let pic = |n: usize| PathBuf::from(format!(r"C:\many\{n}.jpg"));
+    // 1,500 small thumbnails: the old rule kept 601 of them and the rest never showed
+    for n in 0..1500 {
+        t.fm.asked.insert(pic(n));
+        t.fm.got_picture(era, pic(n), false, (8, 8), vec![0; 64]);
+    }
+    assert_eq!(t.fm.thumbs.len(), 1500);
+    assert!(t.fm.thumbs.contains_key(&pic(1499)));
+    // a picture of an old listing is still refused
+    t.fm.got_picture(era.wrapping_sub(1), pic(9000), false, (8, 8), vec![0; 64]);
+    assert!(!t.fm.thumbs.contains_key(&pic(9000)));
+    // big ones (4 MB each) pass the budget: the oldest go, are asked for again when drawn, the newest stay
+    for n in 2000..2040 {
+        t.fm.asked.insert(pic(n));
+        t.fm.got_picture(era, pic(n), false, (1024, 1024), vec![0; 1024 * 1024]);
+    }
+    assert!(t.fm.thumbs.bytes() <= 48 << 20);
+    assert!(t.fm.thumbs.contains_key(&pic(2039)) && !t.fm.thumbs.contains_key(&pic(0)));
+    assert!(!t.fm.asked.contains(&pic(0)), "a dropped picture can be asked for again");
+    assert!(t.fm.asked.contains(&pic(2039)));
 }

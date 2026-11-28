@@ -2,7 +2,7 @@
 //! the preview, and what a click or a key does to them. [`super::draw`] paints it, [`super::app`] feeds it the window's events, and a
 //! [`Backend`] does what touches the machine.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -23,8 +23,23 @@ use super::{
     backend::{Backend, Clock, Do, Facts, Flag, JobView, Opts, Place, Places},
     look::{self, IconKind},
     text,
+    thumbcache::Lru,
 };
 use crate::{Hist, Row};
+
+/// The order of the drive kinds in the This PC list's Type column: the disks of the machine first, then what is plugged in or shared.
+fn kind_rank(k: look::DriveKind) -> u8 {
+    match k {
+        look::DriveKind::Ssd => 0,
+        look::DriveKind::Hdd => 1,
+        look::DriveKind::Usb => 2,
+        look::DriveKind::Net => 3,
+    }
+}
+
+/// How many bytes of pixels the window keeps of the pictures it was given (about 1,800 thumbnails of 96 pixels, or 190 of 256); the
+/// pictures used longest ago go first.
+const THUMB_BUDGET: usize = 48 << 20;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // the items of the window (all of the app's own ids are 0 and up)
@@ -45,6 +60,8 @@ pub const ID_TAB_X: Id = 60; // 60..100
 pub const ID_CRUMB: Id = 100; // 100..140
 pub const ID_SIDE: Id = 200; // the sidebar's scroll area; 201 its bar
 pub const ID_PLACE: Id = 210; // 210..300
+/// How many rows Quick access can have: the ids of ID_PLACE up to ID_PC.
+pub const MAX_PLACES: usize = (ID_PC - ID_PLACE) as usize;
 pub const ID_PC: Id = 300;
 pub const ID_DRIVE: Id = 310; // 310..350
 pub const ID_EJECT: Id = 350; // 350..390
@@ -186,7 +203,7 @@ pub struct Fm {
     pub places: Places,
     pub side: Scroll,
     // pictures
-    pub thumbs: HashMap<PathBuf, Thumb>,
+    pub thumbs: Lru<Thumb>,
     pub asked: HashSet<PathBuf>,
     // the preview
     pub facts: Option<(PathBuf, Facts)>,
@@ -260,7 +277,7 @@ impl Fm {
             ren: None,
             places: Places::default(),
             side: Scroll::default(),
-            thumbs: HashMap::new(),
+            thumbs: Lru::new(THUMB_BUDGET),
             asked: HashSet::new(),
             facts: None,
             job: None,
@@ -544,15 +561,22 @@ impl Fm {
             self.hist.visit(self.dir.clone());
         }
         if same && self.quiet {
-            // the sizes the workers found are kept for the folders that are still there
-            let known: std::collections::HashMap<&str, u64> = old_rows.iter().filter(|r| r.dir && r.size > 0).map(|r| (r.name.as_str(), r.size)).collect();
+            // the sizes the workers found are kept for the folders that are still there and were not written to since (a folder's time
+            // changes when something is added to it or removed from it; the others are measured again below)
+            let known: std::collections::HashMap<&str, (u64, u64)> = old_rows.iter().filter(|r| r.dir && r.size > 0).map(|r| (r.name.as_str(), (r.size, r.time))).collect();
             for r in rows.iter_mut().filter(|r| r.dir) {
-                if let Some(s) = known.get(r.name.as_str()) {
-                    r.size = *s;
+                if let Some(&(s, time)) = known.get(r.name.as_str())
+                    && time == r.time
+                {
+                    r.size = s;
                 }
             }
         }
         self.set_rows(rows);
+        // This PC is read in drive letter order: the sort the header shows (size, free space, type) is applied, as a folder's is
+        if self.at_pc() && self.sort != (0, true) {
+            self.resort(cx);
+        }
         if !names.is_empty() {
             self.select_names(&names);
             // what was picked is gone (deleted, renamed): the item that took its place is picked, the last one's neighbour before it
@@ -775,7 +799,8 @@ impl Fm {
                 let o = match col {
                     1 => a.1.free.cmp(&b.1.free),
                     3 => a.1.total.cmp(&b.1.total),
-                    2 => a.1.label.cmp(&b.1.label),
+                    // the column shows the kind of the drive ("Local disk · SSD"), so it sorts by that, the label breaking ties
+                    2 => kind_rank(a.1.kind).cmp(&kind_rank(b.1.kind)).then_with(|| a.1.label.cmp(&b.1.label)),
                     _ => a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()),
                 };
                 if asc { o } else { o.reverse() }
@@ -851,10 +876,14 @@ impl Fm {
 
     /// A worker's picture arrived.
     pub fn got_picture(&mut self, era: u32, path: PathBuf, icon: bool, (w, h): (i32, i32), px: Vec<u32>) {
-        if era != self.era || self.thumbs.len() > 600 {
+        if era != self.era {
             return;
         }
-        self.thumbs.insert(path, Thumb { icon, w, h, px, pic: None });
+        let bytes = px.len() * 4;
+        // what is dropped to stay in the budget may be asked for again when its row comes back into view
+        for gone in self.thumbs.insert(path, Thumb { icon, w, h, px, pic: None }, bytes) {
+            self.asked.remove(&gone);
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------

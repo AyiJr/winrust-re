@@ -364,6 +364,8 @@ pub fn places() -> Places {
             quick.push(Place { title, path: p, icon: IconKind::Folder(None), pinned: true });
         }
     }
+    // the rows of Quick access have ids 210 and up, and 300 is This PC: the 91st pin would open This PC and the next ones the drives
+    quick.truncate(super::model::MAX_PLACES);
     Places { quick, drives: drives() }
 }
 
@@ -403,7 +405,9 @@ fn drives() -> Vec<DriveInfo> {
             let (mut free, mut total) = (0u64, 0u64);
             let cap = GetDiskFreeSpaceExW(rootw.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0 && total > 0;
             let removable = ty == 2;
-            let base = if !name.is_empty() {
+            // a fixed disk is a hard disk when its volume says seeking costs time (the copier asks the same), else a flash disk
+            let kind = if removable { DriveKind::Usb } else if crate::jobs::seek_penalty(std::path::Path::new(&root)) { DriveKind::Hdd } else { DriveKind::Ssd };
+            let base =if !name.is_empty() {
                 name
             } else if removable {
                 t!("USB-накопитель", "USB Drive", ja: "USB ドライブ", pt: "Unidade USB", zh: "USB 驱动器").into()
@@ -413,7 +417,7 @@ fn drives() -> Vec<DriveInfo> {
             out.push(DriveInfo {
                 root: PathBuf::from(root),
                 label: format!("{base} ({letter}:)"),
-                kind: if removable { DriveKind::Usb } else { DriveKind::Ssd },
+                kind,
                 fs,
                 total: if cap { total } else { 0 },
                 free: if cap { free } else { 0 },
@@ -451,7 +455,17 @@ fn thumbs_tx(owner: isize) -> &'static Sender<ThumbReq> {
             // SAFETY: COM for this worker thread; the shell's image factory is asked about one path at a time.
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                for r in rx {
+                // what was asked while a picture was being made is a new burst, and the newest burst goes first: after a fast scroll
+                // the rows in view now are done before the ones that were in view a moment ago (see thumbcache::Pending)
+                let mut pending = super::thumbcache::Pending::default();
+                loop {
+                    if pending.is_empty() {
+                        let Ok(first) = rx.recv() else { break };
+                        pending.push_burst(std::iter::once(first).chain(rx.try_iter()));
+                    } else {
+                        pending.push_burst(rx.try_iter());
+                    }
+                    let Some(r) = pending.pop() else { continue };
                     if r.era != crate::GEN.load(std::sync::atomic::Ordering::Relaxed) {
                         continue;
                     }
