@@ -1059,3 +1059,29 @@ fn a_watched_folder_that_goes_takes_the_window_to_the_nearest_folder_above_and_s
     watch(&mut t, false);
     assert_eq!(t.fm.era, era);
 }
+
+#[test]
+fn pictures_past_the_old_600_cap_are_kept_and_the_oldest_leave_when_the_budget_is_passed() {
+    let mut t = T::new("folder");
+    let era = t.fm.era;
+    let pic = |n: usize| PathBuf::from(format!(r"C:\many\{n}.jpg"));
+    // 1,500 small thumbnails: the old rule kept 601 of them and the rest never showed
+    for n in 0..1500 {
+        t.fm.asked.insert(pic(n));
+        t.fm.got_picture(era, pic(n), false, (8, 8), vec![0; 64]);
+    }
+    assert_eq!(t.fm.thumbs.len(), 1500);
+    assert!(t.fm.thumbs.contains_key(&pic(1499)));
+    // a picture of an old listing is still refused
+    t.fm.got_picture(era.wrapping_sub(1), pic(9000), false, (8, 8), vec![0; 64]);
+    assert!(!t.fm.thumbs.contains_key(&pic(9000)));
+    // big ones (4 MB each) pass the budget: the oldest go, are asked for again when drawn, the newest stay
+    for n in 2000..2040 {
+        t.fm.asked.insert(pic(n));
+        t.fm.got_picture(era, pic(n), false, (1024, 1024), vec![0; 1024 * 1024]);
+    }
+    assert!(t.fm.thumbs.bytes() <= 48 << 20);
+    assert!(t.fm.thumbs.contains_key(&pic(2039)) && !t.fm.thumbs.contains_key(&pic(0)));
+    assert!(!t.fm.asked.contains(&pic(0)), "a dropped picture can be asked for again");
+    assert!(t.fm.asked.contains(&pic(2039)));
+}

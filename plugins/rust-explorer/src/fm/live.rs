@@ -451,7 +451,17 @@ fn thumbs_tx(owner: isize) -> &'static Sender<ThumbReq> {
             // SAFETY: COM for this worker thread; the shell's image factory is asked about one path at a time.
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                for r in rx {
+                // what was asked while a picture was being made is a new burst, and the newest burst goes first: after a fast scroll
+                // the rows in view now are done before the ones that were in view a moment ago (see thumbcache::Pending)
+                let mut pending = super::thumbcache::Pending::default();
+                loop {
+                    if pending.is_empty() {
+                        let Ok(first) = rx.recv() else { break };
+                        pending.push_burst(std::iter::once(first).chain(rx.try_iter()));
+                    } else {
+                        pending.push_burst(rx.try_iter());
+                    }
+                    let Some(r) = pending.pop() else { continue };
                     if r.era != crate::GEN.load(std::sync::atomic::Ordering::Relaxed) {
                         continue;
                     }

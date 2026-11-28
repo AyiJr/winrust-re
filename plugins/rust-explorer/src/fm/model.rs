@@ -2,7 +2,7 @@
 //! the preview, and what a click or a key does to them. [`super::draw`] paints it, [`super::app`] feeds it the window's events, and a
 //! [`Backend`] does what touches the machine.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -23,8 +23,13 @@ use super::{
     backend::{Backend, Clock, Do, Facts, Flag, JobView, Opts, Place, Places},
     look::{self, IconKind},
     text,
+    thumbcache::Lru,
 };
 use crate::{Hist, Row};
+
+/// How many bytes of pixels the window keeps of the pictures it was given (about 1,800 thumbnails of 96 pixels, or 190 of 256); the
+/// pictures used longest ago go first.
+const THUMB_BUDGET: usize = 48 << 20;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // the items of the window (all of the app's own ids are 0 and up)
@@ -186,7 +191,7 @@ pub struct Fm {
     pub places: Places,
     pub side: Scroll,
     // pictures
-    pub thumbs: HashMap<PathBuf, Thumb>,
+    pub thumbs: Lru<Thumb>,
     pub asked: HashSet<PathBuf>,
     // the preview
     pub facts: Option<(PathBuf, Facts)>,
@@ -260,7 +265,7 @@ impl Fm {
             ren: None,
             places: Places::default(),
             side: Scroll::default(),
-            thumbs: HashMap::new(),
+            thumbs: Lru::new(THUMB_BUDGET),
             asked: HashSet::new(),
             facts: None,
             job: None,
@@ -851,10 +856,14 @@ impl Fm {
 
     /// A worker's picture arrived.
     pub fn got_picture(&mut self, era: u32, path: PathBuf, icon: bool, (w, h): (i32, i32), px: Vec<u32>) {
-        if era != self.era || self.thumbs.len() > 600 {
+        if era != self.era {
             return;
         }
-        self.thumbs.insert(path, Thumb { icon, w, h, px, pic: None });
+        let bytes = px.len() * 4;
+        // what is dropped to stay in the budget may be asked for again when its row comes back into view
+        for gone in self.thumbs.insert(path, Thumb { icon, w, h, px, pic: None }, bytes) {
+            self.asked.remove(&gone);
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
