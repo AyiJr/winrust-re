@@ -334,12 +334,18 @@ pub(crate) unsafe fn alt_tab(back: bool) {
     }
 }
 
+/// The selected card's index once the card at `removed` has gone from a list that is `len` long now: the card before it that went
+/// shifts the others down by one (the selection stays on its window), and the selection never passes the last card.
+fn selected_after_removal(sel: usize, removed: usize, len: usize) -> usize {
+    (if removed < sel { sel - 1 } else { sel }).min(len.saturating_sub(1))
+}
+
 /// Takes `w` off the switcher and asks it to close.
 unsafe fn sw_remove(w: HWND) {
     SW.with_borrow_mut(|(v, i)| {
         if let Some(k) = v.iter().position(|&x| x == w) {
             v.remove(k);
-            *i = (*i).min(v.len().saturating_sub(1));
+            *i = selected_after_removal(*i, k, v.len());
         }
     });
     close_window(w);
@@ -364,5 +370,22 @@ pub(crate) unsafe fn alt_done(cancel: bool) {
     let (v, i) = SW.take();
     if let Some(&w) = v.get(i).filter(|_| !cancel) {
         show(w);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_a_card_before_the_selected_one_keeps_the_selection_on_its_window() {
+        // [A, B, C, D] with C selected: closing A leaves [B, C, D], and C is index 1
+        assert_eq!(selected_after_removal(2, 0, 3), 1);
+        assert_eq!(selected_after_removal(2, 1, 3), 1);
+        // after the selected one: unchanged; the selected one itself: the next card takes its place, or the last one
+        assert_eq!(selected_after_removal(1, 3, 3), 1);
+        assert_eq!(selected_after_removal(1, 1, 3), 1);
+        assert_eq!(selected_after_removal(2, 2, 2), 1);
+        assert_eq!(selected_after_removal(0, 0, 0), 0);
     }
 }
