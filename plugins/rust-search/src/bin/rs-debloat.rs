@@ -121,14 +121,25 @@ fn apply(with_wsearch: bool) -> Result<(), String> {
 fn undo() -> Result<(), String> {
     let path = undo_path();
     let text = fs::read_to_string(&path).map_err(|_| "nothing to undo (no undo file)".to_string())?;
+    let mut failed = Vec::new();
     for line in text.lines() {
         let f: Vec<&str> = line.split('|').collect();
+        // a service or value that is already gone needs no restoring: a repeated run must be able to finish
         let ok = match f.as_slice() {
-            ["svc", name, mode] => run("sc.exe", &["config", name, "start=", mode]).0,
-            ["reg", key, value] => run("reg.exe", &["delete", key, "/v", value, "/f"]).0,
+            ["svc", name, mode] => run("sc.exe", &["config", name, "start=", mode]).0 || start_mode(name).is_none(),
+            ["reg", key, value] => run("reg.exe", &["delete", key, "/v", value, "/f"]).0 || !reg_exists(key, value),
             _ => continue,
         };
         println!("{}  {line}", if ok { "restored" } else { "FAILED  " });
+        if !ok {
+            failed.push(line);
+        }
+    }
+    // What could not be put back stays in the file (not enough rights, a locked key): the journal is the only record of the old values.
+    if !failed.is_empty() {
+        let rest = failed.iter().map(|l| format!("{l}\n")).collect::<String>();
+        fs::write(&path, rest).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Err(format!("{} change(s) could not be undone and stay in {}: fix the cause (run as admin) and run --undo again", failed.len(), path.display()));
     }
     fs::remove_file(&path).map_err(|e| e.to_string())?;
     println!("\nServices were restored to their old start mode (start them manually or reboot).");
