@@ -3,6 +3,8 @@
 $global:WinRustOriginalPrompt = (Get-Item Function:prompt).ScriptBlock
 $global:WinRustFirstPrompt = $true
 $global:WinRustHasReadLine = $false
+$global:WinRustLastExit = $global:LASTEXITCODE
+$global:WinRustLastError = $null
 Import-Module PSReadLine -ErrorAction SilentlyContinue
 if (Get-Command PSConsoleHostReadLine -ErrorAction SilentlyContinue) {
     $global:WinRustOriginalReadLine = (Get-Item Function:PSConsoleHostReadLine).ScriptBlock
@@ -19,10 +21,17 @@ function global:prompt {
     $esc = [char]27
     $bel = [char]7
     $out = ''
+    # $LASTEXITCODE is set by native programs only and stays after them: a failure is theirs when it changed since the last
+    # prompt, a cmdlet's when a new error record is there (Cannot find path ...), and theirs again when neither tells
+    $lastError = if ($global:Error.Count) { $global:Error[0] } else { $null }
+    $newError = -not [object]::ReferenceEquals($lastError, $global:WinRustLastError)
     if (-not $global:WinRustFirstPrompt) {
-        $code = if ($success) { 0 } elseif ($null -ne $nativeExit -and $nativeExit -ne 0) { $nativeExit } else { 1 }
+        $native = $null -ne $nativeExit -and $nativeExit -ne 0
+        $code = if ($success) { 0 } elseif ($native -and $nativeExit -ne $global:WinRustLastExit) { $nativeExit } elseif ($newError) { 1 } elseif ($native) { $nativeExit } else { 1 }
         $out = "$esc]133;D;$code$bel"
     }
+    $global:WinRustLastExit = $nativeExit
+    $global:WinRustLastError = $lastError
     $global:WinRustFirstPrompt = $false
     $cwd = (Get-Location).Path -replace '"', ''
     $original = & $global:WinRustOriginalPrompt

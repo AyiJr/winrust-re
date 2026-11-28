@@ -559,9 +559,12 @@ dependencies = [
 name = "rust-term"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "unicode-width",
  "vte",
  "windows-sys",
+ "winrust-common",
+ "winrust-ui",
 ]
 
 [[package]]

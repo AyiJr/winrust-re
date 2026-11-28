@@ -1,0 +1,221 @@
+//! The window's side of the terminal: the events of `winrust-ui` (pointer, wheel, keys, text, messages of the session threads) become what
+//! the model does. Nothing here knows of an `HWND`.
+use winrust_ui::core::App;
+use winrust_ui::frame::{Button, Cx, Frame, Id, Mods};
+use winrust_ui::gfx::{Canvas, Rect};
+use winrust_ui::widgets::overlay::MenuItem;
+use winrust_ui::widgets::scroll::{self, bar_id};
+
+use super::actions::Action;
+use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_DEMO, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS};
+use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, TAG_PICKER, Terminal};
+
+/// What a render opens before it takes the picture (the shell picker of the design).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hook {
+    None,
+    Picker,
+    /// The menu of the second block.
+    BlockMenu,
+}
+
+impl Terminal {
+    /// The picker of the shells: the design's "New tab with" menu, one row for each profile with the key that opens it.
+    fn open_picker(&mut self, cx: &mut Cx) {
+        self.refresh_profiles();
+        let items: Vec<MenuItem> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut it = MenuItem::new(if i == self.default { format!("{} \u{b7} default", p.name) } else { p.name.clone() }).icon("M5 7l5 5-5 5M12 17h7").value(i);
+                let hint = Action::NewTab(Some(i)).hint();
+                if !hint.is_empty() {
+                    it = it.kbd(hint);
+                }
+                it
+            })
+            .collect();
+        let at = self.geo.picker;
+        cx.menu(TAG_PICKER, items, Rect::new(at.x - 30.0, at.y, at.w + 30.0, at.h));
+    }
+}
+
+impl App for Terminal {
+    fn title(&self) -> String {
+        "Terminal".to_owned()
+    }
+
+    fn caption_height(&self) -> f32 {
+        CAPTION_H
+    }
+
+    fn draw(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
+        self.paint(c, f);
+    }
+
+    fn demo_clicks(&self) -> Vec<Id> {
+        match self.hook {
+            Hook::None => Vec::new(),
+            Hook::Picker => vec![ID_PICKER],
+            Hook::BlockMenu => vec![ID_DEMO],
+        }
+    }
+
+    fn down(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
+        if id == bar_id(ID_FLOW) && b == Button::Left {
+            let now = winrust_ui::anim::now_ms();
+            if let Some(t) = self.tab_mut() {
+                scroll::bar_down(&mut t.flow.scroll, y, now);
+            }
+        } else if id == ID_INPUT && b == Button::Left {
+            self.input_down(x, cx.mods.shift);
+        } else if id == ID_VIEW {
+            self.view_down(b, x, y, cx.mods.ctrl, cx.mods.shift, cx);
+        } else if id >= ID_BLOCK && b == Button::Left && (id - ID_BLOCK) % 8 == 0 {
+            self.pick_down(((id - ID_BLOCK) / 8) as usize, x, y, cx.mods.shift);
+        } else if id == ID_BAR && b == Button::Left {
+            let top = self.geo.bar.y + self.geo.thumb.0;
+            let on_thumb = y >= top && y <= top + self.geo.thumb.1;
+            self.bar_grab = if on_thumb { y - top } else { self.geo.thumb.1 / 2.0 };
+            if let Some(t) = self.tab_mut() {
+                t.bar_held = true;
+            }
+            self.bar_to(y, self.bar_grab);
+        }
+        cx.invalidate();
+    }
+
+    fn double(&mut self, id: Id, cx: &mut Cx) {
+        if id == ID_INPUT
+            && let Some(t) = self.tab_mut()
+        {
+            t.composer.tf.select_word();
+        } else if id >= ID_BLOCK && (id - ID_BLOCK) % 8 == 0 {
+            let (x, y) = cx.pointer.unwrap_or_default();
+            self.pick_word(((id - ID_BLOCK) / 8) as usize, x, y);
+            cx.invalidate();
+        }
+    }
+
+    fn drag(&mut self, id: Id, x: f32, y: f32, cx: &mut Cx) {
+        if id == bar_id(ID_FLOW) {
+            let now = winrust_ui::anim::now_ms();
+            if let Some(t) = self.tab_mut() {
+                scroll::bar_drag(&mut t.flow.scroll, y, now);
+            }
+        } else if id == ID_INPUT {
+            self.input_drag(x);
+        } else if id == ID_VIEW {
+            self.view_drag(x, y, cx.mods.ctrl, cx.mods.shift, cx);
+        } else if id >= ID_BLOCK {
+            self.pick_drag(x, y, cx);
+        } else if id == ID_BAR {
+            self.bar_to(y, self.bar_grab);
+            cx.invalidate();
+        }
+    }
+
+    fn release(&mut self, id: Id, cx: &mut Cx) {
+        if id == bar_id(ID_FLOW) {
+            if let Some(t) = self.tab_mut() {
+                scroll::bar_up(&mut t.flow.scroll);
+                t.flow.follow = Terminal::at_end(&t.flow.scroll);
+            }
+        } else if id == ID_VIEW {
+            let (x, y) = cx.pointer.unwrap_or_default();
+            self.view_up(x, y, cx.mods.ctrl, cx.mods.shift, cx);
+        } else if id >= ID_BLOCK {
+            self.pick_up();
+            cx.invalidate();
+        } else if id == ID_BAR
+            && let Some(t) = self.tab_mut()
+        {
+            t.bar_held = false;
+            cx.invalidate();
+        }
+    }
+
+    fn click(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
+        if id >= ID_BLOCK {
+            let (i, part) = (((id - ID_BLOCK) / 8) as usize, ((id - ID_BLOCK) % 8) as usize);
+            let Some(&key) = self.geo.keys.get(i) else { return };
+            match (b, part) {
+                (Button::Right, _) => self.block_menu(key, Rect::new(x, y, 1.0, 1.0), cx),
+                // a drag that selected text is not a click on the block
+                (Button::Left, 0) if !self.picked() => self.click_block(key, cx),
+                (Button::Left, 1..=3) => self.block_command(key, part - 1, cx),
+                (Button::Left, 4) => self.toggle_block(key, cx),
+                (Button::Left, 5) => {
+                    let sug = self.tab().and_then(|t| t.flow.meta.get(&key)).and_then(|m| m.sug.clone());
+                    if let (Some(s), Some(t)) = (sug, self.tab_mut()) {
+                        t.composer.set(&s);
+                        cx.invalidate();
+                    }
+                }
+                _ => {}
+            }
+        } else if (ID_POP..ID_POP + 8).contains(&id) && b == Button::Left {
+            self.pick_row((id - ID_POP) as usize, cx);
+        } else if (ID_START..ID_START + 4).contains(&id) && b == Button::Left {
+            self.starter(super::paint_flow::STARTERS[(id - ID_START) as usize], cx);
+        } else if (ID_TAB..ID_TAB + MAX_TABS as Id).contains(&id) {
+            let i = (id - ID_TAB) as usize;
+            match b {
+                Button::Left => self.go_tab(i, cx),
+                Button::Middle => self.close_tab(i, cx),
+                Button::Right => {}
+            }
+        } else if (ID_TAB_X..ID_TAB_X + MAX_TABS as Id).contains(&id) && b == Button::Left {
+            self.close_tab((id - ID_TAB_X) as usize, cx);
+        } else if id == ID_NEWTAB && b == Button::Left {
+            self.run(Action::NewTab(None), cx);
+        } else if id == ID_PICKER && b == Button::Left {
+            self.open_picker(cx);
+        } else if id == ID_DEMO && self.hook == Hook::BlockMenu {
+            // where a right click on the second block's command row would be
+            if let Some(key) = self.rows_now().get(1).map(|r| r.key) {
+                self.block_menu(key, Rect::new(760.0, 372.0, 1.0, 1.0), cx);
+            }
+        }
+    }
+
+    fn wheel_at(&mut self, _id: Option<Id>, x: f32, y: f32, _dx: f32, dy: f32, mods: Mods, cx: &mut Cx) {
+        if y >= CAPTION_H {
+            self.wheel(x, y, dy, mods.ctrl, mods.shift, cx);
+        }
+    }
+
+    fn key(&mut self, vk: u32, mods: Mods, cx: &mut Cx) -> bool {
+        let alt = cx.alt;
+        self.press(vk, mods.ctrl, mods.shift, alt, cx)
+    }
+
+    fn text(&mut self, s: &str, cx: &mut Cx) {
+        self.type_text(s, cx);
+    }
+
+    fn command(&mut self, tag: u32, choice: usize, cx: &mut Cx) {
+        if tag == TAG_PICKER {
+            self.run(Action::NewTab(Some(choice)), cx);
+        } else if tag == TAG_BLOCK {
+            self.block_menu_choice(choice, cx);
+        }
+    }
+
+    fn message(&mut self, msg: u32, wp: usize, _lp: isize, cx: &mut Cx) {
+        match msg {
+            MSG_OUTPUT => self.output(wp as u32, cx),
+            MSG_PROFILES => self.refresh_profiles(),
+            _ => {}
+        }
+    }
+
+    fn start(&mut self, hwnd: isize) {
+        self.hwnd.store(hwnd, std::sync::atomic::Ordering::SeqCst);
+        self.be.set_window(hwnd);
+        // output that came before the window could be told is taken in now
+        let mut cx = Cx::default();
+        self.output_all(&mut cx);
+    }
+}

@@ -10,7 +10,7 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole};
+use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
@@ -146,6 +146,9 @@ impl Pty {
         let mut command = wide(std::ffi::OsStr::new(cmdline));
         let directory = cwd.map(|p| wide(p.as_os_str()));
         let environment = environment_block(std::env::vars_os().collect(), env);
+        // a process that was started with Ctrl+C ignored (some launchers and hosts start their children so) hands that on to the
+        // processes it starts, and Ctrl+C would then stop nothing that runs in the shell: the shell gets the normal handling
+        unsafe { SetConsoleCtrlHandler(None, 0) };
         let ok = unsafe {
             CreateProcessW(
                 null(),
@@ -214,9 +217,18 @@ pub struct Session {
     term: Arc<Mutex<Term>>,
     reader: Option<JoinHandle<()>>,
 }
+/// What a session calls when something happened to it: the reader fed new output into the terminal, or the process ended.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
 impl Session {
     pub fn new(cmdline: &str, cwd: Option<&Path>, cols: u16, rows: u16, notify: Box<dyn Fn() + Send>) -> io::Result<Self> {
-        let mut pty = Pty::spawn(cmdline, cwd, cols, rows, &[])?;
+        let notify = Mutex::new(notify);
+        Self::spawn(cmdline, cwd, cols, rows, &[], Arc::new(move || (notify.lock().unwrap_or_else(|e| e.into_inner()))()))
+    }
+    /// Like [`Session::new`] with environment variables set for the child, and `notify` also called once the process has exited
+    /// (the output pipe of a pseudo console stays open until the console itself is closed, so the reader alone never says so).
+    pub fn spawn(cmdline: &str, cwd: Option<&Path>, cols: u16, rows: u16, env: &[(String, String)], notify: Notify) -> io::Result<Self> {
+        let mut pty = Pty::spawn(cmdline, cwd, cols, rows, env)?;
+        watch_exit(&pty, &notify);
         let mut output = pty.reader().unwrap();
         let input = pty.input.try_clone()?;
         let term = Arc::new(Mutex::new(Term::new(cols as usize, rows as usize)));
@@ -264,6 +276,28 @@ impl Session {
         self.pty.exit_code()
     }
 }
+/// A thread that waits for the process on a handle of its own (the session may be gone by then) and calls `notify` when it ends.
+fn watch_exit(pty: &Pty, notify: &Notify) {
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut dup: HANDLE = null_mut();
+    // SAFETY: duplicates the process handle into this process; the copy is owned by the thread below.
+    let ok = unsafe { DuplicateHandle(GetCurrentProcess(), pty.process.as_raw_handle(), GetCurrentProcess(), &mut dup, 0, 0, DUPLICATE_SAME_ACCESS) };
+    if ok == 0 {
+        return;
+    }
+    let owned = SendHandle(unsafe { OwnedHandle::from_raw_handle(dup) });
+    let notify = Arc::clone(notify);
+    thread::spawn(move || {
+        let owned = owned;
+        unsafe { WaitForSingleObject(owned.0.as_raw_handle(), u32::MAX) };
+        notify();
+    });
+}
+/// A process handle may be waited on from any thread.
+struct SendHandle(OwnedHandle);
+unsafe impl Send for SendHandle {}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if self.pty.exit_code().is_none() {
@@ -375,6 +409,52 @@ mod tests {
             },
             15,
         );
+        s.write(b"exit\r").unwrap();
+        until(|| s.exited().is_some(), 10);
+    }
+    #[test]
+    #[ignore = "needs ConPTY: run with --ignored"]
+    fn ctrl_c_stops_a_command_in_powershell() {
+        let s = session(&pwsh_cmdline("powershell.exe"));
+        let mut blocks = Blocks::default();
+        let mut seen = |f: &dyn Fn(&Blocks, &crate::vt::term::Term) -> bool| {
+            let term = s.term();
+            let mut t = term.lock().unwrap();
+            let marks = t.take_marks();
+            blocks.ingest(marks, &t, 0);
+            f(&blocks, &t)
+        };
+        until(|| seen(&|b, _| b.last().is_some_and(|b| b.input.is_some())), 15);
+        s.write(b"ping -n 30 127.0.0.1\r").unwrap();
+        until(|| seen(&|_, t| (t.first_line()..t.end_line()).any(|n| t.line_text(n).is_some_and(|x| x.contains("Reply from")))), 15);
+        s.write(b"\x03").unwrap();
+        until(|| seen(&|b, _| b.list().iter().any(|b| b.command.starts_with("ping") && b.end.is_some())), 6);
+        s.write(b"exit\r").unwrap();
+        until(|| s.exited().is_some(), 10);
+    }
+    #[test]
+    #[ignore = "needs ConPTY: run with --ignored"]
+    fn a_cmdlet_that_fails_after_a_native_failure_ends_with_1() {
+        let s = session(&pwsh_cmdline("powershell.exe"));
+        let mut blocks = Blocks::default();
+        // the exit codes of the blocks that ended, the oldest first, as (command, code)
+        let mut ended = || {
+            let term = s.term();
+            let mut t = term.lock().unwrap();
+            let marks = t.take_marks();
+            blocks.ingest(marks, &t, 0);
+            let waiting = blocks.last().is_some_and(|b| b.input.is_some() && b.output.is_none());
+            let done: Vec<(String, Option<i32>)> = blocks.list().iter().filter(|b| b.end.is_some() && b.output.is_some()).map(|b| (b.command.clone(), b.exit)).collect();
+            (waiting, done)
+        };
+        until(|| ended().0, 15);
+        for (i, cmd) in ["cmd /c exit 3", r"Get-Item C:\no-such-place", "cmd /c exit 3"].iter().enumerate() {
+            s.write(format!("{cmd}\r").as_bytes()).unwrap();
+            until(|| ended().1.len() > i, 15);
+        }
+        let codes: Vec<Option<i32>> = ended().1.into_iter().map(|(_, c)| c).collect();
+        // the cmdlet is 1, not the 3 the native program left in $LASTEXITCODE; the same native failure again is 3 again
+        assert_eq!(codes, [Some(3), Some(1), Some(3)]);
         s.write(b"exit\r").unwrap();
         until(|| s.exited().is_some(), 10);
     }
