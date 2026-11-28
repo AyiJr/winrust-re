@@ -15,6 +15,11 @@ fn hz_file() -> PathBuf {
     dir.join("saver_hz.txt")
 }
 
+/// The power plan that was active before the saver, so 'off' gives that one back (not always Balanced).
+fn plan_file() -> PathBuf {
+    hz_file().with_file_name("saver_plan.txt")
+}
+
 fn devmode() -> DEVMODEA {
     let mut dm: DEVMODEA = unsafe { std::mem::zeroed() };
     dm.dmSize = size_of::<DEVMODEA>() as u16;
@@ -46,15 +51,27 @@ fn guid_in(s: &str) -> Option<String> {
     s[i..].split_whitespace().next().map(str::to_owned)
 }
 
+fn is_guid(s: &str) -> bool {
+    s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
 pub fn run(on: bool) -> i32 {
     let existing = find_scheme();
     if !on {
-        powercfg(&["/setactive", BALANCED]);
+        // the plan from before the saver, if it still exists and is not the saver's own; else Balanced
+        let before = fs::read_to_string(plan_file()).ok().map(|s| s.trim().to_owned())
+            .filter(|g| is_guid(g) && Some(g) != existing.as_ref() && powercfg(&["/l"]).contains(g.as_str()));
+        powercfg(&["/setactive", before.as_deref().unwrap_or(BALANCED)]);
+        let _ = fs::remove_file(plan_file());
         if let Some(g) = existing { powercfg(&["/d", &g]); }
         if let Some(hz) = fs::read_to_string(hz_file()).ok().and_then(|s| s.trim().parse().ok()) {
             if set_hz(hz) { let _ = fs::remove_file(hz_file()); }
         }
         return 0;
+    }
+    // remember the active plan once: turning the saver on again while it is on must not record the saver as "before"
+    if !plan_file().exists() && let Some(g) = powercfg(&["/getactivescheme"]).lines().find_map(guid_in) && Some(&g) != existing.as_ref() {
+        let _ = fs::write(plan_file(), g);
     }
     let cur = get_hz();
     if cur != 60 {
@@ -88,5 +105,7 @@ mod tests {
     fn parses_guid() {
         assert_eq!(super::guid_in("Power Scheme GUID: abc-123  (SuperSaver)").as_deref(), Some("abc-123"));
         assert_eq!(super::guid_in("nothing"), None);
+        assert!(super::is_guid(super::BALANCED));
+        assert!(!super::is_guid("381b4222-f694-41f0-9685-ff5bb260df2e & calc"));
     }
 }
