@@ -120,7 +120,9 @@ fn find_exe(name: &str) -> PathBuf {
     PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join("topbar").join(name)
 }
 
-fn bar_up() -> bool { unsafe { !FindWindowW(wide("topbar").as_ptr(), std::ptr::null()).is_null() } }
+/// The bar's window exists and answers (see `proc::bar_responsive`): a hung bar has hidden the taskbar and does nothing, so
+/// it must count as down. Every caller already waits for several failed looks in a row before it acts.
+fn bar_up() -> bool { winrust_common::proc::bar_responsive() }
 
 /// A minimized window left on screen (or minimized before the hide setting was applied) shows as a caption stub on
 /// the desktop: park it where Windows itself parks hidden minimized windows.
