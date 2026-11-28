@@ -7,7 +7,7 @@
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
 // middle click on a folder = open it in a new tab, Space = a quick look at a file (the preview pane when there is none).
-// shortcuts: std::fs listing (not FindFirstFileEx large fetch), the Size of a folder is filled in by a worker (read_dir, no cache),
+// shortcuts: folders are listed with FindFirstFileExW (listing.rs), the Size of a folder is filled in by a worker (read_dir, no cache),
 // icons are drawn from the design's set (the shell's own only for exe/lnk/ico/url/scr), thumbnails: one background thread, no disk cache,
 // search blocks the UI while it waits for the service (no async), the service pipe is admin-only so run as admin,
 // tabs remember only the folder (no selection/scroll), eject of a USB drive is only drawn.
@@ -28,6 +28,7 @@ mod desktop;
 use desktop::*;
 
 mod natural; // names in natural order (file2 before file10)
+mod listing; // a folder listed in one pass with FindFirstFileExW (large fetch)
 mod longpath; // the \\?\ form of a path past MAX_PATH, for the Win32 calls that take a plain path
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
@@ -93,6 +94,11 @@ const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<Stri
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
     Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), icon: -1, hdr: false }
+}
+
+/// The row of an entry [`listing::list_dir`] found.
+fn row_of(i: listing::Item) -> Row {
+    Row { dir: i.is_dir(), size: i.size, time: i.write, name: i.name, icon: -1, hdr: false }
 }
 
 /// Folders first (unless "Folders first" is off in the folder's menu, #162); inside each group by the column (0 name, 1 size, 2 modified), ties by name.
@@ -581,13 +587,15 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     if desk() { dirs.extend(desktop::desktop_dirs().into_iter().skip(1)); }
     let mut rows = vec![];
     for (n, d) in dirs.iter().enumerate() {
-        let Ok(rd) = fs::read_dir(d) else { if n == 0 { return None } else { continue } };
-        for e in rd.flatten() {
-            let m = e.metadata().ok();
-            if (desk() || !SHOW_HIDDEN.load(Relaxed)) && m.as_ref().is_some_and(|m| m.file_attributes() & 2 != 0) { continue; } // FILE_ATTRIBUTE_HIDDEN
-            let name = if n == 0 { e.file_name().to_string_lossy().into_owned() } else { e.path().to_string_lossy().into_owned() };
-            rows.push(row(name, m.as_ref()));
-        }
+        let hide = desk() || !SHOW_HIDDEN.load(Relaxed);
+        // one pass over the folder gives names, attributes, sizes and times (listing.rs)
+        let listed = listing::list_dir(d, |it| {
+            if hide && it.hidden() { return; }
+            let mut r = row_of(it);
+            if n != 0 { r.name = d.join(&r.name).to_string_lossy().into_owned(); } // the public desktop's items carry their whole path
+            rows.push(r);
+        });
+        if listed.is_err() && n == 0 { return None; }
     }
     sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
     add_headers(&mut rows);
