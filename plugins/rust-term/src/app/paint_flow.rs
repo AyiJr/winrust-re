@@ -24,6 +24,9 @@ const X_MARK: &str = "M7 7l10 10M17 7L7 17";
 const PAUSE: &str = "M7 5v14M17 5v14";
 const WARN: &str = "M12 4L2.8 20h18.4zM12 10v4M12 17h.01";
 
+/// The output lines of a block in view, copied from the terminal: `None` for a line out of view.
+type Shot = Vec<Option<Vec<Cell>>>;
+
 /// The output lines of a block in view (`None` for a line out of view), the mouse's selection, the columns of the terminal.
 struct Text<'a> {
     lines: &'a [Option<Vec<Cell>>],
@@ -108,7 +111,7 @@ impl Terminal {
         let view_y = sc.offset(f.now);
         let visible: Vec<usize> = (0..items.len()).filter(|&i| items[i].head.unwrap_or(items[i].top) + 40.0 >= view_y - 40.0 && items[i].top <= view_y + area.h + 40.0).collect();
         // the lines in view, copied under the lock for as short as it takes, and the shape of the cursor a program may show in its block
-        let (shape, span, shots): (u8, Option<(Pos, Pos)>, Vec<Vec<Option<Vec<Cell>>>>) = {
+        let (shape, span, shots): (u8, Option<(Pos, Pos)>, Vec<Shot>) = {
             let term = pane.term.lock().unwrap_or_else(|e| e.into_inner());
             let shots = visible
                 .iter()
