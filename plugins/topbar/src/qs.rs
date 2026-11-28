@@ -580,8 +580,15 @@ impl qp::Host for Live {
     }
 
     fn wifi_leave(&mut self) {
+        // only the adapter of the network the panel shows as connected: a second Wi-Fi adapter keeps its own connection
+        let iface = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.g));
         // SAFETY: WLAN calls on the bar's thread.
-        unsafe { for_each_wlan(|h, g| _ = WlanDisconnect(h, g, null())) };
+        unsafe {
+            match iface {
+                Some(g) => _ = with_iface(&g, |h, g| WlanDisconnect(h, g, null())),
+                None => for_each_wlan(|h, g| _ = WlanDisconnect(h, g, null())),
+            }
+        }
         NOTE.set(t!("Отключено", "Disconnected", ja: "切断", pt: "Desconectado", zh: "已断开").into());
     }
 
