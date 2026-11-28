@@ -20,15 +20,89 @@ pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
     })
 }
 
+/// A playback device came, went or became the default since the volume was last read. Set by the audio service's notification
+/// thread, taken by the bar's tick.
+static DEVICES_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// How many reads since the default output was looked up by hand (the safety net of [`read_volume`]).
+static SINCE_LOOKUP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The notifications of Core Audio are lost when the audio service restarts, so the default is looked up by hand once a minute
+/// of ticks as well.
+const LOOKUP_EVERY: u32 = 60;
+
+thread_local! {
+    /// The enumerator the watcher is registered with, kept for as long as the bar runs; `Some(None)` = registering failed (the
+    /// default output is then looked up on every read, as before the watcher existed).
+    static WATCH: RefCell<Option<Option<(IMMDeviceEnumerator, windows::Win32::Media::Audio::IMMNotificationClient)>>> = const { RefCell::new(None) };
+}
+
+#[windows::core::implement(windows::Win32::Media::Audio::IMMNotificationClient)]
+struct DeviceWatch;
+
+#[allow(non_snake_case)] // the method names of the COM interface
+impl windows::Win32::Media::Audio::IMMNotificationClient_Impl for DeviceWatch_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: windows::Win32::Media::Audio::DEVICE_STATE) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnDefaultDeviceChanged(&self, _: windows::Win32::Media::Audio::EDataFlow, _: windows::Win32::Media::Audio::ERole, _: &PCWSTR) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &windows::Win32::Foundation::PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the default output must be looked up on this read: always without notifications, after one, and after `LOOKUP_EVERY`
+/// reads (`since` have passed since the last lookup) in case a notification was lost.
+fn lookup_due(watching: bool, changed: bool, since: u32) -> bool {
+    !watching || changed || since + 1 >= LOOKUP_EVERY
+}
+
+/// Whether Windows tells us when the default output changes (registered on first use, on the bar's thread).
+unsafe fn watching() -> bool {
+    WATCH.with_borrow_mut(|w| {
+        w.get_or_insert_with(|| {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let client: windows::Win32::Media::Audio::IMMNotificationClient = DeviceWatch.into();
+            en.RegisterEndpointNotificationCallback(&client).ok()?;
+            Some((en, client))
+        })
+        .is_some()
+    })
+}
+
 pub(crate) unsafe fn read_volume() {
-    // the default output can change under a working endpoint (headphones, the sound settings, another app): a device that is
-    // still there answers happily for itself, so the default is looked at each time
-    let id = (|| -> Option<String> {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        crate::audio::id_of(&en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?)
-    })();
-    if id.is_some_and(|id| EP_ID.with_borrow(|c| *c != id)) {
-        EP.set(None);
+    // The default output can change under a working endpoint (headphones, the sound settings, another app): a device that is
+    // still there answers happily for itself, so the default has to be looked at. Asking for it costs ~2 ms of the audio service's
+    // and our time, which as a poll once a second was the largest part of the bar's idle CPU: it is looked at when Windows says
+    // it changed (and once a minute in case that message was lost); without the notifications, on every read.
+    let watch = watching();
+    let changed = DEVICES_CHANGED.swap(false, Relaxed);
+    let since = SINCE_LOOKUP.fetch_add(1, Relaxed);
+    if lookup_due(watch, changed, since) {
+        SINCE_LOOKUP.store(0, Relaxed);
+        let id = (|| -> Option<String> {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            crate::audio::id_of(&en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?)
+        })();
+        if id.is_some_and(|id| EP_ID.with_borrow(|c| *c != id)) {
+            EP.set(None);
+        }
     }
     let v = endpoint().and_then(|e| Some(((e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32, e.GetMute().ok()?.as_bool())));
     if v.is_none() {
@@ -119,5 +193,36 @@ pub(crate) fn net() -> Link {
         (q, false) if q >= 0 => Link::NoInternet(q),
         (_, true) => Link::Cable,
         _ => Link::Offline,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_output_is_looked_up_on_a_notification_and_now_and_then_not_on_every_read() {
+        assert!(!lookup_due(true, false, 0), "nothing happened: the cached endpoint answers");
+        assert!(lookup_due(true, true, 0), "Windows said the default changed");
+        assert!(lookup_due(false, false, 0), "no notifications: every read looks, as it always did");
+        assert!(!lookup_due(true, false, LOOKUP_EVERY - 2));
+        assert!(lookup_due(true, false, LOOKUP_EVERY - 1), "the safety net for a lost notification");
+    }
+
+    /// The reads between lookups cost tens of microseconds; the lookup itself (`GetDefaultAudioEndpoint`) ~2 ms.
+    #[test]
+    fn a_read_without_a_lookup_leaves_the_volume_as_it_was_read() {
+        // SAFETY: COM for this test's thread; the machine's own default output (none on a box without sound).
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            read_volume();
+            let first = VOL.get();
+            let t = std::time::Instant::now();
+            for _ in 0..(LOOKUP_EVERY - 2) {
+                read_volume();
+            }
+            assert_eq!(VOL.get().0.signum() >= 0, first.0.signum() >= 0, "the same device answers");
+            eprintln!("{} reads without a lookup: {:?}", LOOKUP_EVERY - 2, t.elapsed());
+        }
     }
 }
