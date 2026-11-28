@@ -1,12 +1,21 @@
 //! topbar: tray (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+/// The window belongs to a process called explorer.exe. `--restore` runs in a second process, where HOST is empty and the live
+/// bar's own Shell_TrayWnd host (created topmost, so found first) looks like Explorer's taskbar: restoring that one hid nothing
+/// back and deleted the saved state.
+unsafe fn of_explorer(h: HWND) -> bool {
+    let mut pid = 0u32;
+    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, &mut pid);
+    winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
+}
+
 /// First top-level window of the class that is not our own tray host (explorer's real taskbar).
 pub(crate) unsafe fn find_other(class: &str) -> HWND {
     let (c, mut h) = (wide(class), null_mut());
     loop {
         h = FindWindowExW(null_mut(), h, c.as_ptr(), null());
-        if h.is_null() || h != HOST.get() {
+        if h.is_null() || (h != HOST.get() && of_explorer(h)) {
             return h;
         }
     }
@@ -14,6 +23,45 @@ pub(crate) unsafe fn find_other(class: &str) -> HWND {
 
 pub(crate) unsafe fn tray() -> [HWND; 2] {
     [find_other("Shell_TrayWnd"), find_other("Shell_SecondaryTrayWnd")]
+}
+
+/// The window classes of Explorer's taskbars: the primary monitor's, and one secondary taskbar for each other monitor.
+const TASKBAR_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+
+pub(crate) fn is_taskbar_class(class: &str) -> bool {
+    TASKBAR_CLASSES.contains(&class)
+}
+
+/// Every window of Explorer's taskbars, one per monitor (`tray()` finds the first of each class only, which left the taskbars of a
+/// third monitor on screen over its bar).
+pub(crate) unsafe fn taskbar_windows() -> Vec<HWND> {
+    let mut v = Vec::new();
+    for class in TASKBAR_CLASSES {
+        let (c, mut h) = (wide(class), null_mut());
+        for _ in 0..16 {
+            h = FindWindowExW(null_mut(), h, c.as_ptr(), null());
+            if h.is_null() {
+                break;
+            }
+            if h != HOST.get() && of_explorer(h) {
+                v.push(h);
+            }
+        }
+    }
+    v
+}
+
+/// The window is one of Explorer's taskbars (a class name, not a button of the bar).
+pub(crate) unsafe fn is_taskbar(w: HWND) -> bool {
+    let mut cls = [0u16; 32];
+    let n = GetClassNameW(w, cls.as_mut_ptr(), 32).max(0) as usize;
+    w != HOST.get() && is_taskbar_class(&String::from_utf16_lossy(&cls[..n]))
+}
+
+/// Whether Explorer's taskbar mode (the `ABM_GETSTATE` answer) still has to be set to auto-hide. Setting it on every pass told
+/// every appbar (`ABN_STATECHANGE`) and made Explorer lay its taskbars out each time, so it is set only when it is not ours yet.
+pub(crate) fn autohide_needed(state: usize) -> bool {
+    state & ABS_AUTOHIDE as usize == 0
 }
 
 /// Tells every app to re-register its tray icon with whichever Shell_TrayWnd is found first.
@@ -39,11 +87,12 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
     let guid: [u8; 16] = if flags & 0x20 != 0 { d[944..960].try_into().unwrap() } else { [0; 16] };
+    let mut balloon = None;
     TAPPS.with_borrow_mut(|t| {
         let pos = t.iter().position(|x| x.hwnd == h && x.uid == uid && x.guid == guid);
         match (op, pos) {
             (2, Some(i)) => {
-                DestroyIcon(t.remove(i).icon);
+                destroy_icon(t.remove(i).icon);
             }
             (4, Some(i)) => t[i].ver = u(808),
             (0 | 1, _) => {
@@ -68,22 +117,110 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                     let ic = CopyIcon(u(28) as i32 as isize as HICON);
                     if !ic.is_null() {
                         if !x.icon.is_null() {
-                            DestroyIcon(x.icon);
+                            destroy_icon(x.icon);
                         }
                         x.icon = ic;
                     }
                 }
                 if flags & 4 != 0 {
-                    let w: Vec<u16> = d[32..288].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                    let w: Vec<u16> = d[32..288].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
                     x.tip = String::from_utf16_lossy(&w);
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
                     x.hidden = u(288) & 1 != 0; // NIS_HIDDEN
                 }
+                // a balloon: it becomes a notification of the app that owns the icon
+                balloon = notify::parse_balloon(d).map(|b| (b, x.hwnd, x.uid));
             }
             _ => {}
         }
     });
+    if let Some((b, hwnd, uid)) = balloon {
+        balloon_note(&b, hwnd, uid);
+    }
+}
+
+/// A tray balloon as a note: the app's own face and name; a click on it is a click on the balloon.
+unsafe fn balloon_note(b: &notify::Balloon, hwnd: HWND, uid: u32) {
+    use notify::{App, AppIcon, Note, Target};
+    let exe = exe_of(hwnd);
+    let name = if exe.is_empty() { b.title.clone() } else { notify::app_name(&exe) };
+    let key = if exe.is_empty() { format!("window:{:x}", hwnd as usize) } else { exe.to_lowercase() };
+    let icon = if exe.is_empty() { AppIcon::Winrust } else { AppIcon::Exe(exe) };
+    let (title, body) = if b.title.is_empty() { (name.clone(), b.text.clone()) } else { (b.title.clone(), b.text.clone()) };
+    notify::post(Note::new(App { key, name, icon }, title, body).target(Target::Balloon { hwnd: hwnd as isize, uid }));
+}
+
+/// A click on a balloon's note: the app is told what Explorer tells it, `NIN_BALLOONUSERCLICK`, the way a click on its icon is.
+pub(crate) unsafe fn balloon_click(hwnd: isize, uid: u32) {
+    let Some((cb, ver)) = TAPPS.with_borrow(|t| t.iter().find(|x| x.hwnd as isize == hwnd && x.uid == uid).map(|x| (x.cb, x.ver))) else { return };
+    if cb == 0 {
+        return;
+    }
+    let hwnd = hwnd as HWND;
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    AllowSetForegroundWindow(pid); // so the app can bring its window to the front
+    let mut pt: POINT = zeroed();
+    GetCursorPos(&mut pt);
+    const NIN_BALLOONUSERCLICK: u32 = 0x405;
+    if ver >= 4 {
+        PostMessageW(hwnd, cb, ((pt.x as u32 & 0xffff) | (pt.y as u32) << 16) as usize, (NIN_BALLOONUSERCLICK | (uid & 0xffff) << 16) as isize);
+    } else {
+        PostMessageW(hwnd, cb, uid as usize, NIN_BALLOONUSERCLICK as isize);
+    }
+}
+
+/// A Shell_NotifyIconGetRect request (WM_COPYDATA, dwData 3): the icon asked about and which corner of its rectangle.
+#[derive(Debug, PartialEq)]
+pub(crate) struct IconQuery {
+    /// 1 = top left corner, 2 = bottom right corner.
+    corner: u32,
+    hwnd: HWND,
+    uid: u32,
+    guid: [u8; 16],
+}
+
+/// The request Windows sends (32-bit handles for every app): u32 signature 0x34753423, u32 corner, u32 cbSize, u32 padding,
+/// u32 hWnd@16, u32 uID@20, GUID@24. None for anything else.
+pub(crate) fn parse_icon_query(d: &[u8]) -> Option<IconQuery> {
+    let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+    if d.len() < 40 || u(0) != 0x3475_3423 || !matches!(u(4), 1 | 2) {
+        return None;
+    }
+    Some(IconQuery { corner: u(4), hwnd: u(16) as i32 as isize as HWND, uid: u(20), guid: d[24..40].try_into().unwrap() })
+}
+
+/// left, top, right, bottom in screen pixels.
+type ScreenRect = (i32, i32, i32, i32);
+
+thread_local! {
+    /// The icon of the hidden icons panel clicked last, and its cell on the screen: where `Shell_NotifyIconGetRect` puts it.
+    static PANEL_CLICK: Cell<(usize, u32, ScreenRect)> = const { Cell::new((0, 0, (0, 0, 0, 0))) };
+}
+
+/// Where the icon of the query is on the screen (left, top, right, bottom): its button on the bar, its cell in the panel that
+/// was clicked last, else the arrow that opens the panel. None if no such icon is known.
+unsafe fn icon_rect(q: &IconQuery) -> Option<(i32, i32, i32, i32)> {
+    let (i, hwnd, uid) = TAPPS.with_borrow(|t| {
+        let by_guid = q.guid != [0; 16];
+        let i = t.iter().position(|x| if by_guid { x.guid == q.guid } else { x.hwnd == q.hwnd && x.uid == q.uid })?;
+        Some((i, t[i].hwnd, t[i].uid))
+    })?;
+    let key = match bar_idx().iter().position(|&b| b == i) {
+        Some(slot) => TAPP + slot as i32 + 1, // the same key click() works out for the button
+        None => match PANEL_CLICK.get() {
+            (h, u, r) if h == hwnd as usize && u == uid => return Some(r),
+            _ => TAPP,
+        },
+    };
+    anchor(key).map(|a| a.button)
+}
+
+/// The answer to a request for one corner: MAKELONG(x, y) in screen pixels.
+fn rect_reply(corner: u32, r: (i32, i32, i32, i32)) -> LRESULT {
+    let (x, y) = if corner == 1 { (r.0, r.1) } else { (r.2, r.3) };
+    ((x as i16 as u16 as u32) | (y as i16 as u16 as u32) << 16) as LRESULT
 }
 
 /// What ITaskbarList asks of the task band, applied to `skip`: DeleteTab (HSHELL_WINDOWDESTROYED for a window that lives
@@ -117,6 +254,14 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         if c.dw == 1 && c.cb >= 964 {
             tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
             return 1;
+        }
+        if c.dw == 3 && c.cb >= 40 {
+            // Shell_NotifyIconGetRect: apps (Tauri tray-icon, Epic Games Launcher) ask where an icon is before they open a menu
+            if let Some(q) = parse_icon_query(std::slice::from_raw_parts(c.p, c.cb as usize))
+                && let Some(r) = icon_rect(&q)
+            {
+                return rect_reply(q.corner, r);
+            }
         }
         // SHAppBarMessage (our own bar's work-area reservation, ABM_SETSTATE...) also goes to "Shell_TrayWnd": hand it to explorer's
         // with a timeout: a hung explorer must not freeze the bar
@@ -175,11 +320,6 @@ pub(crate) fn bar_idx() -> Vec<usize> {
     let shown = SHOWN.with_borrow(|s| s.clone());
     TAPPS.with_borrow(|t| t.iter().enumerate().filter(|(_, x)| !x.hidden && shown.as_ref().is_some_and(|s| s.contains(&x.key))).map(|(i, _)| i).collect())
 }
-/// Bar slots of the tray: the chevron plus the icons kept on the bar.
-pub(crate) fn tray_count() -> usize {
-    bar_idx().len() + 1
-}
-
 /// Indices into TAPPS of the icons only the flyout shows (everything not kept on the bar).
 pub(crate) fn over_idx() -> Vec<usize> {
     let bar = bar_idx();
@@ -200,6 +340,36 @@ pub(crate) fn toggle_shown(key: &str) {
 mod tests {
     use super::*;
 
+    fn query(sig: u32, corner: u32) -> Vec<u8> {
+        let mut d = [sig, corner, 40, 0, 0x1234, 7].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        d.extend(0..16u8); // the GUID
+        d
+    }
+
+    #[test]
+    fn get_rect_request_is_parsed_and_answered() {
+        for corner in [1, 2] {
+            let q = parse_icon_query(&query(0x3475_3423, corner)).unwrap();
+            assert_eq!((q.corner, q.hwnd as usize, q.uid, q.guid[15]), (corner, 0x1234, 7, 15));
+        }
+        assert_eq!(parse_icon_query(&query(0x1111_1111, 1)), None, "somebody else's signature");
+        assert_eq!(parse_icon_query(&query(0x3475_3423, 3)), None, "an unknown corner");
+        assert_eq!(parse_icon_query(&query(0x3475_3423, 1)[..39]), None, "too short");
+        // MAKELONG(x, y), negative coordinates (a monitor on the left) keep their 16 bits
+        assert_eq!(rect_reply(1, (100, 200, 300, 400)), 100 | 200 << 16);
+        assert_eq!(rect_reply(2, (100, 200, 300, 400)), 300 | 400 << 16);
+        assert_eq!(rect_reply(1, (-5, 2, 0, 0)), 0xfffb | 2 << 16);
+    }
+
+    #[test]
+    fn every_explorer_taskbar_is_one_and_the_auto_hide_mode_is_set_only_when_it_is_not_ours() {
+        assert!(is_taskbar_class("Shell_TrayWnd") && is_taskbar_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_taskbar_class("topbar") && !is_taskbar_class("topbar_extra") && !is_taskbar_class("Progman"));
+        assert!(autohide_needed(ABS_ALWAYSONTOP as usize), "the user's own mode: ours is to be set");
+        assert!(autohide_needed(0));
+        assert!(!autohide_needed(ABS_AUTOHIDE as usize) && !autohide_needed((ABS_AUTOHIDE | ABS_ALWAYSONTOP) as usize));
+    }
+
     #[test]
     fn delete_tab_hides_and_add_tab_brings_back() {
         let (a, b, gone) = (1 as HWND, 2 as HWND, 3 as HWND);
@@ -219,4 +389,39 @@ mod tests {
     }
 }
 
-// ---------- tray overflow flyout (the chevron): every icon, click / right click work as in the real tray ----------
+
+// ---------- the hidden icons panel (the chevron): every icon, clicks work as in the real tray ----------
+
+/// The icons the panel shows, read afresh while it is open (programs add and drop their icons any time).
+fn panel_cells() -> Vec<ui::tray_popup::Cell> {
+    let over = over_idx();
+    TAPPS.with_borrow(|t| {
+        over.iter()
+            .map(|&i| ui::tray_popup::Cell { icon: wicon(t[i].icon), tip: t[i].tip.clone(), token: i })
+            .collect()
+    })
+}
+
+/// A click on an icon of the panel (`cell`: its rectangle on the screen): left and right go to its program, middle moves it onto the bar.
+fn panel_click(token: usize, b: ui::panel::Button, cell: (i32, i32, i32, i32)) {
+    use ui::panel::Button;
+    let icon = TAPPS.with_borrow(|t| t.get(token).map(|x| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone())));
+    let Some((t, key)) = icon else { return };
+    PANEL_CLICK.set((t.0 as usize, t.1, cell)); // before the click: the program asks where the icon is as it opens its menu
+    // SAFETY: posts the click to the program's own window.
+    unsafe {
+        match b {
+            Button::Middle => toggle_shown(&key),
+            Button::Left => tray_click(t, true),
+            Button::Right => tray_click(t, false),
+        }
+    }
+}
+
+/// The arrow on the bar was clicked: open the panel of hidden icons, or close it.
+pub(crate) unsafe fn tray_toggle() {
+    ui::panel::toggle(ui::panel::Id::Tray, || {
+        let a = anchor(TAPP)?;
+        Some((Box::new(ui::tray_popup::TrayPanel::new(panel_cells, panel_click)), a))
+    });
+}

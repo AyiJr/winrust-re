@@ -8,8 +8,9 @@ pub(crate) fn run_dialog() {
         let sh = LoadLibraryW(wide("shell32.dll").as_ptr());
         if let Some(f) = GetProcAddress(sh, 61 as *const u8) {
             type RunFileDlg = unsafe extern "system" fn(HWND, HICON, *const u16, *const u16, *const u16, u32);
-            std::mem::transmute::<_, RunFileDlg>(f)(null_mut(), null_mut(), null(), null(), null(), 0);
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, RunFileDlg>(f)(null_mut(), null_mut(), null(), null(), null(), 0);
         }
+        FreeLibrary(sh); // LoadLibraryW counted a reference per dialog
     });
 }
 
@@ -26,6 +27,10 @@ pub(crate) unsafe fn run_box() {
     AllowSetForegroundWindow(pid); // the card must take the keyboard, or the typing goes to the window below
     PostMessageW(h, WM_HOTKEY, 2, 0); // id 2: Run mode (1 is its Alt+Space)
 }
+
+/// Alt+Space is down (the hook swallowed it): its key repeat must not toggle the panel again.
+static ALT_SPACE_HELD: AtomicBool = AtomicBool::new(false);
+static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -50,11 +55,35 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             }
         }
         if k.flags & LLKHF_INJECTED == 0 {
-            // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
+            // Win+Shift+S is our own screenshot picker (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+            // Ctrl+Alt+T runs the same tiling action as the gear menu, once per key press
+            if k.vkCode == b'T' as u32 {
+                if !down0 {
+                    if TILE_KEY_DOWN.swap(false, Relaxed) { return 1; }
+                } else if held(VK_CONTROL) && held(VK_MENU) && !held(VK_SHIFT) && !held(VK_LWIN) && !held(VK_RWIN) {
+                    if !TILE_KEY_DOWN.swap(true, Relaxed) {
+                        PostMessageW(BAR.load(Relaxed) as HWND, TILE_WINDOWS, 0, 0);
+                    }
+                    return 1;
+                }
+            }
             let snip_key = !EXPLORER_UP.load(Relaxed) && k.vkCode == VK_SNAPSHOT as u32;
             let win_shift_s = k.vkCode == b'S' as u32 && down0 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_SHIFT);
+            // Win+Shift+R is the screen recording: starts the picker for one, or stops the one in progress
+            let win_shift_r = k.vkCode == b'R' as u32 && down0 && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_SHIFT) && !held(VK_CONTROL) && !held(VK_MENU);
+            if win_shift_r {
+                WIN_ALONE.store(false, Relaxed);
+                keybd_event(0xE8, 0, 0, 0); // a key between Win down and up, so Windows does not open its Start menu on the release
+                keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 3, 0);
+                return 1;
+            }
+            // Esc during a screenshot's delay or a recording's countdown stops it (the disc has no window that could take keys)
+            if k.vkCode == VK_ESCAPE as u32 && down0 && snip::COUNTING.load(Relaxed) {
+                snip::cancel();
+            }
             if snip_key || win_shift_s {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
@@ -121,6 +150,18 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             }
             let down = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
             let bar = BAR.load(Relaxed) as HWND;
+            // Alt+Space on its own (no Ctrl, Shift or Win): our search panel. The key is swallowed, so rs-launcher's own hotkey
+            // (the old search card) and the window menu never see it; the switch on the advanced page turns this off.
+            if k.vkCode == VK_SPACE as u32 && !down {
+                ALT_SPACE_HELD.store(false, Relaxed); // Alt may come up before the space does: any release ends the hold
+            }
+            if k.vkCode == VK_SPACE as u32 && k.flags & LLKHF_ALTDOWN != 0 && !held(VK_CONTROL) && !held(VK_SHIFT) && !held(VK_LWIN) && !held(VK_RWIN) && alt_space() {
+                if down && !ALT_SPACE_HELD.swap(true, Relaxed) { // key repeat sends more downs: only the first one counts
+                    keys(&[0xE8]); // a key between Alt down and up: the program in front does not take the lone Alt as "open the menu bar"
+                    PostMessageW(bar, ALT_SPACE, 0, 0);
+                }
+                return 1;
+            }
             // Alt+Tab: our own switcher. Without explorer Windows only flips to the next window blindly, and a fullscreen
             // game often takes the focus straight back.
             if k.vkCode == VK_TAB as u32 && k.flags & LLKHF_ALTDOWN != 0 && GetAsyncKeyState(VK_CONTROL as i32) >= 0 {
@@ -137,12 +178,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     return 1;
                 }
                 // the switcher owns these keys while open (they must not reach the app behind it, #92)
-                if matches!(k.vkCode as u16, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_DELETE | VK_RETURN) {
+                if matches!(k.vkCode as u16, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_DELETE | VK_Q | VK_RETURN) {
                     if down {
                         match k.vkCode as u16 {
                             VK_LEFT | VK_UP => { PostMessageW(bar, ALT_TAB, 1, 0); }
                             VK_RIGHT | VK_DOWN => { PostMessageW(bar, ALT_TAB, 0, 0); }
-                            VK_DELETE => { PostMessageW(bar, ALT_UP, 2, 0); }
+                            VK_DELETE | VK_Q => { PostMessageW(bar, ALT_UP, 2, 0); } // Q closes the chosen window, as the hint says
                             _ => {
                                 // Enter: switch now; the Alt release afterwards must not open the menu bar
                                 SWITCHING.store(false, Relaxed);

@@ -18,6 +18,26 @@ fn aside(dst: &Path) -> PathBuf {
     with_ext(dst, &format!("old{t}"))
 }
 
+/// Puts the old copy back when a swap was cut short (power loss or a kill between the two renames of `swap_all`) and the exe is
+/// missing: the program would be gone for good, and the sweep that deletes `.old` files must never run before this. The
+/// `.old` (or `.old<seconds>`) kept aside is preferred, the staged `.new` is the fallback. True when something was put back.
+pub(crate) fn restore_missing(t: &Path) -> bool {
+    if t.exists() {
+        return false;
+    }
+    let (Some(dir), Some(name)) = (t.parent(), t.file_name().map(|n| n.to_string_lossy().to_lowercase())) else { return false };
+    let mut found: Vec<(u8, std::time::SystemTime, PathBuf)> = vec![];
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        let rank = if n.starts_with(&format!("{name}.old")) { 0 } else if n == format!("{name}.new") { 1 } else { continue };
+        if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
+            found.push((rank, m, e.path()));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1))); // the .old first, the newest of several
+    found.into_iter().any(|(_, _, p)| fs::rename(p, t).is_ok())
+}
+
 pub(crate) fn swap_all(new: &Path, targets: &[PathBuf]) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     for t in targets {
@@ -83,6 +103,21 @@ mod tests {
         assert!(swap_all(&n, &[a.clone(), b]).is_err());
         assert_eq!(fs::read_to_string(&a).unwrap(), "old");
         assert!(!d.join("a.exe.new").exists() && !d.join("b.exe.new").exists());
+    }
+
+    #[test]
+    fn an_interrupted_swap_gets_its_exe_back() {
+        let d = dir("cut");
+        let a = d.join("a.exe");
+        fs::write(d.join("a.exe.old"), "old").unwrap(); // cut between the two renames: only the .old and the staged .new are left
+        fs::write(d.join("a.exe.new"), "new").unwrap();
+        assert!(restore_missing(&a));
+        assert_eq!(fs::read_to_string(&a).unwrap(), "old");
+        assert!(!restore_missing(&a), "a live exe is left alone");
+        let b = d.join("b.exe");
+        fs::write(d.join("b.exe.new"), "new").unwrap();
+        assert!(restore_missing(&b) && fs::read_to_string(&b).unwrap() == "new");
+        assert!(!restore_missing(&d.join("c.exe")), "nothing to restore");
     }
 
     #[test]

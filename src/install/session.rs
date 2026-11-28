@@ -134,7 +134,7 @@ fn name_sid(account: &str) -> Option<String> {
 /// right there.
 fn shell_sid(session: u32) -> Option<String> {
     const NAMES: [&str; 4] = ["explorer.exe", "topbar.exe", "rust-explorer.exe", "rs-shell.exe"];
-    let mut best: Option<(usize, bool, String)> = None; // (rank of the name, same session, SID)
+    let mut best: Option<(usize, String)> = None; // (rank of the name, SID); only this session's shell processes count: another session is another user
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS as u32, 0);
         if snap == INVALID_HANDLE_VALUE {
@@ -149,21 +149,17 @@ fn shell_sid(session: u32) -> Option<String> {
             if let Some(rank) = NAMES.iter().position(|n| n.eq_ignore_ascii_case(&name)) {
                 let mut s = 0u32;
                 let same = ProcessIdToSessionId(e.th32ProcessID, &mut s) != 0 && s == session;
-                if let Some(sid) = process_sid(e.th32ProcessID) {
-                    let better = match &best {
-                        None => true,
-                        Some((r, bs, _)) => (same, rank) > (*bs, *r) || (same == *bs && rank < *r),
-                    };
-                    if better {
-                        best = Some((rank, same, sid));
-                    }
+                if let Some(sid) = process_sid(e.th32ProcessID).filter(|_| same)
+                    && best.as_ref().is_none_or(|(r, _)| rank < *r)
+                {
+                    best = Some((rank, sid));
                 }
             }
             more = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
     }
-    best.map(|(_, _, sid)| sid)
+    best.map(|(_, sid)| sid)
 }
 
 fn detect() -> Result<Session, String> {

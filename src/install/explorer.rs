@@ -104,6 +104,11 @@ fn restore_service_trim() -> Result<(), String> {
     let mut restored = false;
     let mut errors = Vec::new();
     for (backup, key, value, _) in trim_settings() {
+        // a service that a Windows update has removed since has nothing to restore (the write would fail to open its key, and
+        // every retry with it: the shell hand-back must not hang on that)
+        if backup != SPLIT_VALUE && matches!(trim_read((&key, value)), Ok(None)) {
+            continue;
+        }
         match restore((&key, value), (RX_STATE, backup), trim_read, trim_write) {
             Ok(saved) => restored |= saved,
             Err(e) => errors.push(e),
@@ -195,29 +200,46 @@ pub(crate) fn rx_install() -> Result<(), String> {
 }
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {
-    restore_service_trim()?;
+    // a service that would not go back must not stop the shell from coming back: its error is reported below, with the files kept
+    let services = restore_service_trim();
     // Windows may restart its shell again; our hooks off; then the shell back, unelevated, only if none is running
     let back = reg_dword(RX_STATE, "AutoRestartShell").unwrap_or(1);
     let r = run("reg", &["add", WINLOGON_KEY, "/v", "AutoRestartShell", "/t", "REG_DWORD", "/d", &back.to_string(), "/f"]);
     let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
     let _ = run("schtasks", &["/delete", "/tn", "rs-overlay", "/f"]);
     let _ = run("reg", &["delete", RX_SWITCH, "/f"]);
+    let mut failed = Vec::new();
     for (i, k) in RX_FOLDERS.iter().enumerate() {
         let _ = run("reg", &["delete", k, "/f"]); // only our HKCU override; the system's verbs under HKLM stay
         let bak = rx_folders_bak(i);
-        if bak.is_file() {
-            soft(&tf!("привязка папок {k} не возвращена", "folder verbs {k} were not restored", ja: "フォルダー動詞 {k} を復元できませんでした", pt: "os verbos de pasta {k} não foram restaurados", zh: "文件夹菜单命令 {k} 未恢复"), run("reg", &["import", &bak.display().to_string()]));
+        if bak.is_file() && let Err(e) = run("reg", &["import", &bak.display().to_string()]) {
+            failed.push(format!("{}: {e}", tf!("привязка папок {k} не возвращена", "folder verbs {k} were not restored", ja: "フォルダー動詞 {k} を復元できませんでした", pt: "os verbos de pasta {k} não foram restaurados", zh: "文件夹菜单命令 {k} 未恢复")));
         }
     }
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
     }
-    let _ = run("powershell", &["-NoProfile", "-Command", r#"if (-not (Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { $_.CommandLine -match '(?i)explorer\.exe"?(\s+/NoUACCheck)?\s*$' })) { runas /trustlevel:0x20000 C:\Windows\explorer.exe }"#]);
+    // The shell Explorer back with the user's normal token (an elevated installer must not hand it admin rights; rs-shell is gone
+    // by now, so this is mostly the restricted-token fallback inside), from %SystemRoot%, and up before anything is deleted.
+    if winrust_common::proc::shell_explorers().is_empty() {
+        let started = winrust_common::proc::start_shell_explorer().map_err(|e| e.to_string());
+        let up = started.is_ok() && (0..20).any(|_| { std::thread::sleep(std::time::Duration::from_millis(500)); !winrust_common::proc::shell_explorers().is_empty() });
+        if !up {
+            failed.push(t!("Explorer не запустился", "Explorer did not start", ja: "エクスプローラーを起動できませんでした", pt: "o Explorer não iniciou", zh: "Explorer 未能启动").to_string());
+        }
+    }
+    // The shell is handed back either way. A failed AutoRestartShell write, folder import or service restore keeps the folder (it is what marks the
+    // plugin installed, and it holds the .reg backups) and the saved state, so the uninstall can be repeated: deleting them would
+    // lose the other file manager's verbs for good and leave Windows' shell recovery switched off.
+    for e in [r, services].into_iter().filter_map(Result::err).rev() {
+        failed.insert(0, e);
+    }
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
     let _ = fs::remove_file(rx_lnk());
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
     let _ = fs::remove_dir_all(rx_dir());
-    if r.is_ok() {
-        let _ = run("reg", &["delete", RX_STATE, "/f"]);
-    }
-    r
+    let _ = run("reg", &["delete", RX_STATE, "/f"]);
+    Ok(())
 }

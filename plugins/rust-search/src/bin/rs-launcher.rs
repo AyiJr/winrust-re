@@ -45,7 +45,7 @@ use windows_sys::Win32::{
 
 type Rgb = (u8, u8, u8);
 // Colours of the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
-use winrust_common::style::{pal, style, ui_face};
+use winrust_common::style::{pal, ui_face};
 fn cr(c: u32) -> Rgb {
     (c as u8, (c >> 8) as u8, (c >> 16) as u8)
 }
@@ -222,6 +222,7 @@ unsafe fn show(h: HWND, run: bool) {
         let w = st(|s| (W as f32 * s.scale) as i32);
         (mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 5)
     };
+    QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // an answer still in flight from before the card was closed is stale
     st(|s| {
         s.text.clear();
         s.run = run;
@@ -448,16 +449,12 @@ unsafe fn apply_style(main: HWND) {
             DeleteObject(f as _);
         }
     }
-    // Windows 11: rounded corners (square in the terminal and tiling styles), dark frame, border colour. Windows 10 rejects the corner attribute.
-    let square = style().square();
-    let (round, dark, border) = (if square { 1i32 } else { 2i32 }, !style().light() as i32, rgb(c_border()) as i32);
+    // Windows 11: rounded corners, dark frame, border colour. Windows 10 rejects the corner attribute: round with a region.
+    let (round, dark, border) = (2i32, 1i32, rgb(c_border()) as i32);
     let hr = DwmSetWindowAttribute(main, 33, &round as *const _ as _, 4);
     DwmSetWindowAttribute(main, 20, &dark as *const _ as _, 4);
     DwmSetWindowAttribute(main, 34, &border as *const _ as _, 4);
-    st(|s| s.round_with_region = hr != 0 && !square);
-    if square {
-        SetWindowRgn(main, null_mut(), 1);
-    }
+    st(|s| s.round_with_region = hr != 0);
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -645,7 +642,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             let a = ANSWER.lock().unwrap().take();
             // drop answers to queries the user has typed past, or that arrive after the card closed
             if let Some((seq, res)) = a {
-                if seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst) && st(|s| s.ta > 0.0 && s.rename.is_none()) {
+                if seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst) && st(|s| s.ta > 0.0 && s.rename.is_none() && !s.run) { // Run mode never asks the service
                     apply_results(h, res);
                 }
             }
@@ -930,7 +927,12 @@ fn measure(p: &std::path::Path) -> (u64, u64) {
 /// symlinks are removed as links (what they point to is never touched). Returns what could not be removed.
 fn wipe(p: &std::path::Path, failed: &mut Vec<String>) {
     use std::os::windows::fs::MetadataExt;
-    let Ok(m) = fs::symlink_metadata(p) else { return }; // already gone
+    let m = match fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, // already gone
+        // access denied and the like: the file may well still be there, and its registry references must not be removed
+        Err(e) => return failed.push(format!("{}  ({})", p.display(), e.kind())),
+    };
     let attrs = m.file_attributes();
     let (dir, link) = (attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0);
     let before = failed.len();
@@ -1413,7 +1415,6 @@ unsafe fn fill(dc: HDC, l: i32, t: i32, r: i32, b: i32, c: Rgb) {
 }
 
 unsafe fn round_rect(g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgb) {
-    let r = if style().square() { 0.5 } else { r }; // a hair of a radius: zero-size arcs would drop the whole shape
     let mut path: *mut GpPath = null_mut();
     GdipCreatePath(FillModeAlternate, &mut path);
     let d = r * 2.0;

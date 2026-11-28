@@ -80,10 +80,18 @@ pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
+/// Only the `update` command (the developer path: the user asked for it by name) reads `payload\`. Any other run, a double-clicked
+/// installer included, uses the embedded copies: a normal user can create `payload\` next to an installer sitting in a folder they
+/// own, and the elevated installer would copy and run what is in it.
+pub(crate) static USE_DISK_PAYLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
 /// target\release layout) wins over the embedded copy. Trust level = the launcher exe's own folder. Two levels up only from
 /// target\release: from C:\Program Files\WinRust it would be C:\payload, which any user may create.
 pub(crate) fn disk_payload() -> Option<PathBuf> {
+    if !USE_DISK_PAYLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     let exe = env::current_exe().ok()?;
     let d = exe.parent()?;
     [Some(d.join("payload")), d.ends_with(r"target\release").then(|| d.join(r"..\..\payload"))].into_iter().flatten().find(|p| p.is_dir())
@@ -164,7 +172,18 @@ pub(crate) fn rollback() -> Result<String, String> {
     WARN.lock().unwrap().clear();
     init_soft();
     // reverse install order: rust-explorer (which switched Explorer off) goes before topbar, else the session is left with no panel and no shell
-    let errs: Vec<String> = PLUGINS.iter().rev().filter(|p| (p.installed)()).filter_map(|p| p.actions.and_then(|a| a.1().err().map(|e| format!("{}: {e}", p.name)))).collect();
+    // If rust-explorer cannot be removed, Explorer may still be switched off: topbar stays, it is the session's only bar then.
+    let (mut errs, mut explorer_left): (Vec<String>, bool) = (Vec::new(), false);
+    for p in PLUGINS.iter().rev().filter(|p| (p.installed)()) {
+        if explorer_left && p.name == "topbar" {
+            errs.push(format!("{}: {}", p.name, t!("не удалён: rust-explorer ещё установлен", "kept: rust-explorer is still installed", ja: "削除していません: rust-explorer がまだインストールされています", pt: "mantido: o rust-explorer ainda está instalado", zh: "已保留：rust-explorer 仍已安装")));
+        } else if let Some((_, uninst)) = p.actions
+            && let Err(e) = uninst()
+        {
+            explorer_left |= p.name == RUST_EXPLORER;
+            errs.push(format!("{}: {e}", p.name));
+        }
+    }
     updater_sync(); // nothing left: the update task and the installer copy go too
     let warnings = WARN.lock().unwrap().join(" | ");
     let note = if warnings.is_empty() { "" } else {

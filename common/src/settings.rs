@@ -179,28 +179,76 @@ pub fn explorer_lent() -> bool {
     true
 }
 
-fn run(uri: &str) {
-    kill_stale();
-    let mut started = false;
-    let mut lent = std::ptr::null_mut();
-    if !explorer_shell() {
-        lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
-        // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
-        proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
-        // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
-        // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
-        proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
-        mark_autostart_done();
-        let _ = proc::start_shell_explorer();
-        wait(200, explorer_shell);
-        // the shell window appears before the immersive shell services behind it are up
-        wait(150, explorer_tray);
-        sleep(Duration::from_secs(1));
-        started = true;
+/// The registered message the bar gets when Explorer is lent (it gives up the taskman role at once, see `tell_bar`).
+pub const LEND_MSG: &str = "WinRust-ExplorerLend";
+
+/// Tells the bar Explorer is being lent, and waits until it has handled it (a second at most: a bar that hangs is not waited for).
+fn tell_bar() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+    // SAFETY: plain window lookups and a message with no pointers.
+    unsafe {
+        let bar = FindWindowW(w("topbar").as_ptr(), std::ptr::null());
+        if !bar.is_null() {
+            let mut r = 0usize;
+            SendMessageTimeoutW(bar, RegisterWindowMessageW(w(LEND_MSG).as_ptr()), 1, 0, SMTO_ABORTIFHUNG, 1000, &mut r);
+        }
     }
+}
+
+/// (runs in progress in this process, the marker handle of the Explorer that was started for them, 0: none). Launches that
+/// overlap share the one Explorer, and the last one to finish ends it: one that ended it under another's open page would kill
+/// that page. (Another process's launches are not counted: the named marker only tells them Explorer is lent.)
+static STATE: std::sync::Mutex<(u32, usize)> = std::sync::Mutex::new((0, 0));
+
+fn run(uri: &str) {
+    let started = {
+        // under the lock, so a launch that comes while another one is starting Explorer waits for it, and sees it
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        // another process (the bar, reshell) already lends Explorer: its marker exists and is not ours. Not ours to kill or
+        // start anything for: only wait for its Explorer and open the page through it
+        let other = st.1 == 0 && explorer_lent();
+        if st.0 == 0 && !other {
+            kill_stale(); // not while another launch's page may still be on its splash
+        }
+        st.0 += 1;
+        if other {
+            wait(200, explorer_shell);
+        } else if st.1 == 0 && !explorer_shell() {
+            // the marker is also the lock of the whole lend, across processes: whoever creates it does the work. One that finds it
+            // there (a race between two processes, ERROR_ALREADY_EXISTS) or cannot open it (an elevated owner's, access denied)
+            // did not win it
+            let (h, err) = unsafe {
+                let h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr());
+                (h, windows_sys::Win32::Foundation::GetLastError())
+            };
+            if h.is_null() || err == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
+                if !h.is_null() {
+                    unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+                }
+                wait(200, explorer_shell);
+            } else {
+                st.1 = h as usize;
+                // the bar holds the taskman role (Explorer's taskbar's) while Explorer is away: Explorer must get it, or it starts without
+                // its shell services and every Store app it opens, Settings first, stays cloaked. Told now, it lets go before Explorer starts.
+                tell_bar();
+                // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
+                proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
+                // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
+                // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
+                proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
+                mark_autostart_done();
+                let _ = proc::start_shell_explorer();
+                wait(200, explorer_shell);
+                // the shell window appears before the immersive shell services behind it are up
+                wait(150, explorer_tray);
+                sleep(Duration::from_secs(1));
+            }
+        }
+        st.1 != 0 // the Explorer of this process's launches (this one's or an earlier one's): it ends with the last
+    };
     // through explorer.exe: the page opens with the user's normal token even when this process is elevated
     for _ in 0..2 {
-        let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
+        let _ = Command::new(proc::system_explorer()).arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
         sleep(Duration::from_secs(1));
         raise();
@@ -230,15 +278,27 @@ fn run(uri: &str) {
             shown |= on_screen;
             bad = if !enrolling && (any_hung() || (shown && !on_screen)) { bad + 1 } else { 0 };
         }
+    }
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    st.0 -= 1;
+    if st.0 == 0 && st.1 != 0 {
         kill_stale();
         proc::kill_shell_explorers();
         let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
-        if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
-            let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        // an elevated host (the bar runs elevated) would give the desktop its admin rights, and every app opened from it, and
+        // Windows blocks drag and drop between those and normal windows: rs-shell brings it back with normal rights within
+        // seconds once the lend is over (overlay_watch). With no rs-shell to do that, it is started here with the user's own
+        // token (spawn_as_user); if that cannot be had nothing is started rather than an elevated desktop.
+        let rs_shell = !proc::pids("rs-shell.exe").is_empty();
+        if rx.is_file() && !(proc::elevated() && rs_shell) && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
+            if proc::elevated() {
+                let _ = proc::spawn_as_user(&rx, &["--desktop".to_string()]);
+            } else {
+                let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            }
         }
-    }
-    if !lent.is_null() {
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(lent) };
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(st.1 as _) };
+        st.1 = 0;
     }
 }
 
@@ -248,13 +308,19 @@ fn own_page(uri: &str) -> Option<&'static str> {
     match uri.trim().to_ascii_lowercase().as_str() {
         "ms-settings:" | "ms-settings:display" | "ms-settings:nightlight" => Some("display"),
         "ms-settings:sound" => Some("sound"),
-        "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some("personalization"),
+        "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" | "ms-settings:personalization-background" => Some("personalization"),
         "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some("power"),
         "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" => Some("network"),
         "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some("bluetooth"),
         "ms-settings:appsfeatures" => Some("apps"),
+        "ms-settings:defaultapps" => Some("defaultapps"),
+        "ms-settings:notifications" => Some("notification"),
+        "ms-settings:privacy" | "ms-settings:privacy-webcam" | "ms-settings:privacy-microphone" | "ms-settings:privacy-location" => Some("privacy"),
+        "ms-settings:keyboard" | "ms-settings:mousetouchpad" | "ms-settings:typing" => Some("keyboard"),
+        "ms-settings:dateandtime" | "ms-settings:regionformatting" => Some("dateandtime"),
         "ms-settings:windowsupdate" => Some("update"),
-        "ms-settings:about" => Some("about"),
+        // the account page: WinRust Settings has none, About shows this PC and its name (Windows' own page needs Explorer lent)
+        "ms-settings:about" | "ms-settings:yourinfo" => Some("about"),
         _ => None,
     }
 }
@@ -268,11 +334,16 @@ fn own_exe() -> Option<std::path::PathBuf> {
 
 /// A second call while the first still waits is harmless.
 pub fn open(uri: &str) {
-    if let (Some(page), Some(exe)) = (own_page(uri), own_exe()) {
-        if Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
-            return;
-        }
+    if let (Some(page), Some(exe)) = (own_page(uri), own_exe())
+        && Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
+        return;
     }
+    open_windows(uri);
+}
+
+/// Windows' own Settings page, never WinRust Settings: for a WinRust Settings page that sends the user on to Windows (Default
+/// apps for links and email, Windows Update's advanced options). Explorer is lent for as long as that page is open.
+pub fn open_windows(uri: &str) {
     let uri = uri.to_string();
     std::thread::spawn(move || run(&uri)); // shortcut: dies with the host process, which is long-lived (reshell, topbar)
 }
@@ -298,11 +369,17 @@ mod tests {
         assert_eq!(own_page("ms-settings:themes"), Some("personalization"));
         assert_eq!(own_page("ms-settings:powersleep"), Some("power"));
         assert_eq!(own_page("ms-settings:network-status"), Some("network"));
-        assert_eq!(own_page("ms-settings:personalization-background"), None);
+        assert_eq!(own_page("ms-settings:personalization-background"), Some("personalization"), "the wallpaper grid is ours now");
         assert_eq!(own_page("ms-settings:network-wifi"), Some("network"));
         assert_eq!(own_page("ms-settings:bluetooth"), Some("bluetooth"));
         assert_eq!(own_page("ms-settings:windowsupdate"), Some("update"));
         assert_eq!(own_page("ms-settings:easeofaccess"), None);
         assert_eq!(own_page("ms-settings:sound; calc"), None);
+        // the pages Settings gained, and the account page Start's name button opens
+        assert_eq!(own_page("ms-settings:privacy-microphone"), Some("privacy"));
+        assert_eq!(own_page("ms-settings:defaultapps"), Some("defaultapps"));
+        assert_eq!(own_page("ms-settings:dateandtime"), Some("dateandtime"));
+        assert_eq!(own_page("ms-settings:yourinfo"), Some("about"));
+        assert_eq!(own_page("ms-settings:defaultapps-browser"), None);
     }
 }

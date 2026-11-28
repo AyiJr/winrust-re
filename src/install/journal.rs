@@ -9,12 +9,22 @@ pub(crate) fn svc_key(name: &str) -> String {
     format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}")
 }
 
-/// A value as the journal stores it: (type, data), DWORD data in decimal. None = no such value.
-pub(crate) fn reg_get(key: &str, name: &str) -> Option<(String, String)> {
-    let o = out("reg", &["query", key, "/v", name]).ok()?;
-    let (ty, d) = i18n::reg::value(&o)?;
-    let d = if ty == "REG_DWORD" { i18n::reg::dword(&o)?.to_string() } else { d.to_string() };
-    Some((ty.to_string(), d))
+/// A value as the journal stores it: (type, data), DWORD data in decimal. Ok(None) = no such value; Err = it is there (or may be)
+/// but cannot be read back faithfully: the journal must never record that as "absent", or the uninstall would delete the original.
+pub(crate) fn reg_get(key: &str, name: &str) -> Result<Option<(String, String)>, String> {
+    let o = match out("reg", &["query", key, "/v", name]) {
+        Ok(o) => o,
+        // reg.exe fails alike for a missing value and one it could not read, in the user's language: the registry itself decides
+        Err(e) => return if i18n::reg::exists(&i18n::reg::user_args(&[key])[0], Some(name)) { Err(e) } else { Ok(None) },
+    };
+    let unreadable = || format!(r"{key}\{name}: the current value could not be read from reg.exe's output");
+    let (ty, d) = i18n::reg::value(&o).ok_or_else(unreadable)?;
+    let d = if ty == "REG_DWORD" { i18n::reg::dword(&o).ok_or_else(unreadable)?.to_string() } else { d.to_string() };
+    // reg.exe prints in the OEM code page, which from_utf8_lossy turns into U+FFFD: writing that back would corrupt the value
+    if d.contains('\u{FFFD}') {
+        return Err(unreadable());
+    }
+    Ok(Some((ty.to_string(), d)))
 }
 
 impl Journal {
@@ -40,8 +50,17 @@ impl Journal {
 
     fn entries(&self) -> Result<Vec<Entry>, String> {
         let path = self.0.display();
-        let text = fs::read_to_string(&self.0).map_err(|e| format!("{path}: {e}"))?;
-        i18n::journal::parse_all(&text)
+        let mut text = fs::read_to_string(&self.0).map_err(|e| format!("{path}: {e}"))?;
+        // a torn last line (a cut while it was written: its change was never made) goes to <journal>.bad, so that it neither blocks
+        // the restore of the lines before it nor gets glued to the next one appended
+        if let Ok((_, Some(tail))) = i18n::journal::split_torn_tail(&text) {
+            let (tail, keep) = (tail.to_string(), text.len() - tail.len());
+            let bad = self.0.with_extension("txt.bad");
+            let kept = fs::OpenOptions::new().create(true).append(true).open(&bad).and_then(|mut f| writeln!(f, "{tail}").and_then(|_| f.sync_all()));
+            kept.and_then(|_| fs::write(&self.0, &text[..keep])).map_err(|e| format!("{path}: {e}"))?;
+            log(&format!("journal {path}: an incomplete last line was set aside in {}", bad.display()));
+            text.truncate(keep);
+        }        i18n::journal::parse_all(&text)
             .map_err(|line| tf!("{path}: повреждена строка журнала {line}", "{path}: invalid journal record on line {line}", ja: "{path}: {line} 行目のジャーナル レコードが無効です", pt: "{path}: registro de diário inválido na linha {line}", zh: "{path}：第 {line} 行的日志记录无效"))
     }
 
@@ -56,7 +75,7 @@ impl Journal {
     }
 
     pub(crate) fn set_reg(&self, key: &str, name: &str, ty: &str, data: &str) -> Result<(), String> {
-        self.record(Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name) })?;
+        self.record(Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name)? })?;
         run("reg", &["add", key, "/v", name, "/t", ty, "/d", data, "/f"])
     }
 
@@ -82,7 +101,7 @@ impl Journal {
 fn restore(e: &Entry) -> Result<(), String> {
     match e {
         // the change itself may have failed: a value that is not there is already restored
-        Entry::Reg { key, name, old: None } => run("reg", &["delete", key, "/v", name, "/f"]).or_else(|e| if reg_get(key, name).is_none() { Ok(()) } else { Err(e) }),
+        Entry::Reg { key, name, old: None } => run("reg", &["delete", key, "/v", name, "/f"]).or_else(|e| if matches!(reg_get(key, name), Ok(None)) { Ok(()) } else { Err(e) }),
         Entry::Reg { key, name, old: Some((ty, d)) } => run("reg", &["add", key, "/v", name, "/t", ty, "/d", d, "/f"]),
         // stripped builds may have lost the service since: nothing to restore
         Entry::Svc { name, mode } => run("sc.exe", &["config", name, "start=", mode]).or_else(|e| if run("sc.exe", &["query", name]).is_err() { Ok(()) } else { Err(e) }),

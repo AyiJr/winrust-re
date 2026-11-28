@@ -64,6 +64,10 @@ unsafe fn set_text(bar: HWND, s: &str) -> bool {
         return false;
     }
     let p = GlobalLock(g) as *mut u16;
+    if p.is_null() {
+        GlobalFree(g); // out of memory: a write through null would end the bar
+        return false;
+    }
     std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
     GlobalUnlock(g);
     if OpenClipboard(bar) == 0 {

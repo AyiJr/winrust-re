@@ -1,198 +1,256 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="140"></p>
+<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
 <h1 align="center">WinRust</h1>
 
-<p align="center"><b>Your Windows, minus the bloat.</b><br>The taskbar, File Explorer, file search and Task Manager rebuilt in Rust: native, tiny and fast.</p>
+<p align="center"><b>The Windows shell, rebuilt in Rust.</b><br>
+The taskbar, Start, the file manager, Settings, Task Manager and search as small native programs drawn on the GPU.<br>
+<sub>RE edition · Obsidian design</sub></p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ Download WinRust.exe</b></a> ·
+  <img alt="Windows 10 and 11, x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0f172a?logo=windows&logoColor=white">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024%20edition-0f172a?logo=rust&logoColor=white">
+  <img alt="Direct2D and DirectComposition" src="https://img.shields.io/badge/drawn%20with-Direct2D%20%C2%B7%20DirectComposition-0f172a">
+  <img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-0f172a">
+</p>
+
+<p align="center">
+  <a href="https://github.com/limeflash/winrust-re/releases/latest"><b>Download</b></a> ·
   <a href="#install">Install</a> ·
-  <a href="#what-gets-installed">What's inside</a> ·
-  <a href="#community">Community</a>
+  <a href="#a-tour">Tour</a> ·
+  <a href="#how-its-built">How it's built</a> ·
+  <a href="#numbers">Numbers</a> ·
+  <a href="#for-developers">Developers</a>
 </p>
 
 <p align="center">English | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a></p>
 
-![The WinRust bar with its settings menu, Ruby theme](docs/screenshots/taskbar.webp)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.webp">
+  <img alt="The file manager and Task Manager over the floating bar, in the Obsidian design" src="docs/screenshots/hero.webp">
+</picture>
 
-> **Read this first.** WinRust turns off Windows Search, hides the taskbar and can turn off Explorer as the shell. The exe is not code-signed, so SmartScreen will warn you. A restore point is created before install, but try it on a spare machine or a VM first.
+<p align="center"><sub>Every picture on this page was drawn by the programs themselves, headless, from their demo data (<code>--render</code>, <a href="scripts/readme-shots.py">scripts/readme-shots.py</a>). They follow your GitHub theme.</sub></p>
 
-## Why WinRust
+> [!WARNING]
+> WinRust turns off Windows Search, hides the taskbar and can take Explorer's place as the shell. The exe is not code-signed, so SmartScreen will warn you. A restore point is made before install and every change is undone on uninstall, but try it on a spare machine or a VM first.
 
-- **Fast.** A folder window opens in 60 ms instead of 420 ms, a search over the whole C: drive takes 45 ms ([measurements](#benchmark)).
-- **Light.** The whole shell takes 46 MB of memory, explorer.exe took 366 MB.
-- **Native.** Small Win32 programs: no .NET, no Electron.
-- **Reversible.** Every value is saved before it is changed and put back on uninstall. One button removes everything.
-- **Yours.** Eight styles (Ruby, Terminal, Floating dock, Windows 98 and more), any colour, the bar on any edge, English, Русский, 日本語 or Português.
+## What you get
 
-## See it
+| | Program | What it is | What it replaces |
+|---|---|---|---|
+| ▣ | **topbar** | The bar on every monitor, with Start and search, quick settings, a notification centre, the calendar, Task view and virtual desktops, jump lists, window previews, Alt+Tab and Win+X, a screenshot and screen-recording tool | The taskbar and its flyouts |
+| ▤ | **rust-explorer** | A file manager with tabs, a preview pane and its own copier and ZIP engine; it also draws the desktop | File Explorer, optionally as the shell |
+| ⚙ | **rust-settings** | Display, sound, power, network, Bluetooth, apps, default apps, notifications, privacy, keyboard and mouse, date and time, personalization, Windows Update | Windows Settings for those pages |
+| ◔ | **rtaskmgr** | Processes, performance, app history, startup, users, details, services, plus Speed (game and work profiles) and What's slow | Task Manager (Ctrl+Shift+Esc) |
+| ⌕ | **rust-search** | Search over every NTFS drive in milliseconds, Alt+Space | Windows Search |
+| ▦ | **WinRust Disk** | A disk-usage map read straight from the MFT | — |
+| ◐ | **Photo viewer** | A fast viewer with EXIF rotation, offered in "Open with" | — |
+| ⬇ | **The installer** | One exe: Express or Custom, five languages, signed updates, one button to undo everything | — |
 
-| Run (Win+R) | File manager |
-|---|---|
-| ![Run box with recent commands](docs/screenshots/run.webp) | ![rust-explorer, Ruby theme](docs/screenshots/explorer.webp) |
+Also in the box: **rs-shell** (keeps the session alive when Explorer is not the shell), **reshell** (desktop hotkeys and a watchdog that brings the taskbar back if the bar dies), **rs-du** (disk cleaner with a 30-day quarantine) and, command line only, **debloat** (telemetry, Copilot, Recall, ads, reversible) and **purge** (removes bundled Store apps; irreversible, lists first). A terminal is on its way: its VT core and ConPTY layer are done and tested.
 
-**Task Manager** (Russian UI)
+## A tour
 
-![Task Manager](docs/screenshots/task-manager.webp)
+<table>
+<tr>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/explorer-light.webp"><img alt="File manager" src="docs/screenshots/explorer.webp"></picture>
+<p><b>File manager.</b> Tabs, a preview pane, drives with their free space, mapped network drives. "Show in folder" from any program picks and centres the file, a refresh keeps your scroll and selection, a <code>.zip</code> opens like a folder.</p>
+</td>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-light.webp"><img alt="Task Manager" src="docs/screenshots/taskmgr.webp"></picture>
+<p><b>Task Manager.</b> Processes grouped by app with CPU, memory, disk, network and GPU, efficiency mode, end task tree; Performance, App history, Startup apps with the boot delay each one caused, Users, Details, Services.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.webp"><img alt="Settings, Display" src="docs/screenshots/settings.webp"></picture>
+<p><b>Settings.</b> Resolution, refresh rate, scale, HDR and the arrangement of several displays by dragging; every change of mode is confirmed and goes back by itself after 15 seconds.</p>
+</td>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-network-light.webp"><img alt="Settings, Network" src="docs/screenshots/settings-network.webp"></picture>
+<p><b>Network.</b> Wi-Fi on every adapter (password or 802.1X), Ethernet with its addresses, VPN and proxy, airplane mode, all through documented Win32 APIs, nothing run as a command.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-speed-light.webp"><img alt="Task Manager, Speed" src="docs/screenshots/taskmgr-speed.webp"></picture>
+<p><b>Speed.</b> Game and Work profiles that stop background services and start them again (while Game is on, background programs that keep a core busy get efficiency mode), clearing the standby memory, less background work, faster NTFS, an ad-blocking hosts file, VBS off for games (asks first). Every switch is opt-in and undone on uninstall.</p>
+</td>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/disk-light.webp"><img alt="WinRust Disk" src="docs/screenshots/disk.webp"></picture>
+<p><b>WinRust Disk.</b> A treemap of the whole drive in seconds, read from the MFT; delete with a check that refuses system folders.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/photos-light.webp"><img alt="Photo viewer" src="docs/screenshots/photos.webp"></picture>
+<p><b>Photo viewer.</b> Opens in about 47 ms, the picture decoding while the window is still being made; the film strip, details and "Set as wallpaper".</p>
+</td>
+<td valign="top">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/installer-light.webp"><img alt="Installer" src="docs/screenshots/installer.webp"></picture>
+<p><b>Installer.</b> Pick components with a live preview of each; Express installs the safe set and leaves Explorer in place.</p>
+</td>
+</tr>
+</table>
+
+## Make it yours
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/bar-shapes-light.webp">
+  <img alt="The bar's three shapes: Classic, Floating and Dock" src="docs/screenshots/bar-shapes.webp">
+</picture>
+
+- **Three shapes:** Classic (edge to edge), Floating (inset, rounded, with a shadow), Dock (a centred pill as wide as its buttons).
+- **Light, Dark or Auto** (follows Windows), five accents (blue, teal, lilac, amber, rose) or any colour you pick, the bar's opacity, and templates that save a whole look.
+- **The bar where you want it:** bottom, left or right edge; three sizes; auto-hide; buttons at the left end like Windows 10 or Start alone in the far left corner; pinned buttons reorder by dragging; a bar on every monitor, each showing that monitor's windows or all of them; Ctrl+Alt+T tiles the open windows.
+- **Animations** full, reduced or off. **Languages:** English, Русский, 日本語, Português (Brasil), 简体中文, switched live.
+
+Everything is behind the gear at the left end of the bar.
+
+## How it's built
+
+The decisions that make WinRust what it is, and why.
+
+1. **One drawing layer for every program.** `ui/` (`winrust-ui`) is our own: Direct2D and DirectWrite for drawing, DirectComposition for the bar and its panels, its own window frame (16 px corners, shadow, Snap layouts hit-testing), widgets (text field, list, scroll, overlay) whose logic lives in models tested without a window. No .NET, no WebView, no Electron; each app starts in tens of milliseconds.
+2. **A picture you can test.** Every window can draw itself into a PNG with no window (`--render`), go through all of its states in both themes and two scales (`--render-all`), check itself against the live path (`--selftest`) and time its frames (`--bench`). The installer and the file manager run their whole message flow in unit tests against a fake backend. The pictures above come from that path.
+3. **A shell without Explorer.** With rust-explorer as the shell, `rs-shell` keeps the session: the desktop, the autostart programs, the hand-over at sign-in. Some Windows pages are Store apps that only open while Explorer is the shell; for those, Explorer is *lent* for as long as the page is open, with the user's normal token, and the bar hands it the shell's "taskman" role first. Without that hand-over Windows keeps the page's window cloaked, invisible but running.
+4. **Normal rights for what you start.** The bar may run elevated; what it starts gets the session's own token (a normal-rights parent process), so your apps never inherit administrator rights.
+5. **Events, not polling.** The bar follows WinEvent hooks instead of listing windows on a timer; folders are watched; frames are paced by the compositor at the monitor's refresh rate and nothing is drawn while nothing changes. When Explorer is briefly there at sign-in, the bar hides its taskbars on every monitor without fighting them for the screen.
+6. **Fast where it counts.** rust-search reads the NTFS Master File Table directly and keeps up through the USN change journal. The file manager has its own copier (parallel on SSDs, unbuffered for big files, sources removed only after everything arrived) and its own ZIP engine (deflate on all cores) and 7z extraction.
+7. **Everything can be undone.** Each original value is saved before it is changed and put back on uninstall; a restore that fails keeps its backups for a retry instead of throwing them away; if the bar dies, reshell brings the taskbar back. Updates are a manifest signed with ed25519 plus a SHA-256 for every file, never older than what is installed.
+8. **Every monitor, every DPI.** One bar per monitor, per-monitor DPI awareness (v2), desktop icons and drops on every monitor.
+
+```mermaid
+flowchart LR
+  installer["plugin-launcher.exe<br/>installer · updater · undo journal"]
+  subgraph shell["The shell"]
+    bar["topbar<br/>bar · Start · panels"]
+    rsshell["rs-shell<br/>session keeper"]
+    reshell["reshell<br/>hotkeys · watchdog"]
+    explorer["rust-explorer<br/>file manager · desktop"]
+  end
+  subgraph apps["Apps"]
+    settings["rust-settings"]
+    taskmgr["rtaskmgr"]
+    search["rust-search<br/>rs · rs-launcher"]
+    disk["WinRust Disk"]
+    photos["Photo viewer"]
+  end
+  ui[("winrust-ui<br/>Direct2D · DirectComposition · widgets")]
+  common[("winrust-common<br/>languages · styles · registry · processes · MFT")]
+  installer -- "installs, saves the originals" --> shell
+  installer --> apps
+  reshell -- "brings the taskbar back" --> bar
+  rsshell -- "keeps the desktop, lends Explorer" --> explorer
+  shell --> ui
+  apps --> ui
+  shell --> common
+  apps --> common
+```
+
+## Numbers
+
+One machine (Windows 11, Ryzen laptop, NTFS SSD); orders of magnitude, not lab results.
+
+| What | Windows | WinRust | |
+|---|---|---|---|
+| Find a file anywhere on C: (rust-search vs `dir /s` over one folder) | 8,340 ms | 45 ms | **185× faster** |
+| Copy 5,000 small files, ~160 MB (own copier vs IFileOperation, Explorer's engine) | 16.3 s | 2.3 s | **7× faster** |
+| Pack the same files into a ZIP (vs `Compress-Archive`) | 48.4 s | 0.75 s | **64× faster** |
+| Copy one 1 GB file | 0.58 s | 0.60 s | the same |
+| File manager exe | 3,280 KB (explorer.exe) | 1,870 KB | 43% smaller |
+| Task Manager exe | 5,791 KB (Taskmgr.exe) | 1,718 KB | 70% smaller |
+| File manager, private memory while running | | 6 MB | |
+
+The search, copy and ZIP figures were measured with the same engines before the Obsidian redesign (`cargo test -p rust-explorer --release bench -- --ignored` for the copier and ZIP); the search reads a ready-made MFT index that costs about 50 MB of memory, while `dir` walks the disk. Exe sizes are of the current build. The memory and idle CPU of the new GPU-drawn bar are being measured again and will be published here.
 
 ## Install
 
-1. Download `WinRust.exe` from the [latest release](https://github.com/Lemxy/WinRust/releases/latest) (Windows 10/11, x64).
+1. Download `WinRust.exe` from the [latest release](https://github.com/limeflash/winrust-re/releases/latest) (Windows 10/11, x64), or [build it](#build).
 2. Run it as administrator.
-3. Pick **Express (recommended)** and press **Install**: search, Task Manager, the bar, Settings, disk analysis and the photo viewer, nothing removed and Explorer left in place. Or pick **Custom (advanced)** to tick the components yourself, including `rust-explorer` (replaces the Windows Explorer shell; also the **Replace Explorer** switch behind the gear on the topbar row) and the extras. They are installed in the right order; one that fails or is skipped does not stop the others, and the last page lists each component with its result.
+3. Pick **Express (recommended)**: search, Task Manager, the bar, Settings, Disk and the photo viewer, with Explorer left in place. Or **Custom** to choose, including rust-explorer as the shell. Components are installed in the right order; one that fails does not stop the others, and the last page lists each with its result.
 
-Windows Search is optional: on a stripped Windows (for example a debloated LTSC image without the Windows Search service) that step is skipped with a warning instead of failing the install.
+If UAC asks for another administrator's password, the per-user settings still go to the user who is signed in; if the installer cannot tell who that is, it stops before changing anything. Windows Search missing (a stripped LTSC image) is a warning, not an error.
 
-If UAC asks for **another administrator's** password, the per-user settings (startup entries, scheduled tasks, PowerShell profile, search permissions) still go to the user who is signed in, not to the administrator you typed. If the installer cannot tell who that is, it stops before changing anything.
-
-**Automatic updates:** after the first install, a `WinRust-update` scheduled task (runs as SYSTEM, no UAC prompt) checks the latest release at boot and once a day. It downloads the new `WinRust.exe` (and any program a release ships on its own), checks each file against a manifest signed with the project's key (a tampered or unsigned release is refused); the new `WinRust.exe` then replaces the installed programs that differ from the ones it carries. Only files that are already installed are replaced. A running program switches to the new version the next time it starts (sign-in or reboot). Log: `%ProgramData%\plugin-launcher\install.log` (`autoupdate:` lines). To turn it off, disable the `WinRust-update` task in Task Scheduler; **Remove WinRust** deletes it.
-
-**Manual update:** download the new `WinRust.exe` from the releases page, run it as administrator and press **Update** on the Express card (it reinstalls what is installed and adds what is missing), or use Custom. An existing `rust-explorer` stays ticked. Your settings and the saved original Windows values stay.
-
-The installer is in English. Its corner holds a language drop-down — English, Русский, 日本語, Português (Brasil), 简体中文; the same list sits behind the gear on the bar (**Bar settings → Language**), and rust-settings has it on its Personalization page (**Interface language**). The choice is stored in `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`); the program you switch in repaints at once, the other programs read it when they start, so restart them (or sign out) after a change.
+**Updates.** A `WinRust-update` scheduled task checks this repository's latest release at boot and once a day, verifies the signed manifest and every file's hash, and refuses anything older than what is installed. A running program switches to the new version the next time it starts. Log: `%ProgramData%\plugin-launcher\install.log`. To turn it off, disable the task; **Remove all** deletes it. To update by hand, run a newer `WinRust.exe` and press **Update**.
 
 ## Remove
 
-- **Remove WinRust** on the installer's first page undoes everything: Windows Search, the taskbar, Explorer and the services come back.
-- Without the installer (for example, antivirus deleted it): **Settings → Apps → Installed apps → WinRust → Uninstall** does the same as Remove WinRust.
-- One plugin at a time: `plugin-launcher uninstall <plugin>` (see [Command line](#command-line)).
-- **If the screen is left without a taskbar or desktop:** press Ctrl+Alt+Del → Task Manager → Run new task → `explorer.exe`, then run the installer and press Remove WinRust.
+- **Remove all** in the installer undoes everything: Windows Search, the taskbar, Explorer and the services come back.
+- Without the installer: **Settings → Apps → Installed apps → WinRust → Uninstall** does the same.
+- One component: `plugin-launcher uninstall <name>`.
+- **Left without a taskbar or a desktop?** Ctrl+Alt+Del → Task Manager → Run new task → `explorer.exe`, then run the installer and press Remove all.
 
-On uninstall, `rust-explorer` restores the service startup values and the svchost grouping threshold saved before installation. Older installs without those backups keep their current values and report a warning.
+## What it changes in Windows
 
-## What gets installed
-
-| Plugin | What you get | What it changes in Windows |
-|---|---|---|
-| **rust-search** | File search over all NTFS drives, Alt+Space. With topbar, Win+R opens its Run mode: history, folder completion (Tab), Ctrl+Shift+Enter runs as administrator | Disables the Windows Search service, blocks SearchHost.exe, hides the taskbar search box |
-| **rtaskmgr-win32** | Task Manager (Ctrl+Shift+Esc opens it) | `taskmgr.exe` is redirected to it (the system file is untouched). Also installs the **rs-du** disk cleaner. The **Speed** page has opt-in, reversible switches: Game / Work profiles (stop background services, close launchers or sync apps, start them again), clear the memory standby cache (now, or automatically while topbar runs), block the Windows Start menu, widgets and Phone Link processes, one weekly `winget upgrade` instead of third-party updaters, Defender exclusions for build caches and game libraries, faster NTFS (no last-access times, no 8.3 names), an ad-blocking hosts file. **Startup** also lists logon/boot tasks and third-party auto-start services, with how much each slowed the last boots (Windows' own boot log). **What's slow** shows driver time (DPC/interrupts), hung windows, slow disk and boot times. Uninstall turns all of it back |
-| **topbar** | A Windows 11-style bottom bar: windows, clock, volume, menus | Hides the stock taskbar. Also installs **reshell** (hotkeys: Win+Ctrl+1/2/3 and Win+\` switch desktops (Win+1..9 open the bar's app buttons), Win+D shows the desktop, Win+I opens Settings, Win+E the file manager; brings the taskbar back if the bar dies), **rs-du**, and a block in your PowerShell profile (`zoxide`, `grep`=rg, `ll`=eza, `cat`=bat; does nothing if they are missing). The gear menu has short pages: Theme, Colors and transparency (any colour of the bar and the WinRust windows, the bar's opacity), Templates (save your own looks and switch between them), the bar (bottom / left / right edge, size, auto-hide, buttons at the left end like Windows 10) and Reset everything to defaults |
-| **rust-explorer** | A file manager with tabs, and the desktop | Folders and drives open in it; **Explorer stops being the shell** (comes back by itself if topbar fails). On fresh installs, adjusts the startup settings of InventorySvc, lfsvc and DoSvc, and the svchost grouping threshold, when their values can be backed up. Its own copier (several files at once on SSDs, unbuffered for big files, progress in the status line) and right-click **Compress to ZIP** (all cores) / **Extract here** (ZIP and 7z), our own ZIP engine; a `.zip` opens like a folder (browse, copy out, open files from it). "Show in folder" from other programs selects the file (for the common folders: Downloads, Documents, Desktop, Pictures, Music, Videos and pinned ones, also when no window is open); the mouse back / forward buttons work; right click the desktop to hide its icons. Requires topbar |
-| **wiztree** | A disk-usage map ("WinRust Disk" in Start) | Nothing, apart from the file and a shortcut |
-| **photoview** | A fast photo viewer | Adds it to "Open with" (it does not become the default) |
-| **rust-settings** | Settings in Rust: display (resolution, refresh rate), sound (volume), power plan and drive space, per-app volume and device choice, night light, display arrangement by dragging, network adapters, Wi-Fi on every adapter (password or 802.1X), VPN and proxy, Bluetooth, apps, Windows Update, disk cleanup, theme, about | Nothing, apart from the file and a shortcut. Win+I and the bar menus open this window instead of Windows Settings (only a few rare pages still open the system ones) |
-| **debloat** | Off: telemetry, diagnostics, Copilot, Recall, Start ads, Edge in the background | Services and registry policies; old values are saved and restored on uninstall. **Command line only:** `install debloat --yes` |
-| **purge** | Removes the bundled junk like Tiny11 does: Clipchamp, News, Weather, Xbox overlays, Teams, Cortana, Widgets, Skype and more, plus telemetry tasks | **IRREVERSIBLE, no undo.** Apps are removed for all users and from the image; the Store, Settings, Start and runtimes stay. Run `purge.exe` first: it only lists. **Command line only:** `install purge --yes` (OneDrive and Edge: `purge.exe --apply --onedrive --edge`) |
-| chrome-rs | A browser | Not installable yet |
-
-Every change is reversible: uninstall puts back the values that were there before.
-
-## Styles
-
-The gear at the left end of the bar opens **Bar settings**; a style picked on its **Theme** page applies at once to the bar, the file manager (rust-explorer) and the search window (Alt+Space):
-
-| Style | Look |
+| Component | Changes |
 |---|---|
-| **Normal** | Windows 11 blue, the bar at the bottom |
-| **Terminal** | Green on black, Consolas, square corners |
-| **Floating dock** | A pill-shaped bar in the middle; maximized windows get the whole screen, the dock slides away over them and comes back at the bottom edge |
-| **Tiling** | A thin bar at the top, amber accent, rounded like Normal; "Tile the windows" puts the open windows side by side |
-| **White road** | Light ivory with gold: faint low-poly triangles, some traced in gold, behind the bar, its panels and rust-settings |
-| **Ruby** | Deep garnet with a bright ruby accent: a smooth top-to-bottom gradient with a soft gloss, behind the bar and its panels |
-| **Windows 98** (BETA) | Classic grey with a navy accent, square corners, Tahoma. Colours, corners and font only: no 3D bevels yet |
-| **Windows 7** (BETA) | Aero-like glass blue with white text |
+| rust-search | Turns off the Windows Search service, blocks SearchHost.exe, hides the taskbar's search box |
+| rtaskmgr | `taskmgr.exe` is redirected to it (the system file is untouched); installs rs-du; the Speed page's switches are opt-in and undone on uninstall |
+| topbar | Hides the stock taskbar; installs reshell, rs-du and an optional PowerShell profile block (`zoxide`, `rg`, `eza`, `bat`, idle if missing) |
+| rust-explorer | Folders open in it; Explorer stops being the shell (and comes back if the bar fails); on fresh installs adjusts InventorySvc, lfsvc, DoSvc and the svchost split threshold when their values can be backed up. Requires topbar |
+| rust-settings, Disk, Photo viewer | Nothing but their files, a Start shortcut, and for the viewer an "Open with" entry |
+| debloat (command line) | Services and policies; old values saved and restored on uninstall |
+| purge (command line) | **Irreversible.** Removes the bundled apps for all users and from the image; run `purge.exe` first, it only lists |
 
-The gear menu also sets the bar position (bottom, left or right: a side bar shows icons only and the panels open next to it) and auto-hide.
-
-The choice is stored in `%ProgramData%\WinRust\style.txt`.
-
-## Benchmark
-
-One-off measurements on one machine (Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). Treat them as orders of magnitude, not lab numbers.
-
-| What | Windows | WinRust | Difference |
-|---|---|---|---|
-| File search (rust-search over all of C: vs `dir /s` over one folder) | 8,340 ms | 45 ms | **99.5%** faster |
-| Same vs `Get-ChildItem -Recurse` | 16,200 – 28,600 ms | 45 ms | **99.7–99.8%** faster |
-| Open a folder window (rust-explorer, median of 5 runs) | 420 ms | 60 ms | **86%** faster |
-| Shell memory (topbar + rust-explorer + rs-shell + reshell vs explorer.exe) | 366 MB | 46 MB | **87%** less |
-| Same, plus the search index (53 MB) | 366 MB | 99 MB | **73%** less |
-| File manager binary size (now with ZIP and 7z inside) | 3,280 KB | 1,179 KB | **64%** smaller |
-| Task manager binary size | 5,791 KB | 954 KB | **84%** smaller |
-| Idle CPU of the bar (topbar after optimization, % of one core) | 0.00–0.10% (explorer) | 0.05–0.10% | on par with Explorer |
-| Copy 5,000 small files, ~160 MB (rust-explorer: IFileOperation, Explorer's engine, vs its own copier) | 16.3 s | 2.3 s | **86%** faster (7x) |
-| Copy one 1 GB file (same) | 0.58 s | 0.60 s | equal |
-| Pack the same 5,000 files into ZIP (`Compress-Archive` vs rust-explorer's Compress to ZIP) | 48.4 s | 0.75 s | **98%** faster (64x) |
-
-In short: **64–99% faster or smaller in the size/speed tests, equal on idle CPU and on copying one big file.** Caveats: rs searches a ready-made MFT index (it pays 53 MB of memory for that), while `dir` and PowerShell walk the disk from scratch; explorer.exe was still running with its windows during the test, so the memory gain is slightly overstated; Windows Search and the stock Task Manager were not compared. The copy and ZIP runs (`cargo test -p rust-explorer --release bench -- --ignored`) were single runs on data that was just written, so both sides read from the memory cache; our ZIP was slightly bigger (0.9 MB vs 0.7 MB) because each file is compressed on its own core.
-
-### Background load
-
-The programs that stay running, before and after the event-driven rework of v0.5.7, on the same machine: CPU time used over 60 s of an idle desktop (the process's `TotalProcessorTime`), private memory and open handles. "Before" is the build that was installed just before the rework.
-
-| Program | Idle CPU before | Idle CPU after | Private memory before | after | Handles before | after |
-|---|---|---|---|---|---|---|
-| topbar | 6.3 ms/s (0.63% of a core) | 0.5 ms/s (0.05%) | 9.2 MB | 7.7 MB | 459 | 426 |
-| rs-launcher (Alt+Space, hidden) | 6.3 ms/s (0.63%) | 0 | 12.7 MB | 1.4 MB | 800 | 110 |
-| rs-shell | 2.1 ms/s (0.21%) | 0 | 1.2 MB | 1.3 MB | 95 | 102 |
-| rs (search index service) | 0 | 0.26 ms/s | 59.6 MB | 56.7 MB | 70 | 70 |
-
-What changed: the bar follows window events instead of listing every window twice a second, and draws its background once instead of on every frame; rs-launcher no longer refreshes the whole process list every 2 s; rs-shell stopped starting reg.exe and taking process snapshots. The idle-CPU row of the table above was measured another way, before this work.
-
-## Community
-
-- **Found a bug or want a feature?** [Open an issue](https://github.com/Lemxy/WinRust/issues/new). Say your Windows version and which plugins are installed; if the installer is involved, attach the end of `%ProgramData%\plugin-launcher\install.log`. English or Russian are both fine.
-- **Pull requests are welcome.** One fix or one feature per PR, built and tested (`cargo test --workspace`). Big PRs that mix many changes are hard to review and get closed.
-- **Translations** live in the code: the `t!` / `tf!` macros in `common/`. A new language means adding it there and to every text.
-
----
+Original values live under `HKLM\SOFTWARE\plugin-launcher\<component>`; system files are bypassed, never deleted.
 
 ## For developers
 
-### Layout
 ```
-src/            the installer (plugin-launcher.exe)
-  main.rs         the plugin table PLUGINS: name, texts, install/uninstall pair, icon
-  install/        what each plugin changes and how it is undone (one file per plugin)
-  cli.rs, ui.rs   the command line and the window; both call the same install functions
-common/         winrust-common: language switch (t!/tf!: English, Russian, Japanese, Brazilian Portuguese), UI styles and palettes, reg.exe output parser, NTFS MFT reader
-plugins/        sources of every plugin, each its own crate
-ReShell/        reshell (desktop hotkeys, topbar safety net), ships with topbar
-payload.txt     the exes embedded into the installer, and where the build puts them
-payload/        those exes once built (not in git)
-scripts/        build, update, release
+src/          the installer (plugin-launcher.exe): PLUGINS table, install/ (one file per component), update/, cli.rs, ui/
+common/       winrust-common: languages (t!/tf!), styles and palettes, registry, processes, Settings lending, MFT reader
+ui/           winrust-ui: window host, Direct2D/DirectComposition renderer, widgets, --render/--selftest/--bench
+plugins/      one crate per program: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, wiztree, photoview,
+              rust-search (own workspace), rust-term, rs-du, debloat, purge, chrome-rs (not installable yet)
+ReShell/      reshell: desktop hotkeys and the bar's watchdog
+scripts/      build, update one plugin, release, the README pictures
 ```
-Everything is one cargo workspace (one `Cargo.lock`, every exe in `target\release`). `plugins/rust-search` and `plugins/chrome-rs` build separately because they need `panic = "unwind"` (see `Cargo.toml`).
-
-### Adding a language
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文")` and `tf!(…)` return each text in the current language (without `ja:`/`pt:`/`zh:` those languages show the English one). The languages are the `Lang` enum in `common/src/lib.rs`.
 
 ### Build
-Needs Windows x64, Rust stable (1.85+) with the MSVC toolchain.
+
+Windows x64, Rust 1.100+ with the MSVC toolchain.
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1   # plugins -> payload\ -> target\release\plugin-launcher.exe
+cargo test --workspace --release                                   # and: cd plugins\rust-search; cargo test --release
 ```
-Result: `target\release\plugin-launcher.exe`, with every plugin inside. Close a running installer first. Tests: `cargo test --workspace` (and `cargo test` in `plugins\rust-search`). CI runs the same on every push (`.github/workflows/build.yml`).
 
 | Script | What it does |
 |---|---|
-| `build-all.ps1` | everything: plugins → `payload\` → installer |
-| `build-plugins.ps1` | plugins only → `payload\` (no installer rebuild) |
-| `update-plugin.ps1 <plugin>` | rebuild and reinstall one installed plugin without rebuilding the installer (asks for admin via UAC) |
-| `user-mode.ps1`, `dev-update.ps1` | developer mode: run topbar, rust-explorer, rs-shell and reshell from `%LOCALAPPDATA%` on top of Explorer, swap them without admin |
-| `bench.ps1` | the search and Task Manager benchmark |
-| `publish.ps1`, `release.ps1` | commit and push; GitHub release with `WinRust.exe` |
+| `build-all.ps1` | Everything: plugins, `payload\`, the installer with them inside |
+| `build-plugins.ps1` | Plugins only, into `payload\` |
+| `update-plugin.ps1 <plugin>` | Rebuild and reinstall one installed plugin (asks for admin) |
+| `user-mode.ps1`, `dev-update.ps1` | Run the shell parts from `%LOCALAPPDATA%` on top of Explorer, no admin |
+| `readme-shots.py` | Draw this page's pictures from the built exes |
+| `bench.ps1` | The search and Task Manager benchmark |
 
-### Command line
-From a terminal **with administrator rights**:
+### See a window without running it
+
+```powershell
+target\release\rust-explorer.exe --render out.png state=images light scale=1.5
+target\release\topbar.exe --render-panel out.png calendar width=1440 height=900
+target\release\rtaskmgr-win32.exe --render-all shots\        # every state, dark and light, 1x and 1.5x
+```
+
+### Command line (administrator)
+
 ```
 plugin-launcher list
-plugin-launcher install <plugin>... --yes (one or more names, or `all` for the default components; without --yes it only prints warnings)
-plugin-launcher update <plugin>|all        (reinstall from payload\ next to the exe)
+plugin-launcher install <plugin>... --yes     (or `all`; without --yes it only prints the warnings)
+plugin-launcher update <plugin>|all           (reinstall from payload\ next to the exe: the developer path)
 plugin-launcher uninstall <plugin>
-plugin-launcher rollback --yes           (remove everything)
-plugin-launcher autoupdate               (one update check now: what the WinRust-update task runs)
+plugin-launcher rollback --yes                (remove everything)
+plugin-launcher autoupdate                    (one update check now)
 ```
 
-To include `rust-explorer` in a fresh bulk install, run `plugin-launcher install all rust-explorer --yes`. If `topbar` is already installed, you can install `rust-explorer` on its own.
-Several plugins in one command are installed in the table's order (topbar before rust-explorer); one that fails does not stop the rest. Exit codes: 0 success, 1 error (at least one plugin failed), 2 bad arguments or no `--yes`. With no arguments the window opens. Install log: `%ProgramData%\plugin-launcher\install.log`.
+Exit codes: 0 success, 1 a component failed, 2 bad arguments. Adding a language: the `t!`/`tf!` macros in `common/` and the `Lang` enum. Adding a plugin: a crate in `plugins/`, a line in `payload.txt`, `src/install/<name>.rs` with an install/uninstall pair that saves originals first, an entry in `PLUGINS`.
 
-### Adding a plugin
-1. A crate in `plugins/<name>`, added to `members` in the root `Cargo.toml`.
-2. A line in `payload.txt`.
-3. `src/install/<name>.rs` with an install/uninstall pair (and a `mod` line in `src/install/mod.rs`). Save the original values before changing anything, so uninstall can put them back.
-4. An entry in `PLUGINS` (`src/main.rs`). The window, its height and the command line pick it up on their own.
+## Credits
+
+WinRust:RE is a fork of [**WinRust** by Lemxy](https://github.com/Lemxy/WinRust); the original design, the installer, rust-search, the copier and most of the system work come from there and from its [contributors](CONTRIBUTORS.md). This edition adds the Obsidian redesign on `winrust-ui` and the work described above. Bugs and ideas for this edition: [issues](https://github.com/limeflash/winrust-re/issues).
 
 ## License
 
-Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
+Either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

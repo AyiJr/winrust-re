@@ -1,12 +1,18 @@
 //! topbar: status (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+thread_local! {
+    static EP_ID: RefCell<String> = const { RefCell::new(String::new()) }; // the device `EP` was made for
+}
+
 pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
     EP.with_borrow_mut(|e| {
         if e.is_none() {
             *e = (|| -> windows::core::Result<IAudioEndpointVolume> {
                 let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)
+                let d = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                EP_ID.set(crate::audio::id_of(&d).unwrap_or_default());
+                d.Activate(CLSCTX_ALL, None)
             })()
             .ok();
         }
@@ -14,7 +20,90 @@ pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
     })
 }
 
+/// A playback device came, went or became the default since the volume was last read. Set by the audio service's notification
+/// thread, taken by the bar's tick.
+static DEVICES_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// How many reads since the default output was looked up by hand (the safety net of [`read_volume`]).
+static SINCE_LOOKUP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The notifications of Core Audio are lost when the audio service restarts, so the default is looked up by hand once a minute
+/// of ticks as well.
+const LOOKUP_EVERY: u32 = 60;
+
+thread_local! {
+    /// The enumerator the watcher is registered with, kept for as long as the bar runs; `Some(None)` = registering failed (the
+    /// default output is then looked up on every read, as before the watcher existed).
+    static WATCH: RefCell<Option<Option<(IMMDeviceEnumerator, windows::Win32::Media::Audio::IMMNotificationClient)>>> = const { RefCell::new(None) };
+}
+
+#[windows::core::implement(windows::Win32::Media::Audio::IMMNotificationClient)]
+struct DeviceWatch;
+
+#[allow(non_snake_case)] // the method names of the COM interface
+impl windows::Win32::Media::Audio::IMMNotificationClient_Impl for DeviceWatch_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: windows::Win32::Media::Audio::DEVICE_STATE) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnDefaultDeviceChanged(&self, _: windows::Win32::Media::Audio::EDataFlow, _: windows::Win32::Media::Audio::ERole, _: &PCWSTR) -> windows::core::Result<()> {
+        DEVICES_CHANGED.store(true, Relaxed);
+        Ok(())
+    }
+
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &windows::Win32::Foundation::PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the default output must be looked up on this read: always without notifications, after one, and after `LOOKUP_EVERY`
+/// reads (`since` have passed since the last lookup) in case a notification was lost.
+fn lookup_due(watching: bool, changed: bool, since: u32) -> bool {
+    !watching || changed || since + 1 >= LOOKUP_EVERY
+}
+
+/// Whether Windows tells us when the default output changes (registered on first use, on the bar's thread).
+unsafe fn watching() -> bool {
+    WATCH.with_borrow_mut(|w| {
+        w.get_or_insert_with(|| {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let client: windows::Win32::Media::Audio::IMMNotificationClient = DeviceWatch.into();
+            en.RegisterEndpointNotificationCallback(&client).ok()?;
+            Some((en, client))
+        })
+        .is_some()
+    })
+}
+
 pub(crate) unsafe fn read_volume() {
+    // The default output can change under a working endpoint (headphones, the sound settings, another app): a device that is
+    // still there answers happily for itself, so the default has to be looked at. Asking for it costs ~2 ms of the audio service's
+    // and our time, which as a poll once a second was the largest part of the bar's idle CPU: it is looked at when Windows says
+    // it changed (and once a minute in case that message was lost); without the notifications, on every read.
+    let watch = watching();
+    let changed = DEVICES_CHANGED.swap(false, Relaxed);
+    let since = SINCE_LOOKUP.fetch_add(1, Relaxed);
+    if lookup_due(watch, changed, since) {
+        SINCE_LOOKUP.store(0, Relaxed);
+        let id = (|| -> Option<String> {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            crate::audio::id_of(&en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?)
+        })();
+        if id.is_some_and(|id| EP_ID.with_borrow(|c| *c != id)) {
+            EP.set(None);
+        }
+    }
     let v = endpoint().and_then(|e| Some(((e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32, e.GetMute().ok()?.as_bool())));
     if v.is_none() {
         EP.set(None); // device changed: look the endpoint up again next time
@@ -107,95 +196,33 @@ pub(crate) fn net() -> Link {
     }
 }
 
-/// Wi-Fi arcs lit for a signal of `q` percent: 1..3.
-pub(crate) fn arcs_lit(q: i32) -> i32 {
-    if q >= 67 { 3 } else if q >= 34 { 2 } else { 1 }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// The Wi-Fi symbol drawn with anti-aliased arcs: `lit` of the 3 arcs in `on`, the rest in `off`, centered on (cx, cy),
-/// `s` px tall. `mark`: 0 none, 1 a cross (not connected), 2 an exclamation mark (connected, no internet).
-pub(crate) unsafe fn wifi_glyph(dc: HDC, cx: i32, cy: i32, s: i32, lit: i32, on: u32, off: u32, mark: u8) {
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
-        return;
+    #[test]
+    fn the_default_output_is_looked_up_on_a_notification_and_now_and_then_not_on_every_read() {
+        assert!(!lookup_due(true, false, 0), "nothing happened: the cached endpoint answers");
+        assert!(lookup_due(true, true, 0), "Windows said the default changed");
+        assert!(lookup_due(false, false, 0), "no notifications: every read looks, as it always did");
+        assert!(!lookup_due(true, false, LOOKUP_EVERY - 2));
+        assert!(lookup_due(true, false, LOOKUP_EVERY - 1), "the safety net for a lost notification");
     }
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    let argb = |c: u32| 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
-    let pen = |c: u32, w: f32| {
-        let mut p: *mut GpPen = null_mut();
-        GdipCreatePen1(argb(c), w, UnitPixel, &mut p);
-        GdipSetPenStartCap(p, LineCapRound);
-        GdipSetPenEndCap(p, LineCapRound);
-        p
-    };
-    let (sf, w) = (s as f32, (s as f32 * 0.12).max(1.6));
-    let (bx, by) = (cx as f32, cy as f32 + sf * 0.36); // the point the arcs radiate from
-    for i in 0..3 {
-        let r = sf * (0.30 + 0.25 * i as f32);
-        let p = pen(if i < lit { on } else { off }, w);
-        GdipDrawArc(g, p, bx - r, by - r, 2.0 * r, 2.0 * r, 225.0, 90.0);
-        GdipDeletePen(p);
-    }
-    let mut br: *mut GpSolidFill = null_mut();
-    GdipCreateSolidFill(argb(if lit > 0 { on } else { off }), &mut br);
-    GdipFillEllipse(g, br as *mut GpBrush, bx - w * 0.9, by - w * 0.9, w * 1.8, w * 1.8);
-    GdipDeleteBrush(br as *mut GpBrush);
-    // the mark sits at the lower right, on a cut-out of the background so it stays readable over the arcs
-    let (mx, my, mr) = (bx + sf * 0.42, by - sf * 0.08, sf * 0.26);
-    if mark > 0 {
-        let mut bg: *mut GpSolidFill = null_mut();
-        GdipCreateSolidFill(argb(pal().bg), &mut bg);
-        GdipFillEllipse(g, bg as *mut GpBrush, mx - mr, my - mr, 2.0 * mr, 2.0 * mr);
-        GdipDeleteBrush(bg as *mut GpBrush);
-        let c = if mark == 1 { on } else { WARN };
-        let p = pen(c, (w * 0.8).max(1.4));
-        let d = mr * 0.5;
-        if mark == 1 {
-            GdipDrawLine(g, p, mx - d, my - d, mx + d, my + d);
-            GdipDrawLine(g, p, mx + d, my - d, mx - d, my + d);
-        } else {
-            GdipDrawLine(g, p, mx, my - d * 1.2, mx, my + d * 0.2);
-            GdipDrawLine(g, p, mx, my + d * 0.95, mx, my + d * 1.0);
-        }
-        GdipDeletePen(p);
-    }
-    GdipDeleteGraphics(g);
-}
 
-/// Hover key of the tray chevron's turn.
-pub(crate) const TF_KEY: i32 = -13;
-
-/// A chevron of half-width `s` around (cx, cy), drawn with round line ends; `deg` 0 points up, 180 down.
-pub(crate) unsafe fn chevron(dc: HDC, cx: i32, cy: i32, s: i32, deg: f32, c: u32) {
-    let mut g: *mut GpGraphics = null_mut();
-    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
-        return;
-    }
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    let mut p: *mut GpPen = null_mut();
-    GdipCreatePen1(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), (s as f32 * 0.32).max(1.4), UnitPixel, &mut p);
-    GdipSetPenStartCap(p, LineCapRound);
-    GdipSetPenEndCap(p, LineCapRound);
-    let (sn, cs) = deg.to_radians().sin_cos();
-    let pt = |x: f32, y: f32| (cx as f32 + x * cs - y * sn, cy as f32 + x * sn + y * cs);
-    let (sf, h) = (s as f32, s as f32 * 0.5);
-    let (a, b, d) = (pt(-sf, h), pt(0.0, -h), pt(sf, h));
-    GdipDrawLine(g, p, a.0, a.1, b.0, b.1);
-    GdipDrawLine(g, p, b.0, b.1, d.0, d.1);
-    GdipDeletePen(p);
-    GdipDeleteGraphics(g);
-}
-
-/// The network icon of the bar and the panels, for the current state.
-pub(crate) unsafe fn net_icon(dc: HDC, cx: i32, cy: i32, s: i32, f_glyph: HFONT) {
-    let (on, off) = (pal().text, mix(pal().dim, pal().bg, 0.45));
-    match net() {
-        Link::Wifi(q) => wifi_glyph(dc, cx, cy, s, arcs_lit(q), on, off, 0),
-        Link::NoInternet(q) => wifi_glyph(dc, cx, cy, s, arcs_lit(q), mix(on, pal().bg, 0.3), off, 2),
-        Link::Offline => wifi_glyph(dc, cx, cy, s, 0, on, mix(pal().dim, pal().bg, 0.2), 1),
-        Link::Cable => {
-            SelectObject(dc, f_glyph);
-            text(dc, "\u{E839}", RECT { left: cx - s, top: cy - s, right: cx + s, bottom: cy + s }, on, DT_CENTER);
+    /// The reads between lookups cost tens of microseconds; the lookup itself (`GetDefaultAudioEndpoint`) ~2 ms.
+    #[test]
+    fn a_read_without_a_lookup_leaves_the_volume_as_it_was_read() {
+        // SAFETY: COM for this test's thread; the machine's own default output (none on a box without sound).
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            read_volume();
+            let first = VOL.get();
+            let t = std::time::Instant::now();
+            for _ in 0..(LOOKUP_EVERY - 2) {
+                read_volume();
+            }
+            assert_eq!(VOL.get().0.signum() >= 0, first.0.signum() >= 0, "the same device answers");
+            eprintln!("{} reads without a lookup: {:?}", LOOKUP_EVERY - 2, t.elapsed());
         }
     }
 }

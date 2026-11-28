@@ -3,6 +3,7 @@ mod saver;
 mod watchdog;
 
 fn main() {
+    winrust_common::crash::install("reshell"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let a: Vec<String> = std::env::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["saver", m @ ("on" | "off")] => saver::run(*m == "on"),
@@ -16,6 +17,7 @@ fn main() {
             }
             unsafe { windows_sys::Win32::System::Console::FreeConsole() }; // console exe, but the hook needs no window
             std::thread::spawn(watchdog::run); // brings the taskbar back if topbar dies
+            std::thread::spawn(saver::recover); // a saver left from an earlier session (reboot, crash) is turned off
             hotkeys::run() // no args: started by the launcher/Run key
         }
         _ => {

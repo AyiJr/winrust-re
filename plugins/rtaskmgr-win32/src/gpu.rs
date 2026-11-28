@@ -136,7 +136,7 @@ fn locations() -> Vec<(String, String)> {
             };
             let mut desc = [0u8; 512];
             let (mut bus, mut addr) = ([0u8; 4], [0u8; 4]);
-            if prop(0 /*SPDRP_DEVICEDESC*/, &mut desc) && prop(0x10 /*SPDRP_BUSNUMBER*/, &mut bus) && prop(0x1C /*SPDRP_ADDRESS*/, &mut addr) {
+            if prop(0 /*SPDRP_DEVICEDESC*/, &mut desc) && prop(0x15 /*SPDRP_BUSNUMBER*/, &mut bus) && prop(0x1C /*SPDRP_ADDRESS*/, &mut addr) {
                 let w: Vec<u16> = desc.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
                 let (b, a) = (u32::from_le_bytes(bus), u32::from_le_bytes(addr));
                 out.push((String::from_utf16_lossy(&w), tf!("PCI-шина {b}, устройство {}, функция {}", "PCI bus {b}, device {}, function {}", ja: "PCI バス {b}、デバイス {}、機能 {}", pt: "Barramento PCI {b}, dispositivo {}, função {}", zh: "PCI 总线 {b}，设备 {}，功能 {}", (a >> 16) & 0xFFFF, a & 0xFFFF)));
@@ -208,10 +208,13 @@ mod tests {
             eprintln!("{g:?} temp={:?}", temperature(g.luid));
             assert!(!g.name.is_empty() && g.dx.starts_with("DirectX"), "{g:?}");
         }
-        let nv = a.iter().find(|g| g.vendor == 0x10DE).expect("есть NVIDIA");
-        assert!(nv.dedicated > 4 << 30, "выделенная память: {}", nv.dedicated);
-        assert!(nv.location.contains("PCI"), "расположение: {:?}", nv.location);
-        let t = temperature(nv.luid).expect("температура через D3DKMT");
-        assert!((15.0..=110.0).contains(&t), "t={t}");
+        // what every machine has, whatever the GPU: some memory (an integrated one may have only a little of its own, or only shared),
+        // and a PCI place for at least one adapter (its bus number is read from the device, which once silently failed for all of them)
+        assert!(a.iter().any(|g| g.dedicated > 0 || g.shared > 0), "память адаптеров: {a:?}");
+        assert!(a.iter().any(|g| g.location.contains("PCI")), "расположение: {a:?}");
+        // a temperature is optional (not every driver reports one), but one that is reported must make sense
+        for t in a.iter().filter_map(|g| temperature(g.luid)) {
+            assert!((15.0..=110.0).contains(&t), "t={t}");
+        }
     }
 }

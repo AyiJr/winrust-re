@@ -1,7 +1,9 @@
 //! Safety net for topbar: if the bar process is gone while the real taskbar is still hidden (crash, kill, bad boot),
 //! the user would have no taskbar at all. reshell is already running from the Run key, so it watches: first
 //! `topbar.exe --restore` (the taskbar is back at once), then it starts the bar again. A bar that keeps dying is given up
-//! after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar then stays.
+//! after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; but the taskbar is still brought
+//! back (once per broken spell) when the budget is spent: a given-up bar must never leave a hidden taskbar behind. A bar
+//! that is there but hung counts as down. The tries start over after a stable minute.
 use std::{os::windows::process::CommandExt, process::Command, thread, time::Duration};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
 
@@ -22,6 +24,8 @@ enum Act {
     Nothing,
     /// Bring the taskbar back, then start the bar again.
     Recover,
+    /// The restart budget is spent: only bring the taskbar back, the bar is not started again.
+    RestoreOnly,
 }
 
 #[derive(Default)]
@@ -40,10 +44,13 @@ impl Guard {
         }
         self.strikes = if broke { self.strikes + 1 } else { 0 };
         // two checks in a row (~10 s): a bar that is only just starting must not be "restored" under its feet
-        if self.strikes == 2 && self.restarts < MAX_RESTARTS {
-            self.restarts += 1;
+        if self.strikes == 2 {
             self.strikes = 0;
-            return Act::Recover;
+            if self.restarts < MAX_RESTARTS {
+                self.restarts += 1;
+                return Act::Recover;
+            }
+            return Act::RestoreOnly;
         }
         Act::Nothing
     }
@@ -53,12 +60,15 @@ pub fn run() {
     let mut g = Guard::default();
     loop {
         thread::sleep(Duration::from_secs(5));
-        let (bar, tray) = unsafe { (FindWindowW(wide("topbar").as_ptr(), std::ptr::null()), FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null())) };
-        let broke = broken(!bar.is_null(), !tray.is_null(), !tray.is_null() && unsafe { IsWindowVisible(tray) } != 0);
-        if g.step(!bar.is_null(), broke) == Act::Recover {
-            if let Ok(exe) = std::env::current_exe() {
-                let topbar = exe.with_file_name("topbar.exe");
-                let _ = Command::new(&topbar).arg("--restore").creation_flags(0x0800_0000).status();
+        // answers, not just exists: a hung bar has hidden the taskbar and does nothing (two checks in a row are needed, see `step`)
+        let up = winrust_common::proc::bar_responsive();
+        let tray = unsafe { FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null()) };
+        let broke = broken(up, !tray.is_null(), !tray.is_null() && unsafe { IsWindowVisible(tray) } != 0);
+        let act = g.step(up, broke);
+        if act != Act::Nothing && let Ok(exe) = std::env::current_exe() {
+            let topbar = exe.with_file_name("topbar.exe");
+            let _ = Command::new(&topbar).arg("--restore").creation_flags(0x0800_0000).status();
+            if act == Act::Recover {
                 let _ = Command::new(&topbar).creation_flags(0x0800_0000).spawn(); // detached: the bar outlives this call
             }
         }
@@ -94,6 +104,16 @@ mod tests {
             }
         }
         assert_eq!(recovered, MAX_RESTARTS);
+    }
+
+    #[test]
+    fn a_spent_budget_still_restores_the_taskbar() {
+        let mut g = Guard::default();
+        let acts: Vec<Act> = (0..2 * (MAX_RESTARTS + 1)).map(|_| g.step(false, true)).collect();
+        assert_eq!(acts.iter().filter(|a| **a == Act::Recover).count() as u32, MAX_RESTARTS);
+        assert_eq!(acts.last(), Some(&Act::RestoreOnly), "the fourth broken spell restores without starting the bar");
+        // and a taskbar that is back (no longer broken) asks for nothing more
+        assert_eq!(g.step(false, false), Act::Nothing);
     }
 
     #[test]

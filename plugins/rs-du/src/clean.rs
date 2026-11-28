@@ -101,10 +101,12 @@ fn projects(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) -> (
     (out, bytes)
 }
 
-/// Old installers and archives lying in Downloads (top level only).
-fn old_downloads() -> Option<Item> {
+/// Old installers and archives lying in Downloads (top level only), when Downloads is on `drive`.
+fn old_downloads(drive: char) -> Option<Item> {
     const EXT: [&str; 7] = ["exe", "msi", "msix", "iso", "zip", "rar", "7z"];
     let dl = env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads"))?;
+    // Only the chosen drive: a file goes to the quarantine and the manifest of its own drive, and `D: --restore` / `D: --clean` only look at D:
+    if !dl.to_string_lossy().chars().next().is_some_and(|c| c.eq_ignore_ascii_case(&drive)) { return None; }
     let paths: Vec<PathBuf> = fs::read_dir(&dl).ok()?.flatten().filter(|e| {
         let p = e.path();
         e.metadata().is_ok_and(|m| m.is_file() && quiet_for(&m, 90)) && p.extension().is_some_and(|x| EXT.contains(&x.to_string_lossy().to_lowercase().as_str()))
@@ -173,11 +175,18 @@ fn quarantine(p: &Path, stamp: u64, n: usize) -> bool {
     let to = dir.join(format!("{n}_{}", p.file_name().unwrap_or_default().to_string_lossy()));
     let made = fs::create_dir_all(&dir).is_ok();
     if made { lock(&root); }
-    let ok = made && fs::rename(p, &to).is_ok();
-    if ok && let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(mpath(drive)) {
-        let _ = writeln!(f, "{stamp}\t{}\t{}", p.display(), to.display());
-    }
-    ok
+    made && move_listed(p, &to, &mpath(drive), stamp)
+}
+
+/// Moves `p` to `to` and lists it in the manifest `m`. Without the list `--restore` and `--purge` could not find the file, so the
+/// manifest is opened before anything moves, and a row that cannot be written puts the file back.
+fn move_listed(p: &Path, to: &Path, m: &Path, stamp: u64) -> bool {
+    let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(m) else { return false };
+    if fs::rename(p, to).is_err() { return false; }
+    if f.write_all(format!("{stamp}	{}	{}
+", p.display(), to.display()).as_bytes()).is_ok() { return true; }
+    let _ = fs::rename(to, p);
+    false
 }
 
 type Row = (u64, PathBuf, PathBuf); // (when, original path, quarantined path)
@@ -240,7 +249,7 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
     let (proj, pb) = projects(recs, tot, drive);
     items.push(Item { risk: Risk::Rebuild, how: How::Remove, label: t!("Папки сборки проектов (target, node_modules)", "Project build folders (target, node_modules)", ja: "プロジェクトのビルド フォルダー (target、node_modules)", pt: "Pastas de compilação de projetos (target, node_modules)", zh: "项目构建文件夹（target、node_modules）").into(), note: t!("Пересоберутся при следующей сборке или npm install.", "They are rebuilt on the next build or npm install.", ja: "次回のビルドまたは npm install で再作成されます。", pt: "São recriadas na próxima compilação ou npm install.", zh: "会在下次构建或 npm install 时重新生成。"), paths: proj, bytes: pb });
     items.push(Item { risk: Risk::Ask, how: How::Wipe, label: t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into(), note: t!("Файлы, которые вы уже удалили.", "Files you have already deleted.", ja: "すでに削除したファイルです。", pt: "Arquivos que você já excluiu.", zh: "你已经删除的文件。"), paths: vec![PathBuf::from(format!("{drive}:\\$Recycle.Bin"))], bytes: 0 }); // per-user subfolders need admin
-    let dl = old_downloads();
+    let dl = old_downloads(drive);
     let skip = dl.as_ref().map(|d| d.paths.clone()).unwrap_or_default();
     items.extend(dl);
     items.extend(big_old(recs, tot, drive, &skip));
@@ -328,6 +337,22 @@ mod tests {
         let m = d.join("manifest.tsv");
         save(&m, &[(5, r"C:\a".into(), r"C:\.rs-du-quarantine\5\1_a".into())]);
         assert_eq!(parse(&fs::read_to_string(&m).unwrap(), 'c'), vec![(5, PathBuf::from(r"C:\a"), PathBuf::from(r"C:\.rs-du-quarantine\5\1_a"))]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_is_moved_only_when_it_is_listed() {
+        let d = env::temp_dir().join(format!("rs-du-test-listed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("q")).unwrap();
+        let (a, to, m) = (d.join("a.iso"), d.join("q/1_a.iso"), d.join("m.tsv"));
+        fs::write(&a, "x").unwrap();
+        // a manifest that cannot be opened (here: a folder): the file stays
+        fs::create_dir(d.join("bad")).unwrap();
+        assert!(!move_listed(&a, &to, &d.join("bad"), 7) && a.exists() && !to.exists());
+        assert!(move_listed(&a, &to, &m, 7) && !a.exists() && to.exists());
+        assert_eq!(fs::read_to_string(&m).unwrap(), format!("7	{}	{}
+", a.display(), to.display()));
         let _ = fs::remove_dir_all(&d);
     }
 

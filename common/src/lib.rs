@@ -9,17 +9,23 @@ use std::{
     sync::atomic::{AtomicU8, Ordering::Relaxed},
 };
 
+pub mod crash;
+pub mod deskmenu;
 pub mod desktop;
+pub mod eco;
 pub mod fg;
+pub mod filemenu;
 pub mod journal;
 pub mod launch;
 pub mod mem;
 pub mod mft;
+pub mod power;
 pub mod proc;
 pub mod reg;
 pub mod search;
 pub mod settings;
 pub mod style;
+pub mod svc;
 
 /// Console programs print the UI language, and Rust writes UTF-8: a console decodes those bytes with its output code page,
 /// which is 936 on a Chinese Windows, so every non-ASCII line would come out as noise. Switch this window's output code
@@ -126,6 +132,11 @@ pub fn set_lang(l: Lang) -> bool {
         }
         None => false,
     }
+}
+
+/// Switches this process only, writing nothing: what a render or a test of one program uses to show a language of its choice.
+pub fn use_lang(l: Lang) {
+    LANG.store(l as u8, Relaxed);
 }
 
 /// `lang!()`: the current `Lang`. `cfg!(test)` is checked in the calling crate, so its unit tests keep their Russian expectations.

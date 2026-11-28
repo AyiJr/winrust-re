@@ -163,20 +163,32 @@ pub fn set_enabled(it: &Item, on: bool) -> Result<(), u32> {
     match it.source {
         TASK => return cmd_ok("schtasks.exe", &["/change", "/tn", &it.name, if on { "/enable" } else { "/disable" }]),
         SERVICE => {
-            cmd_ok("sc.exe", &["config", &it.name, "start=", if on { "auto" } else { "demand" }])?;
-            // отключённая здесь служба остаётся в списке: иначе её не включить обратно
-            if let Some(k) = create(HKEY_LOCAL_MACHINE, SVC_OFF) {
-                unsafe {
-                    if on {
-                        RegDeleteValueW(k, w(&it.name).as_ptr());
+            // отключённая здесь служба остаётся в списке: иначе её не включить обратно. The mark is written BEFORE the service is
+            // switched off: a service off without its mark drops off this page and cannot be turned on again from here.
+            let mark = |on: bool| -> Result<(), u32> {
+                let k = create(HKEY_LOCAL_MACHINE, SVC_OFF).ok_or(5u32)?;
+                let rc = unsafe {
+                    let rc = if on {
+                        RegDeleteValueW(k, w(&it.name).as_ptr())
                     } else {
                         let one = 1u32;
-                        RegSetValueExW(k, w(&it.name).as_ptr(), 0, REG_DWORD, &one as *const u32 as *const u8, 4);
-                    }
+                        RegSetValueExW(k, w(&it.name).as_ptr(), 0, REG_DWORD, &one as *const u32 as *const u8, 4) as u32 as _
+                    };
                     RegCloseKey(k);
-                }
+                    rc
+                };
+                if rc == 0 || (on && rc == 2) { Ok(()) } else { Err(rc as u32) } // 2: nothing to delete
+            };
+            if !on {
+                mark(false)?;
             }
-            return Ok(());
+            let r = cmd_ok("sc.exe", &["config", &it.name, "start=", if on { "auto" } else { "demand" }]);
+            match (on, r) {
+                (true, Ok(())) => _ = mark(true), // the mark is only a list entry: a failure to remove it leaves the row, harmless
+                (false, Err(_)) => _ = mark(true), // not switched off after all: no mark
+                _ => {}
+            }
+            return r;
         }
         _ => {}
     }
@@ -348,7 +360,7 @@ fn services() -> Vec<Item> {
 // ---------- журнал загрузки ----------
 
 /// Из журнала Microsoft-Windows-Diagnostics-Performance (его ведёт сама Windows, читает только администратор).
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Debug, PartialEq, Clone)]
 pub struct BootLog {
     /// (дата, полная загрузка мс, основная фаза до рабочего стола мс), новые первыми
     pub boots: Vec<(String, u32, u32)>,
@@ -393,14 +405,58 @@ pub fn parse_boot_log(xml: &str) -> BootLog {
 /// Читается один раз за запуск программы: записи меняются только с новой загрузкой Windows.
 pub fn boot_log() -> &'static BootLog {
     static LOG: std::sync::OnceLock<BootLog> = std::sync::OnceLock::new();
-    LOG.get_or_init(|| {
-        use std::os::windows::process::CommandExt;
-        let out = std::process::Command::new("wevtutil.exe")
-            .args(["qe", "Microsoft-Windows-Diagnostics-Performance/Operational", "/q:*[System[(EventID=100 or EventID=101 or EventID=103)]]", "/c:200", "/rd:true", "/f:xml"])
-            .creation_flags(0x0800_0000)
-            .output();
-        out.map(|o| parse_boot_log(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
-    })
+    LOG.get_or_init(|| parse_boot_log(&events_xml("Microsoft-Windows-Diagnostics-Performance/Operational", "*[System[(EventID=100 or EventID=101 or EventID=103)]]", 200)))
+}
+
+/// The newest `max` events of a channel as XML, one `<Event>` after another (what `wevtutil qe /f:xml /rd:true` prints).
+fn events_xml(channel: &str, query: &str, max: usize) -> String {
+    use windows_sys::Win32::System::EventLog::*;
+    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let mut out = String::new();
+    unsafe {
+        let q = EvtQuery(0, w(channel).as_ptr(), w(query).as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection);
+        if q == 0 {
+            return out; // no such channel, or no right to read it
+        }
+        let mut buf: Vec<u16> = vec![0; 8192];
+        let mut left = max;
+        while left > 0 {
+            let mut evs = [0isize; 32];
+            let mut n = 0u32;
+            if EvtNext(q, evs.len().min(left) as u32, evs.as_mut_ptr(), 2000, 0, &mut n) == 0 {
+                break; // ERROR_NO_MORE_ITEMS
+            }
+            for &e in &evs[..n as usize] {
+                let (mut used, mut props) = (0u32, 0u32);
+                if EvtRender(0, e, EvtRenderEventXml, (buf.len() * 2) as u32, buf.as_mut_ptr().cast(), &mut used, &mut props) == 0 {
+                    buf.resize(used as usize / 2 + 1, 0); // too small: grow once and render again
+                    if EvtRender(0, e, EvtRenderEventXml, (buf.len() * 2) as u32, buf.as_mut_ptr().cast(), &mut used, &mut props) == 0 {
+                        used = 0;
+                    }
+                }
+                let len = (used as usize / 2).saturating_sub(1); // without the closing NUL
+                out.push_str(&String::from_utf16_lossy(&buf[..len]));
+                EvtClose(e);
+            }
+            left -= n as usize;
+        }
+        EvtClose(q);
+    }
+    out
+}
+
+/// The time of the log (UTC, `2026-11-20 08:15`) as the clock on this computer's wall showed it.
+pub fn utc_to_local(s: &str) -> String {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTime};
+    let num = |r: std::ops::Range<usize>| s.get(r).and_then(|v| v.parse::<u16>().ok());
+    let (Some(y), Some(mo), Some(d), Some(h), Some(mi)) = (num(0..4), num(5..7), num(8..10), num(11..13), num(14..16)) else { return s.to_string() };
+    let utc = SYSTEMTIME { wYear: y, wMonth: mo, wDayOfWeek: 0, wDay: d, wHour: h, wMinute: mi, wSecond: 0, wMilliseconds: 0 };
+    let mut l = utc;
+    // SAFETY: both pointers are to live SYSTEMTIMEs; a null zone is the one this computer is set to.
+    if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut l) } == 0 {
+        return s.to_string();
+    }
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute)
 }
 
 /// Насколько элемент автозагрузки замедлил загрузку (по журналу), мс.
@@ -431,6 +487,14 @@ pub fn set_self_autostart(on: bool, exe: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_live_event_log() {
+        let xml = events_xml("System", "*", 40); // more than one EvtNext batch
+        assert_eq!(xml.matches("<Event ").count(), 40);
+        assert!(xml.trim_end().ends_with("</Event>") && !xml.contains('\0'));
+        assert_eq!(events_xml("No-Such-Channel/winrust", "*", 5), "");
+    }
 
     #[test]
     fn approved_flags_round_trip() {

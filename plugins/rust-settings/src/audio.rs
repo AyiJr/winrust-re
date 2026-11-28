@@ -10,7 +10,7 @@ use windows::{
             DEVICE_STATE_ACTIVE, EDataFlow, Endpoints::IAudioEndpointVolume, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume,
             MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
         },
-        System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, STGM_READ},
+        System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ},
     },
     core::{GUID, HRESULT, Interface, PCWSTR},
 };
@@ -51,7 +51,12 @@ pub struct Dev {
 }
 
 fn dev_id(d: &IMMDevice) -> Option<String> {
-    unsafe { d.GetId().ok().and_then(|p| p.to_string().ok()) }
+    unsafe {
+        let p = d.GetId().ok()?;
+        let id = p.to_string().ok();
+        CoTaskMemFree(Some(p.0.cast())); // GetId's text is CoTaskMemAlloc'd, and freed whether or not it converted
+        id
+    }
 }
 
 fn dev_name(d: &IMMDevice) -> String {
