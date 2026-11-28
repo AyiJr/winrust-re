@@ -926,7 +926,12 @@ fn measure(p: &std::path::Path) -> (u64, u64) {
 /// symlinks are removed as links (what they point to is never touched). Returns what could not be removed.
 fn wipe(p: &std::path::Path, failed: &mut Vec<String>) {
     use std::os::windows::fs::MetadataExt;
-    let Ok(m) = fs::symlink_metadata(p) else { return }; // already gone
+    let m = match fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, // already gone
+        // access denied and the like: the file may well still be there, and its registry references must not be removed
+        Err(e) => return failed.push(format!("{}  ({})", p.display(), e.kind())),
+    };
     let attrs = m.file_attributes();
     let (dir, link) = (attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0);
     let before = failed.len();
