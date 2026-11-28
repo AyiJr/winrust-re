@@ -73,8 +73,7 @@ pub struct Watch {
 }
 
 fn wide(p: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    p.as_os_str().encode_wide().chain([0]).collect()
+    crate::longpath::wide(p) // a folder deeper than MAX_PATH is watched through its \\?\ form
 }
 
 impl Watch {
@@ -210,5 +209,26 @@ mod tests {
         std::thread::sleep(Duration::from_millis(900));
         assert!(seen.lock().unwrap().contains(&Event::Gone), "the folder went");
         drop(w); // joins: the thread has ended already, or ends now
+    }
+
+    #[test]
+    fn a_folder_deeper_than_max_path_can_be_watched() {
+        use std::sync::{Arc, Mutex};
+        let d = std::env::temp_dir().join(format!("rx-watch-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut deep = d.clone();
+        for _ in 0..4 {
+            deep.push("a-folder-name-that-is-rather-long-so-that-four-of-them-pass-the-limit-of-260");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(deep.as_os_str().len() > 300);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let w = Watch::start(&deep, move |e| s2.lock().unwrap().push(e)).expect("a long path is watched through its verbatim form");
+        std::fs::write(deep.join("new.txt"), b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(*seen.lock().unwrap(), [Event::Changed]);
+        drop(w);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

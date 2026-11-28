@@ -28,6 +28,7 @@ mod desktop;
 use desktop::*;
 
 mod natural; // names in natural order (file2 before file10)
+mod longpath; // the \\?\ form of a path past MAX_PATH, for the Win32 calls that take a plain path
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file

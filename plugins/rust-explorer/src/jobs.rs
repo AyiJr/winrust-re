@@ -192,7 +192,8 @@ fn copy_file(src: &Path, dst: &Path, size: u64, p: &Progress) -> std::io::Result
         *last = done as u64;
         0 // PROGRESS_CONTINUE
     }
-    let w = |p: &Path| -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(p.as_os_str()).chain([0]).collect() };
+    // a path past MAX_PATH goes to CopyFileExW in its \\?\ form (it would not find the file otherwise)
+    let w = |p: &Path| -> Vec<u16> { crate::longpath::wide(p) };
     let mut state: (&Progress, u64) = (p, 0);
     let flags = COPY_FILE_FAIL_IF_EXISTS | if size >= BIG { COPY_FILE_NO_BUFFERING } else { 0 };
     let ok = unsafe { CopyFileExW(w(src).as_ptr(), w(dst).as_ptr(), Some(cb), &mut state as *mut _ as _, std::ptr::null_mut(), flags) } != 0;
@@ -415,6 +416,27 @@ mod tests {
         copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap();
         assert!(d.join("dst/src (2)/a/two.bin").is_file() && !d.join("src").exists());
         assert!(!can_fast_copy(&[d.join("dst")], &d.join("dst/src")), "into itself");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A tree whose paths pass MAX_PATH (260): std's own calls cope, CopyFileExW does not without the \\?\ form.
+    #[test]
+    fn copies_a_tree_deeper_than_max_path() {
+        let d = tmp("long");
+        let mut deep = d.join("src");
+        for _ in 0..5 {
+            deep.push("a-folder-name-that-is-rather-long-so-that-five-of-them-pass-the-limit");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("file.txt"), "deep hello").unwrap();
+        assert!(deep.join("file.txt").as_os_str().len() > 300, "the test needs a path past MAX_PATH");
+        fs::create_dir(d.join("dst")).unwrap();
+        let p = Progress::new(String::new());
+        copy_now(&[d.join("src")], &d.join("dst"), true, &p).unwrap(); // a move across drives: copy, then delete the source
+        let back = deep.strip_prefix(&d).unwrap().to_path_buf();
+        assert_eq!(fs::read_to_string(d.join("dst").join(back).join("file.txt")).unwrap(), "deep hello");
+        assert!(!d.join("src").exists(), "the source went away");
+        assert_eq!((p.files.load(Relaxed), p.total_files.load(Relaxed)), (1, 1));
         let _ = fs::remove_dir_all(&d);
     }
 
