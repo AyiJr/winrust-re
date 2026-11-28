@@ -796,7 +796,7 @@ const G_GEAR: &str = ui::icons::GEAR;
 const BUILTIN: &[(&str, &str)] = &[
     // ours
     ("rust-settings.exe", G_GEAR),
-    ("rust-term.exe", G_TERMINAL),
+    ("rs-term.exe", G_TERMINAL), // the terminal's exe; its crate is rust-term
     ("photoview.exe", G_PHOTOS),
     ("winrust-disk.exe", G_DISK),
     ("wiztree.exe", G_DISK), // the name before v0.5.10: shortcuts and pins made then still point at it
@@ -957,7 +957,7 @@ mod tests {
         assert_eq!(builtin_glyph(r"C:\Windows\System32\control.exe", no), None);
         // ours
         assert_eq!(builtin_glyph(r"C:\Program Files\rust-settings\Rust-Settings.exe", no), Some(G_GEAR));
-        assert_eq!(builtin_glyph(r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rust-term\rust-term.exe", no), Some(G_TERMINAL));
+        assert_eq!(builtin_glyph(r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rs-term\rs-term.exe", no), Some(G_TERMINAL));
         assert_eq!(builtin_glyph(r"C:\x\photoview.exe", no), Some(G_PHOTOS));
         assert_eq!(builtin_glyph(r"C:\x\winrust-disk.exe", no), Some(G_DISK));
         assert_eq!(builtin_glyph(r"C:\x\wiztree.exe", no), Some(G_DISK), "a pin made under the old name");
