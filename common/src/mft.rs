@@ -54,6 +54,17 @@ pub fn data_runs(b: &[u8]) -> Option<Vec<(u64, u64)>> {
     Some(runs)
 }
 
+/// What the non-resident attribute that starts at `o` takes on the disk. Its "allocated size" (+0x28) is the size as if every cluster
+/// were there: for a sparse or a compressed stream that is the whole logical range, which is how `$Extend\$UsnJrnl:$J` claimed
+/// 100 GB while holding a few MB, and a compressed file claimed more than it occupies. Those streams (a compression unit in
+/// +0x22, or the compressed/sparse flags at +0x0C) carry the "compressed size" at +0x40, the clusters actually in use.
+fn on_disk(b: &[u8], o: usize) -> Option<u64> {
+    let flags = rd(b, o + 0x0C, 2)?;
+    let unit = rd(b, o + 0x22, 2)?;
+    // the field exists only when the run list starts after it (a header of 0x48 bytes, not 0x40)
+    if (unit != 0 || flags & 0x8001 != 0) && rd(b, o + 0x20, 2)? >= 0x48 { rd(b, o + 0x40, 8) } else { rd(b, o + 0x28, 8) }
+}
+
 /// Parses one raw MFT record into (base record ref, what it holds). Extension records (base != 0) carry attributes
 /// that did not fit in their base record (often $FILE_NAME or more $DATA); `merge` joins them. None for unused/garbage.
 pub fn parse(b: &mut [u8]) -> Option<(u64, Rec)> {
@@ -82,7 +93,7 @@ pub fn parse(b: &mut [u8]) -> Option<(u64, Rec)> {
             }
         } else if ty == 0x80 {
             if !nonres { logical += rd(b, o + 0x10, 4)?; }
-            else if rd(b, o + 0x10, 8)? == 0 { alloc += rd(b, o + 0x28, 8)?; logical += rd(b, o + 0x30, 8)?; }
+            else if rd(b, o + 0x10, 8)? == 0 { alloc += on_disk(b, o)?; logical += rd(b, o + 0x30, 8)?; }
         }
         o += len;
     }
@@ -351,5 +362,159 @@ mod path_tests {
         lost.get_mut(&100).unwrap().parent = 7777;
         assert!(path_of(&lost, 102, 'C').0.starts_with("C:\\?\\"));
         assert_eq!(path_of(&lost, ROOT, 'C').0, "C:\\");
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    /// A $FILE_NAME (resident) of `name` in folder `parent`, in namespace `ns` (1 Win32, 2 DOS).
+    fn file_name(parent: u8, name: &str, ns: u8) -> Vec<u8> {
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let len = (0x18 + 0x42 + 2 * units.len()).next_multiple_of(8);
+        let mut a = vec![0u8; len];
+        a[..4].copy_from_slice(&0x30u32.to_le_bytes());
+        a[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        a[0x10..0x14].copy_from_slice(&((0x42 + 2 * units.len()) as u32).to_le_bytes());
+        a[0x14] = 0x18;
+        a[0x18] = parent;
+        a[0x18 + 0x40] = units.len() as u8;
+        a[0x18 + 0x41] = ns;
+        for (i, u) in units.iter().enumerate() { a[0x18 + 0x42 + 2 * i..0x18 + 0x44 + 2 * i].copy_from_slice(&u.to_le_bytes()); }
+        a
+    }
+
+    /// A non-resident $DATA that starts at cluster `vcn` of its stream: the flags, the compression unit, the three sizes of the header
+    /// and, in a header of 0x48 bytes, the compressed size.
+    fn data(vcn: u64, flags: u16, unit: u16, alloc: u64, real: u64, compressed: Option<u64>) -> Vec<u8> {
+        let mut a = vec![0u8; 0x50];
+        a[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        a[4..8].copy_from_slice(&0x50u32.to_le_bytes());
+        a[8] = 1;
+        a[0x0C..0x0E].copy_from_slice(&flags.to_le_bytes());
+        a[0x10..0x18].copy_from_slice(&vcn.to_le_bytes());
+        a[0x20..0x22].copy_from_slice(&(if compressed.is_some() { 0x48u16 } else { 0x40 }).to_le_bytes());
+        a[0x22..0x24].copy_from_slice(&unit.to_le_bytes());
+        a[0x28..0x30].copy_from_slice(&alloc.to_le_bytes());
+        a[0x30..0x38].copy_from_slice(&real.to_le_bytes());
+        a[0x38..0x40].copy_from_slice(&real.to_le_bytes());
+        a[0x40..0x48].copy_from_slice(&compressed.unwrap_or(0).to_le_bytes());
+        a
+    }
+
+    /// A resident $DATA of `n` bytes (it lives in the record: nothing is allocated for it).
+    fn small(n: u32) -> Vec<u8> {
+        let mut a = vec![0u8; 0x18];
+        a[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        a[4..8].copy_from_slice(&0x18u32.to_le_bytes());
+        a[0x10..0x14].copy_from_slice(&n.to_le_bytes());
+        a[0x14] = 0x18;
+        a
+    }
+
+    /// A record of 1024 bytes in use with these attributes; `base` is the record it extends (0 for a base record).
+    fn record(flags: u16, base: u8, attrs: &[Vec<u8>]) -> Vec<u8> {
+        let mut b = vec![0u8; 1024];
+        b[..4].copy_from_slice(b"FILE");
+        b[4] = 0x30;
+        b[6] = 3;
+        b[0x30] = 1; // the update sequence number
+        b[0x14] = 0x38;
+        b[0x16..0x18].copy_from_slice(&flags.to_le_bytes());
+        b[0x20] = base;
+        let mut o = 0x38;
+        for a in attrs { b[o..o + a.len()].copy_from_slice(a); o += a.len(); }
+        b[o..o + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        b[0x18..0x1C].copy_from_slice(&((o + 8) as u32).to_le_bytes());
+        // as on the disk: the last two bytes of each 512-byte sector are replaced by the sequence number and live in the update array
+        for i in 1..3 {
+            let end = i * 512 - 2;
+            let (x, y) = (b[end], b[end + 1]);
+            b[0x30 + 2 * i] = x;
+            b[0x30 + 2 * i + 1] = y;
+            b[end] = 1;
+            b[end + 1] = 0;
+        }
+        b
+    }
+
+    fn parsed(flags: u16, attrs: &[Vec<u8>]) -> Rec { parse(&mut record(flags, 0, attrs)).unwrap().1 }
+
+    const GB: u64 = 1 << 30;
+
+    #[test]
+    fn a_plain_file_is_its_clusters_and_a_small_one_lives_in_its_record() {
+        let r = parsed(1, &[file_name(5, "a.bin", 1), data(0, 0, 0, 8192, 5000, None)]);
+        assert_eq!((r.alloc, r.logical), (8192, 5000));
+        let r = parsed(1, &[file_name(5, "tiny.txt", 1), small(300)]);
+        assert_eq!((r.alloc, r.logical), (0, 300), "300 bytes inside the record take no cluster");
+    }
+
+    #[test]
+    fn a_sparse_file_is_what_is_in_use_not_the_range_it_spans() {
+        // the USN journal: 107 GB of range, 40 MB of clusters in use (the allocated size at +0x28 says the whole range)
+        let r = parsed(1, &[file_name(11, "$UsnJrnl", 1), data(0, 0x8000, 4, 107 * GB, 107 * GB, Some(40 << 20))]);
+        assert_eq!(r.alloc, 40 << 20, "allocated is what the clusters in use add up to");
+        assert_eq!(r.logical, 107 * GB, "the size the file reports stays what it was");
+        // a sparse file with nothing in it (a placeholder, a hole of a VM disk) takes nothing
+        let r = parsed(1, &[file_name(5, "hole.bin", 1), data(0, 0x8000, 4, 3 * GB, 3 * GB, Some(0))]);
+        assert_eq!(r.alloc, 0);
+    }
+
+    #[test]
+    fn a_compressed_file_is_its_compressed_size_and_a_stream_without_that_field_is_not_misread() {
+        let r = parsed(1, &[file_name(5, "log.txt", 1), data(0, 0x0001, 4, 1 << 20, 1_000_000, Some(300 << 10))]);
+        assert_eq!((r.alloc, r.logical), (300 << 10, 1_000_000));
+        // a header of 0x40 bytes has no compressed size at +0x40: that is the first byte of the run list, not a size
+        let mut a = data(0, 0x8000, 4, 4096, 4096, None);
+        a[0x40..0x48].copy_from_slice(&[0x11, 0x01, 0x20, 0, 0, 0, 0, 0]);
+        let r = parsed(1, &[file_name(5, "odd.bin", 1), a]);
+        assert_eq!(r.alloc, 4096);
+    }
+
+    #[test]
+    fn the_streams_of_a_file_add_up_and_later_pieces_of_a_stream_are_not_counted_again() {
+        // the file's own data and an alternate stream (the mark of the web, a resource fork): both are on the disk
+        let r = parsed(1, &[file_name(5, "pic.jpg", 1), data(0, 0, 0, 8192, 8000, None), small(26), data(0, 0, 0, 4096, 4000, None)]);
+        assert_eq!((r.alloc, r.logical), (12288, 12026));
+        // the rest of a stream that the base record could not hold goes in an extension record, starting at a later cluster: its header
+        // repeats nothing of the first piece's sizes, and the first piece has them all
+        let mut recs = HashMap::new();
+        let mut base = record(1, 0, &[file_name(5, "big.vhdx", 1), data(0, 0, 0, 10 * GB, 10 * GB, None)]);
+        let mut ext = record(1, 20, &[data(4096, 0, 0, 7 * GB, 7 * GB, None)]);
+        parse_slot(&mut recs, 20, &mut base);
+        parse_slot(&mut recs, 21, &mut ext);
+        assert_eq!((recs[&20].alloc, recs[&20].logical), (10 * GB, 10 * GB), "the extent at cluster 4096 is part of the same 10 GB");
+    }
+
+    #[test]
+    fn a_file_with_several_names_is_one_record_one_size_under_its_first_name() {
+        // WinSxS and System32 hard-link the same file: the record has a $FILE_NAME for each folder (and a DOS one that is not a name of
+        // its own); the tree has it once, in the folder of the first name
+        let r = parsed(1, &[file_name(40, "PROGRA~1", 2), file_name(40, "program.dll", 1), file_name(30, "program.dll", 1), file_name(50, "p.dll", 1), data(0, 0, 0, 1 << 20, 1 << 20, None)]);
+        assert_eq!((r.name.as_str(), r.parent, r.alloc), ("program.dll", 40, 1 << 20));
+        let mut recs = HashMap::new();
+        for (id, parent, name) in [(30u32, 5u32, "WinSxS"), (40, 5, "System32"), (50, 5, "Other")] { recs.insert(id, Rec { parent, name: name.into(), dir: true, alloc: 0, logical: 0 }); }
+        recs.insert(100, r);
+        let t = totals(&recs, false);
+        assert_eq!(t.get(&100), Some(&(1 << 20)));
+        assert_eq!(t.get(&40), Some(&(1 << 20)), "the folder of the first name has it");
+        assert!(!t.contains_key(&30) && !t.contains_key(&50), "the others do not have it again");
+    }
+
+    #[test]
+    fn the_total_of_a_drive_is_what_its_files_occupy() {
+        // $Extend with a sparse journal, a compressed log and an ordinary file: the sum is the clusters in use, a few MB, not 107 GB
+        let mut recs = HashMap::new();
+        let dir = |parent| Rec { parent, name: "d".into(), dir: true, alloc: 0, logical: 0 };
+        recs.insert(11, Rec { name: "$Extend".into(), ..dir(5) });
+        recs.insert(100, parsed(1, &[file_name(11, "$UsnJrnl", 1), data(0, 0x8000, 4, 107 * GB, 107 * GB, Some(40 << 20))]));
+        recs.insert(101, parsed(1, &[file_name(5, "log.txt", 1), data(0, 1, 4, 1 << 20, 1_000_000, Some(300 << 10))]));
+        recs.insert(102, parsed(1, &[file_name(5, "a.bin", 1), data(0, 0, 0, 8192, 5000, None)]));
+        let t = totals(&recs, false);
+        assert_eq!(t[&11], 40 << 20);
+        assert_eq!(t[&ROOT], (40 << 20) + (300 << 10) + 8192);
+        assert_eq!(totals(&recs, true)[&ROOT], 107 * GB + 1_000_000 + 5000, "the logical sizes are still there for who asks for them");
     }
 }

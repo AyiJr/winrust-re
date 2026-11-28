@@ -21,6 +21,8 @@ mod model;
 mod tests;
 #[cfg(test)]
 mod tests_review;
+#[cfg(test)]
+mod tests_scroll;
 
 use std::sync::Arc;
 
