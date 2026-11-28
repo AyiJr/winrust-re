@@ -85,7 +85,8 @@ const COLOR_ROW: i32 = 100; // + row
 const CHIP: i32 = 2000; // + row * 20 + chip (12 is "as in the theme")
 const OPACITY: i32 = 300;
 const RESET_COLORS: i32 = 320;
-const TEMPLATE: i32 = 400; // + n
+const TEMPLATE: i32 = 400; // + n, below MAX_TEMPLATES
+const MAX_TEMPLATES: usize = 50; // the ids from TEMPLATE to SAVE: more rows would answer to Save, Delete and the Language rows
 const SAVE: i32 = 450;
 const DELETE: i32 = 451;
 const LANG: i32 = 500;
@@ -598,7 +599,7 @@ impl SettingsPanel {
             b.put(0, Rect::new(14.0, y, 364.0, 56.0), K::Note(t!("Пока пусто: настройте вид и сохраните", "None yet: set up a look and save it", ja: "まだありません: 外観を設定して保存してください", pt: "Nenhum ainda: monte uma aparência e salve", zh: "暂无：设置好外观后保存").to_string()));
             y += 56.0 + 8.0;
         }
-        for (i, th) in self.themes.iter().enumerate() {
+        for (i, th) in self.themes.iter().enumerate().take(MAX_TEMPLATES) {
             let sub = format!("{} · {}%", style_name(th.style), th.opacity);
             b.put(TEMPLATE + i as i32, Rect::new(PAD, y, CW, 48.0), K::Template { name: th.name.clone(), sub, th: i, del: self.del });
             y += 49.0;
@@ -1470,7 +1471,7 @@ impl Content for SettingsPanel {
                 self.open = None;
                 self.relook(cx);
             }
-            i if (TEMPLATE..TEMPLATE + 50).contains(&i) => {
+            i if (TEMPLATE..TEMPLATE + MAX_TEMPLATES as i32).contains(&i) => {
                 let n = (i - TEMPLATE) as usize;
                 if n >= self.themes.len() {
                     return;
@@ -1484,6 +1485,7 @@ impl Content for SettingsPanel {
                     self.relook(cx);
                 }
             }
+            SAVE if self.themes.len() >= MAX_TEMPLATES => {} // a full list: the new one would have no row to be pressed on
             SAVE => {
                 let name = |n: usize| format!("{} {n}", t!("Шаблон", "Template", ja: "テンプレート", pt: "Modelo", zh: "模板"));
                 let n = (1..).find(|&n| !self.themes.iter().any(|t| t.name == name(n))).unwrap_or(1);
