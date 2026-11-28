@@ -101,15 +101,21 @@ type Entry = (PathBuf, PathBuf, Option<u64>);
 
 /// Everything under `src`, folders before their contents. Links and junctions to folders are not followed (no loops).
 fn walk(src: &Path, rel: PathBuf, out: &mut Vec<Entry>) -> std::io::Result<()> {
+    walk_links(src, rel, out, &mut vec![])
+}
+
+/// [`walk`] that also says which folder links it left out.
+fn walk_links(src: &Path, rel: PathBuf, out: &mut Vec<Entry>, links: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let md = fs::symlink_metadata(src)?;
     if md.is_dir() {
         out.push((src.to_path_buf(), rel.clone(), None));
         for e in fs::read_dir(src)? {
             let e = e?;
-            walk(&e.path(), rel.join(e.file_name()), out)?;
+            walk_links(&e.path(), rel.join(e.file_name()), out, links)?;
         }
     } else if md.file_type().is_symlink() && fs::metadata(src).is_ok_and(|m| m.is_dir()) {
         // a directory link: skipped on purpose
+        links.push(src.to_path_buf());
     } else {
         out.push((src.to_path_buf(), rel, Some(fs::metadata(src).map_or(md.len(), |m| m.len()))));
     }
@@ -203,10 +209,15 @@ pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf, then_delete: bool) -> boo
 
 fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Result<(), String> {
     let mut entries = vec![];
+    let mut links = vec![];
     for src in from {
         let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?.to_string_lossy().into_owned();
         let top = free_name(to, &name, src.is_dir());
-        walk(src, PathBuf::from(top.file_name().unwrap()), &mut entries).map_err(|e| format!("{}: {e}", src.display()))?;
+        walk_links(src, PathBuf::from(top.file_name().unwrap()), &mut entries, &mut links).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    // A move deletes the source tree, and the folder links in it are not copied (a link may point anywhere): refuse before anything is touched.
+    if then_delete && !links.is_empty() {
+        return Err(format!("A folder link ({}) cannot be moved to another drive. Nothing was moved.", links[0].display()));
     }
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
@@ -571,6 +582,24 @@ mod tests {
         assert!(writable(&d));
         assert_eq!(fs::read_to_string(&mine).unwrap(), "user data", "a file with the probe's name is left alone");
         assert!(!writable(&d.join("missing")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A move to another drive must not delete a folder link it did not copy (a junction needs no privilege to make).
+    #[test]
+    fn move_refuses_folder_links() {
+        let d = tmp("links");
+        tree(&d);
+        fs::create_dir(d.join("dst")).unwrap();
+        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(d.join("src/jn")).arg(d.join("dst")).output().is_ok_and(|o| o.status.success());
+        if made {
+            let e = copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap_err();
+            assert!(e.contains("jn") && d.join("src/one.txt").is_file() && !d.join("dst/src").exists(), "{e}");
+            // a plain copy still goes on, without the link
+            copy_now(&[d.join("src")], &d.join("dst"), false, &Progress::new(String::new())).unwrap();
+            assert!(d.join("dst/src/one.txt").is_file() && !d.join("dst/src/jn").exists());
+            let _ = fs::remove_dir(d.join("src/jn")); // the junction itself, not what it points at
+        }
         let _ = fs::remove_dir_all(&d);
     }
 
