@@ -858,6 +858,26 @@ fn this_pc_sorts_its_drives_and_has_the_drives_menu() {
 }
 
 #[test]
+fn a_watcher_reload_keeps_a_folders_size_only_while_its_time_is_the_same() {
+    let mut t = T::new("images");
+    let (dir, w) = (t.fm.dir.clone(), t.row("Screenshots"));
+    t.fm.rows[w].size = 777; // what the size worker found
+    t.fm.quiet = true;
+    t.fake.take_calls();
+    t.fm.load(dir.clone(), false, true, &mut Cx::default());
+    assert_eq!(t.fm.rows[t.row("Screenshots")].size, 777, "nothing was written to it: the size stays");
+    assert!(!t.fake.take_calls().iter().any(|c| c.starts_with("Sizes") && c.contains("Screenshots")), "and is not measured again");
+    // the folder was written to since that size was measured (its time differs from the listing's): measured again, not shown stale
+    let w = t.row("Screenshots");
+    t.fm.rows[w].size = 777;
+    t.fm.rows[w].time = t.fm.rows[w].time.wrapping_sub(10_000_000);
+    t.fake.take_calls();
+    t.fm.load(dir, false, true, &mut Cx::default());
+    assert_ne!(t.fm.rows[t.row("Screenshots")].size, 777, "the old total is dropped");
+    assert!(t.fake.take_calls().iter().any(|c| c.starts_with("Sizes") && c.contains("Screenshots")), "and measured again");
+}
+
+#[test]
 fn this_pc_keeps_the_sort_of_the_header_when_it_is_read_again_and_sorts_the_type_column_by_kind() {
     let mut t = T::new("this-pc");
     t.fm.set_sort(1, false, &mut Cx::default()); // free space, the most first

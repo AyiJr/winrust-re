@@ -559,11 +559,14 @@ impl Fm {
             self.hist.visit(self.dir.clone());
         }
         if same && self.quiet {
-            // the sizes the workers found are kept for the folders that are still there
-            let known: std::collections::HashMap<&str, u64> = old_rows.iter().filter(|r| r.dir && r.size > 0).map(|r| (r.name.as_str(), r.size)).collect();
+            // the sizes the workers found are kept for the folders that are still there and were not written to since (a folder's time
+            // changes when something is added to it or removed from it; the others are measured again below)
+            let known: std::collections::HashMap<&str, (u64, u64)> = old_rows.iter().filter(|r| r.dir && r.size > 0).map(|r| (r.name.as_str(), (r.size, r.time))).collect();
             for r in rows.iter_mut().filter(|r| r.dir) {
-                if let Some(s) = known.get(r.name.as_str()) {
-                    r.size = *s;
+                if let Some(&(s, time)) = known.get(r.name.as_str())
+                    && time == r.time
+                {
+                    r.size = s;
                 }
             }
         }
