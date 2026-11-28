@@ -194,6 +194,8 @@ pub(crate) struct BarCx {
     pub press: Cell<(i32, u64)>,
     /// A fullscreen window covers this bar's monitor.
     pub fs: Cell<bool>,
+    /// Over a fullscreen window that is no game: whether the pointer has brought the bar out (see `fs_peek`).
+    pub fs_peek: Cell<crate::fs_peek::Peek>,
     /// The desktop is in front on this monitor and the pointer away from the bar for 2 s.
     pub desk_hide: Cell<bool>,
     /// The last moment the bar had a reason to stay on the desktop.
@@ -378,6 +380,7 @@ unsafe fn create(mon: Mon, main: bool) -> Option<Rc<BarCx>> {
         hot: Cell::new(NONE),
         press: Cell::new((i32::MIN, 0)),
         fs: Cell::new(false),
+        fs_peek: Cell::new(crate::fs_peek::Peek::default()),
         desk_hide: Cell::new(false),
         desk_t: Cell::new(0),
         btns: RefCell::new(Vec::new()),
