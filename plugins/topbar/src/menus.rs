@@ -20,6 +20,51 @@ const CLOSE_BAR: &str = "M7 7l10 10M17 7L7 17";
 const SHOT: &str = "M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4M12 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z";
 const REC: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 15.4a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8z";
 const REC_STOP: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9.5h5v5h-5z";
+const TERMINAL: &str = "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M12.5 15h4";
+const DISK_MAP: &str = "M4 4h16v16H4zM12 4v16M12 11h8M4 14h8";
+
+/// What a row of the bar's own menu (a right click on an empty spot of the bar) does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Act {
+    Settings,
+    Personalize,
+    TaskManager,
+    Terminal,
+    Disk,
+    Cleaner,
+    Shot,
+    Record,
+    Purge,
+    CloseBar,
+}
+
+/// The rows of the bar's own menu with what each does. Rows for programs that are not installed (WinRust's terminal, WinRust
+/// Disk, purge) are left out, so the action goes with its row instead of being found again by position.
+fn ctx_rows() -> Vec<(Item, Act)> {
+    let mut rows = vec![
+        (Item::new(GEAR, t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置")).keys(&["Win", "I"]), Act::Settings),
+        (Item::new(PALETTE, t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化")), Act::Personalize),
+        (Item::new(CHART, t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).keys(&["Ctrl", "Shift", "Esc"]).rule(), Act::TaskManager),
+    ];
+    if terminal_exe().is_some() {
+        rows.push((Item::new(TERMINAL, t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端")).keys(&["Ctrl", "Alt", "T"]), Act::Terminal));
+    }
+    if disk_exe().is_some() {
+        rows.push((Item::new(DISK_MAP, "WinRust Disk"), Act::Disk));
+    }
+    rows.push((Item::new(BROOM, t!("Чистильщик диска", "Disk Cleaner", ja: "ディスク クリーナー", pt: "Limpador de Disco", zh: "磁盘清理")), Act::Cleaner));
+    rows.push((Item::new(SHOT, t!("Скриншот", "Screenshot", ja: "スクリーンショット", pt: "Captura de tela", zh: "截图")).keys(&["Win", "Shift", "S"]).rule(), Act::Shot));
+    rows.push(if snip::recording() {
+        (Item::new(REC_STOP, t!("Остановить запись", "Stop recording", ja: "録画を停止", pt: "Parar gravação", zh: "停止录制")).keys(&["Win", "Shift", "R"]).danger(), Act::Record)
+    } else {
+        (Item::new(REC, t!("Запись экрана", "Record screen", ja: "画面を録画", pt: "Gravar a tela", zh: "录制屏幕")).keys(&["Win", "Shift", "R"]), Act::Record)
+    });
+    if purge_installed() {
+        rows.push((Item::new(BROOM, t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）")).danger(), Act::Purge));
+    }
+    rows.push((Item::new(CLOSE_BAR, t!("Закрыть панель", "Close the bar", ja: "バーを閉じる", pt: "Fechar a barra", zh: "关闭任务栏")).danger().rule(), Act::CloseBar));
+    rows
+}
 
 /// The rows of a bar menu (`ctx`: an empty spot of the bar, `clock`) and its width in DIPs.
 pub(crate) fn bar_menu_items(kind: &str) -> (Vec<Item>, f32) {
@@ -31,54 +76,34 @@ pub(crate) fn bar_menu_items(kind: &str) -> (Vec<Item>, f32) {
             ],
             272.0,
         ),
-        _ => {
-            let mut items = vec![
-                Item::new(GEAR, t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置")).keys(&["Win", "I"]),
-                Item::new(PALETTE, t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化")),
-                Item::new(CHART, t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).keys(&["Ctrl", "Shift", "Esc"]).rule(),
-                Item::new(BROOM, t!("Чистильщик диска", "Disk Cleaner", ja: "ディスク クリーナー", pt: "Limpador de Disco", zh: "磁盘清理")),
-                Item::new(SHOT, t!("Скриншот", "Screenshot", ja: "スクリーンショット", pt: "Captura de tela", zh: "截图")).keys(&["Win", "Shift", "S"]).rule(),
-                if snip::recording() {
-                    Item::new(REC_STOP, t!("Остановить запись", "Stop recording", ja: "録画を停止", pt: "Parar gravação", zh: "停止录制")).keys(&["Win", "Shift", "R"]).danger()
-                } else {
-                    Item::new(REC, t!("Запись экрана", "Record screen", ja: "画面を録画", pt: "Gravar a tela", zh: "录制屏幕")).keys(&["Win", "Shift", "R"])
-                },
-            ];
-            if purge_installed() {
-                items.push(Item::new(BROOM, t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）")).danger());
-            }
-            items.push(Item::new(CLOSE_BAR, t!("Закрыть панель", "Close the bar", ja: "バーを閉じる", pt: "Fechar a barra", zh: "关闭任务栏")).danger().rule());
-            (items, if purge_installed() { 340.0 } else { 288.0 })
-        }
+        _ => (ctx_rows().into_iter().map(|(item, _)| item).collect(), if purge_installed() { 340.0 } else { 288.0 }),
     }
 }
 
-/// What row `i` of a bar menu does.
-unsafe fn pick(kind: &str, i: usize) {
-    match kind {
-        "clock" => {
-            if i == 0 {
-                // the classic applet opens at once with or without Explorer; the Settings page needs Explorer started first
-                let _ = Command::new("control.exe").arg("timedate.cpl").creation_flags(NO_WINDOW).spawn();
-            } else {
-                open(&wide("ms-settings:notifications"));
-            }
-        }
-        _ => {
-            let pu = purge_installed();
-            let i = if pu && i == 6 { 99 } else { i };
-            match i {
-                0 => open(&wide("ms-settings:")),
-                1 => open(&wide("ms-settings:personalization")),
-                // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
-                2 => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
-                3 => open_cleaner(),
-                4 => snip::open(ui::snip::Kind::Shot),
-                5 => snip::toggle_rec(),
-                99 => open_purge(),
-                _ => _ = PostMessageW(FindWindowW(wide("topbar").as_ptr(), null()), WM_CLOSE, 0, 0), // quits the bar, brings the Windows taskbar back
-            }
-        }
+/// What a row of the clock's menu does.
+unsafe fn pick_clock(i: usize) {
+    if i == 0 {
+        // the classic applet opens at once with or without Explorer; the Settings page needs Explorer started first
+        let _ = Command::new("control.exe").arg("timedate.cpl").creation_flags(NO_WINDOW).spawn();
+    } else {
+        open(&wide("ms-settings:notifications"));
+    }
+}
+
+/// What a row of the bar's own menu does.
+unsafe fn ctx_act(a: Act) {
+    match a {
+        Act::Settings => open(&wide("ms-settings:")),
+        Act::Personalize => open(&wide("ms-settings:personalization")),
+        // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
+        Act::TaskManager => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
+        Act::Terminal => open_terminal(None),
+        Act::Disk => open_disk(),
+        Act::Cleaner => open_cleaner(),
+        Act::Shot => snip::open(ui::snip::Kind::Shot),
+        Act::Record => snip::toggle_rec(),
+        Act::Purge => open_purge(),
+        Act::CloseBar => _ = PostMessageW(FindWindowW(wide("topbar").as_ptr(), null()), WM_CLOSE, 0, 0), // quits the bar, brings the Windows taskbar back
     }
 }
 
@@ -91,8 +116,20 @@ pub(crate) unsafe fn bar_menu(kind: &'static str, a: panel::Anchor) {
     if panel::is_open(Id::Menu) && OPEN.get() == kind {
         return panel::close();
     }
-    let (items, w) = bar_menu_items(kind);
-    menu_at(items, w, a, move |i| unsafe { pick(kind, i) });
+    if kind == "clock" {
+        let (items, w) = bar_menu_items(kind);
+        menu_at(items, w, a, move |i| unsafe { pick_clock(i) });
+    } else {
+        // the actions are taken with the rows, so what was shown is what a click does
+        let (items, acts): (Vec<Item>, Vec<Act>) = ctx_rows().into_iter().unzip();
+        let w = if purge_installed() { 340.0 } else { 288.0 };
+        menu_at(items, w, a, move |i| {
+            if let Some(&a) = acts.get(i) {
+                // SAFETY: on the bar's thread, from its menu.
+                unsafe { ctx_act(a) }
+            }
+        });
+    }
     OPEN.set(kind);
 }
 
@@ -300,9 +337,10 @@ pub(crate) unsafe fn desk_menu(r: &winrust_common::deskmenu::Request) -> Option<
         }
     }
     let disk = r.drive.and_then(|d| disk_of(d));
-    let (w, h) = DeskPanel::size_for(disk.is_some());
+    let term = terminal_exe().is_some();
+    let (w, h) = DeskPanel::size_for(disk.is_some(), term);
     let (at, corner) = ui::desk_menu::place(r.at, ((w * s).round() as i32, (h * s).round() as i32), room, (12.0 * s).round() as i32, s);
-    let st = State { sort: r.sort, size: r.size, auto: r.auto, shown: r.shown, recording: snip::recording(), disk };
+    let st = State { sort: r.sort, size: r.size, auto: r.auto, shown: r.shown, recording: snip::recording(), disk, term };
     let content = DeskPanel::new(st, at, corner, |p| {
         let later = |wp: usize| {
             thread::spawn(move || {
@@ -315,6 +353,7 @@ pub(crate) unsafe fn desk_menu(r: &winrust_common::deskmenu::Request) -> Option<
             DeskPick::Cmd(c) => _ = deskmenu::send(c),
             DeskPick::Shot => later(0),
             DeskPick::Record => later(3),
+            DeskPick::Terminal => open_terminal(desktop_dir().as_deref()),
         }
     });
     let a = panel::Anchor { side: i18n::style::side(), button: (r.at.0, r.at.1, r.at.0 + 1, r.at.1 + 1), bar: bar.map_or((0, 0, 0, 0), |a| a.bar), screen: (m.right - m.left, m.bottom - m.top), origin: (m.left, m.top) };

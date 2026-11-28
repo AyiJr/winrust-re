@@ -46,6 +46,7 @@ pub use winrust_ui::frame::{Inset, Origin, Pose, Entry, Exit, Rise, Cx, Mods, Fr
 
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 const WM_MOUSEACTIVATE: u32 = 0x0021;
+const WM_SYSKEYDOWN: u32 = 0x0104;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_RETURN: u32 = 0x0D;
 const VK_SPACE: u32 = 0x20;
@@ -302,15 +303,25 @@ pub trait Content {
     /// The item under a point; its number is whatever the content chooses.
     fn hit(&self, x: f32, y: f32) -> Option<i32>;
     fn click(&mut self, _id: i32, _b: Button, _cx: &mut Cx) {}
+    /// The left button went down on item `id` at `(x, y)`: true = the item can be dragged elsewhere, so it is not clicked
+    /// now; it gets `drag` while the button is held and decides in `released` whether the press was a click after all.
+    fn grab(&mut self, _id: i32, _x: f32, _y: f32) -> bool {
+        false
+    }
     /// The pointer moved to `(x, y)` with the button still down on item `id` (a slider's knob): the pointer is captured, so
     /// the point can be outside the box.
     fn drag(&mut self, _id: i32, _x: f32, _y: f32) {}
     /// The button that went down on item `id` came up.
     fn release(&mut self, _id: i32) {}
-    /// The same, for a content that acts on the release instead of the press (the Start launcher: an app that was dragged is
-    /// dropped, one that was not is opened): it can ask the frame to close.
+    /// The same, for an item that acts when the button comes up and not when it goes down (a tile that can also be dragged
+    /// is not clicked until the press has proved not to be a drag): it may close the panel, as a click may.
     fn released(&mut self, id: i32, _cx: &mut Cx) {
         self.release(id);
+    }
+    /// An arrow key with Alt held (the keyboard's way to move an item that the pointer drags), on the hovered item: true =
+    /// taken.
+    fn alt_arrow(&mut self, _hover: Option<i32>, _dir: Dir, _cx: &mut Cx) -> bool {
+        false
     }
     /// A key before the frame handles it (Esc closes, arrows move the hover, Enter and Space click): true = taken. A panel
     /// with a text field takes its editing keys here.
@@ -742,6 +753,10 @@ impl Popup {
         self.hover = self.content.hit(lx, ly);
         if let Some(id) = self.hover {
             self.press = Some(id);
+            // an item that can be picked up waits for the button to come up before it counts the press as a click
+            if b == Button::Left && self.content.grab(id, lx, ly) {
+                return cx;
+            }
             self.content.click(id, b, &mut cx);
             if b == Button::Left {
                 self.content.drag(id, lx, ly); // a slider takes the value under the pointer at once
@@ -755,11 +770,27 @@ impl Popup {
         let mut cx = Cx { at: self.at, scale: self.scale, ..Cx::default() };
         if let Some(id) = self.press.take() {
             self.content.released(id, &mut cx);
-            // what was dragged may have changed what lies under the pointer
+            // what was dropped may have changed what lies under the pointer
             if let Some((x, y)) = self.ptr {
                 let (lx, ly) = self.local(x, y);
                 self.hover = self.content.hit(lx, ly);
             }
+        }
+        cx
+    }
+
+    /// An arrow key went down with Alt held: the content may move the hovered item with it; the hover stays on the item.
+    pub fn alt_arrow(&mut self, vk: u32) -> Cx {
+        let mut cx = Cx { at: self.at, scale: self.scale, alt: true, ..Cx::default() };
+        let dir = match vk {
+            VK_UP => Dir::Up,
+            VK_DOWN => Dir::Down,
+            VK_LEFT => Dir::Left,
+            VK_RIGHT => Dir::Right,
+            _ => return cx,
+        };
+        if self.closing.is_none() {
+            self.content.alt_arrow(self.hover, dir, &mut cx);
         }
         cx
     }
@@ -1640,7 +1671,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 cx
             })
             .flatten();
+            // an item that acts on the way up (a quick settings tile) may ask what a click asks
             if let Some(cx) = cx {
+                apply(cx);
+            }
+        }
+        // Alt makes an arrow a system key: Alt and an arrow move the focused item (a quick settings tile). Every other system
+        // key (Alt+F4, Alt+Space) stays Windows' own.
+        WM_SYSKEYDOWN if matches!(wp as u32, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN) => {
+            let cx = with(|h| h.popup.as_mut().map(|p| p.alt_arrow(wp as u32))).flatten();
+            if let Some(cx) = cx {
+                with(|h| h.frame(now()));
                 apply(cx);
             }
         }
