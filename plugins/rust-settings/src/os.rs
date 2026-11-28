@@ -83,7 +83,15 @@ pub trait Os {
     fn bt_set_bluetooth(&self, on: bool, done: Ping);
     fn bt_set_airplane(&self, on: bool, done: Ping);
     fn bt_scan(&self, done: Ping);
-    fn bt_pair(&self, id: String, done: Ping);
+    /// Starts pairing `id` as attempt `session`: what Windows asks comes back through `bt_pair_poll` (`notify` says there is
+    /// something to read) and waits for `bt_pair_accept` or `bt_pair_cancel`; nothing is accepted on its own.
+    fn bt_pair(&self, id: String, session: u32, notify: bt::Notify);
+    /// What the pairing said since the last call, oldest first.
+    fn bt_pair_poll(&self) -> Vec<bt::PairEvent>;
+    /// Accepts the request of `session` that waits, with the PIN when the request was for one.
+    fn bt_pair_accept(&self, session: u32, pin: Option<String>);
+    /// Lets the request of `session` go unaccepted and cancels the pairing (also when the window closes).
+    fn bt_pair_cancel(&self, session: u32);
     fn bt_unpair(&self, id: String, done: Ping);
     fn bt_take_note(&self) -> Option<String>;
 
@@ -350,8 +358,17 @@ impl Os for Live {
     fn bt_scan(&self, done: Ping) {
         bt::scan(done);
     }
-    fn bt_pair(&self, id: String, done: Ping) {
-        bt::pair(id, done);
+    fn bt_pair(&self, id: String, session: u32, notify: bt::Notify) {
+        bt::pair(id, session, notify);
+    }
+    fn bt_pair_poll(&self) -> Vec<bt::PairEvent> {
+        bt::pair_poll()
+    }
+    fn bt_pair_accept(&self, session: u32, pin: Option<String>) {
+        bt::pair_accept(session, pin);
+    }
+    fn bt_pair_cancel(&self, session: u32) {
+        bt::pair_cancel(session);
     }
     fn bt_unpair(&self, id: String, done: Ping) {
         bt::unpair(id, done);

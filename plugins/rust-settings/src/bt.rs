@@ -1,17 +1,22 @@
 //! Bluetooth and airplane mode through Windows.Devices.Radios / Devices.Enumeration (no admin, no Settings app): the radio switch,
-//! paired devices with their connection state, pairing a nearby device and removing a paired one. The WinRT calls wait, so they
-//! run in a thread and leave their result in `STATE`, which the window reads on its next refresh.
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering::Relaxed},
+//! paired devices with their connection state, pairing a nearby device (Windows' questions wait for the person: see `pair`) and
+//! removing a paired one. The WinRT calls wait, so they run in a
+//! thread and leave their result in `STATE`, which the window reads on its next refresh.
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    },
+    time::Duration,
 };
 use windows::{
     Devices::{
         Bluetooth::BluetoothDevice,
-        Enumeration::{DeviceInformation, DevicePairingKinds, DevicePairingResultStatus, DeviceUnpairingResultStatus},
+        Enumeration::{DeviceInformation, DevicePairingKinds, DevicePairingRequestedEventArgs, DevicePairingResultStatus, DeviceUnpairingResultStatus},
         Radios::{Radio, RadioKind, RadioState},
     },
-    Foundation::TypedEventHandler,
+    Foundation::{Deferral, TypedEventHandler},
     core::HSTRING,
 };
 
@@ -136,42 +141,276 @@ pub fn scan(done: impl FnOnce() + Send + 'static) {
     });
 }
 
-fn pairing_text(code: i32) -> String {
-    match DevicePairingResultStatus(code) {
-        DevicePairingResultStatus::Paired => t!("Устройство подключено", "Device paired", ja: "デバイスをペアリングしました", pt: "Dispositivo pareado", zh: "设备已配对").into(),
-        DevicePairingResultStatus::AlreadyPaired => t!("Уже сопряжено", "Already paired", ja: "すでにペアリング済みです", pt: "Já pareado", zh: "已配对").into(),
-        DevicePairingResultStatus::AuthenticationFailure | DevicePairingResultStatus::AuthenticationNotAllowed => t!("Сопряжение отклонено устройством", "The device refused to pair", ja: "デバイスがペアリングを拒否しました", pt: "O dispositivo recusou o pareamento", zh: "设备拒绝配对").into(),
-        DevicePairingResultStatus::RequiredHandlerNotRegistered | DevicePairingResultStatus::RejectedByHandler => t!("Для этого устройства нужен ввод PIN: сопрягите его в параметрах Windows", "This device needs a PIN: pair it in Windows' own settings", ja: "このデバイスには PIN が必要です。Windows の設定でペアリングしてください", pt: "Este dispositivo precisa de um PIN: pareie-o nas configurações do próprio Windows", zh: "此设备需要 PIN：请在 Windows 设置中配对").into(),
-        _ => tf!("Не удалось сопрячь (код {})", "Could not pair (code {})", ja: "ペアリングできませんでした (コード {})", pt: "Não foi possível parear (código {})", zh: "无法配对（代码 {}）", code),
+/// What Windows asks of the person when it pairs a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairKind {
+    /// Nothing to compare or type: pressing "Pair" was the consent.
+    ConfirmOnly,
+    /// A code to type on the device's own keyboard.
+    DisplayPin,
+    /// A code that must be the same on the device (the one request that must never be accepted unseen).
+    ConfirmPinMatch,
+    /// A PIN from the device's manual to type here.
+    ProvidePin,
+    /// A password or an address: not something this window asks for.
+    Unsupported,
+}
+
+impl PairKind {
+    /// What a request says it is (the flags Windows sets; the strictest one wins if it ever sends several).
+    #[must_use]
+    pub fn of(k: DevicePairingKinds) -> Self {
+        if k.0 & DevicePairingKinds::ConfirmPinMatch.0 != 0 {
+            Self::ConfirmPinMatch
+        } else if k.0 & DevicePairingKinds::DisplayPin.0 != 0 {
+            Self::DisplayPin
+        } else if k.0 & DevicePairingKinds::ProvidePin.0 != 0 {
+            Self::ProvidePin
+        } else if k == DevicePairingKinds::ConfirmOnly {
+            Self::ConfirmOnly
+        } else {
+            Self::Unsupported
+        }
     }
 }
 
-/// Pairs a device from `nearby`: confirmation and a displayed PIN are accepted here (the PIN is shown in the note so it can be
-/// compared with the device); a device that wants a PIN typed in is reported.
-pub fn pair(id: String, done: impl FnOnce() + Send + 'static) {
+/// How a pairing ended, as far as the person is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairOutcome {
+    Paired,
+    /// A wrong PIN when one was typed, a refusal otherwise.
+    AuthFailed,
+    /// The device or Windows said no.
+    Declined,
+    TimedOut,
+    /// Cancelled (by us, or by the device).
+    Cancelled,
+    /// The device wants something this window does not ask for (a password, an address): Windows' own settings do.
+    Unsupported,
+    Other,
+}
+
+/// The outcome of a `DevicePairingResultStatus` and the status' name (shown in small print for whoever has to look it up).
+#[must_use]
+pub fn outcome_of(code: i32) -> (PairOutcome, &'static str) {
+    use DevicePairingResultStatus as S;
+    let s = S(code);
+    let name = match s {
+        S::Paired => "Paired",
+        S::NotReadyToPair => "NotReadyToPair",
+        S::NotPaired => "NotPaired",
+        S::AlreadyPaired => "AlreadyPaired",
+        S::ConnectionRejected => "ConnectionRejected",
+        S::TooManyConnections => "TooManyConnections",
+        S::HardwareFailure => "HardwareFailure",
+        S::AuthenticationTimeout => "AuthenticationTimeout",
+        S::AuthenticationNotAllowed => "AuthenticationNotAllowed",
+        S::AuthenticationFailure => "AuthenticationFailure",
+        S::NoSupportedProfiles => "NoSupportedProfiles",
+        S::ProtectionLevelCouldNotBeMet => "ProtectionLevelCouldNotBeMet",
+        S::AccessDenied => "AccessDenied",
+        S::InvalidCeremonyData => "InvalidCeremonyData",
+        S::PairingCanceled => "PairingCanceled",
+        S::OperationAlreadyInProgress => "OperationAlreadyInProgress",
+        S::RequiredHandlerNotRegistered => "RequiredHandlerNotRegistered",
+        S::RejectedByHandler => "RejectedByHandler",
+        S::RemoteDeviceHasAssociation => "RemoteDeviceHasAssociation",
+        S::Failed => "Failed",
+        _ => "Unknown",
+    };
+    let o = match s {
+        S::Paired | S::AlreadyPaired => PairOutcome::Paired,
+        S::AuthenticationFailure => PairOutcome::AuthFailed,
+        S::ConnectionRejected | S::AuthenticationNotAllowed => PairOutcome::Declined,
+        S::AuthenticationTimeout => PairOutcome::TimedOut,
+        S::PairingCanceled | S::RejectedByHandler => PairOutcome::Cancelled,
+        S::RequiredHandlerNotRegistered => PairOutcome::Unsupported,
+        _ => PairOutcome::Other,
+    };
+    (o, name)
+}
+
+/// What the pairing thread tells the window, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairWhat {
+    /// Windows wants an answer (the pairing waits for it); `pin` is the code to show, empty when there is none.
+    Request { kind: PairKind, pin: String },
+    /// The pairing is over; `status` is Windows' name for what happened.
+    Result { outcome: PairOutcome, status: String },
+}
+
+/// One thing said about the pairing of `session` (the window numbers its attempts, so a late word of an abandoned one is ignored).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairEvent {
+    pub session: u32,
+    pub what: PairWhat,
+}
+
+/// What the pairing thread calls after it has put an event in the queue (the window then reads the queue on its own thread).
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// A request Windows is holding open for us: it waits for `Accept` until the deferral is completed.
+struct Hold {
+    args: DevicePairingRequestedEventArgs,
+    deferral: Deferral,
+    /// Which request it is, for the watchdog.
+    no: u32,
+}
+
+/// The pairing that runs now (only one does).
+struct Active {
+    session: u32,
+    /// Cancels the `PairAsync` that runs.
+    cancel_op: Option<Arc<dyn Fn() + Send + Sync>>,
+    hold: Option<Hold>,
+    cancelled: bool,
+}
+
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+static EVENTS: Mutex<VecDeque<PairEvent>> = Mutex::new(VecDeque::new());
+static REQUESTS: AtomicU32 = AtomicU32::new(0);
+
+/// How long a request may stay unanswered before it is let go without being accepted (the window gives up after 30 s; this is for a
+/// window that is gone).
+const HOLD_LIMIT: Duration = Duration::from_secs(45);
+
+fn say(session: u32, what: PairWhat) {
+    if let Ok(mut q) = EVENTS.lock() {
+        q.push_back(PairEvent { session, what });
+    }
+}
+
+/// What the pairing threads said since the last call.
+pub fn pair_poll() -> Vec<PairEvent> {
+    EVENTS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+}
+
+/// Lets a request go without accepting it (Windows then treats it as refused).
+fn release(h: Hold) {
+    let _ = h.deferral.Complete();
+}
+
+/// The request of `session` that waits, taken out of its hold.
+fn take_hold(session: u32) -> Option<Hold> {
+    ACTIVE.lock().ok().and_then(|mut a| a.as_mut().filter(|a| a.session == session).and_then(|a| a.hold.take()))
+}
+
+/// Answers the request that waits: `Accept()` (with the PIN when there is one), and completes the deferral. The call goes to a thread
+/// of its own because it is a COM call into Windows' broker and the caller is the window.
+pub fn pair_accept(session: u32, pin: Option<String>) {
+    let Some(h) = take_hold(session) else { return };
     std::thread::spawn(move || {
-        let msg = (|| -> windows::core::Result<String> {
+        let _ = match &pin {
+            Some(p) => h.args.AcceptWithPin(&HSTRING::from(p.as_str())),
+            None => h.args.Accept(),
+        };
+        release(h);
+    });
+}
+
+/// Ends the pairing without accepting anything: the request that waits is let go, and a pairing that has gone on is cancelled.
+pub fn pair_cancel(session: u32) {
+    let (hold, op) = {
+        let Ok(mut g) = ACTIVE.lock() else { return };
+        let Some(a) = g.as_mut().filter(|a| a.session == session) else { return };
+        a.cancelled = true;
+        (a.hold.take(), a.cancel_op.clone())
+    };
+    std::thread::spawn(move || {
+        if let Some(h) = hold {
+            release(h);
+        }
+        if let Some(cancel) = op {
+            cancel();
+        }
+    });
+}
+
+/// Pairs a device from `nearby`. Windows' questions come back as events (`pair_poll`) and wait, held with a deferral, for
+/// `pair_accept` or `pair_cancel`: nothing is accepted here, so a code to compare is only ever accepted by a person who saw it.
+pub fn pair(id: String, session: u32, notify: Notify) {
+    // an attempt that is still winding down is cancelled: only one pairing runs
+    let before = ACTIVE.lock().ok().and_then(|a| a.as_ref().map(|a| a.session));
+    if let Some(old) = before {
+        pair_cancel(old);
+    }
+    if let Ok(mut a) = ACTIVE.lock() {
+        *a = Some(Active { session, cancel_op: None, hold: None, cancelled: false });
+    }
+    std::thread::spawn(move || {
+        let done = notify.clone();
+        let r = (|| -> windows::core::Result<(PairOutcome, String)> {
             let info = DeviceInformation::CreateFromIdAsync(&HSTRING::from(&id))?.join()?;
             let custom = info.Pairing()?.Custom()?;
-            custom.PairingRequested(&TypedEventHandler::new(|_, args: windows::core::Ref<windows::Devices::Enumeration::DevicePairingRequestedEventArgs>| {
-                if let Some(a) = args.as_ref() {
-                    if a.PairingKind().is_ok_and(|k| k == DevicePairingKinds::ConfirmPinMatch || k == DevicePairingKinds::DisplayPin) {
-                        let pin = a.Pin().map(|p| p.to_string()).unwrap_or_default();
-                        with(|s| s.note = tf!("PIN: {}  (сравните с устройством)", "PIN: {}  (compare with the device)", ja: "PIN: {}  (デバイスと照合してください)", pt: "PIN: {}  (compare com o dispositivo)", zh: "PIN：{}（与设备比对）", pin));
-                    }
-                    a.Accept()?;
+            let ask = notify.clone();
+            let token = custom.PairingRequested(&TypedEventHandler::new(move |_, args: windows::core::Ref<DevicePairingRequestedEventArgs>| {
+                let Some(a) = args.as_ref() else { return Ok(()) };
+                let kind = PairKind::of(a.PairingKind()?);
+                let pin = a.Pin().map(|p| p.to_string()).unwrap_or_default();
+                let deferral = a.GetDeferral()?;
+                let no = REQUESTS.fetch_add(1, Relaxed) + 1;
+                let held = ACTIVE.lock().ok().is_some_and(|mut g| {
+                    g.as_mut().filter(|x| x.session == session && !x.cancelled).is_some_and(|x| {
+                        x.hold = Some(Hold { args: a.clone(), deferral: deferral.clone(), no });
+                        true
+                    })
+                });
+                if !held {
+                    let _ = deferral.Complete(); // nobody is asking any more: not accepted
+                    return Ok(());
                 }
+                say(session, PairWhat::Request { kind, pin });
+                ask();
+                // a request nobody answers is not held for ever
+                std::thread::spawn(move || {
+                    std::thread::sleep(HOLD_LIMIT);
+                    let late = ACTIVE.lock().ok().and_then(|mut g| g.as_mut().filter(|x| x.session == session && x.hold.as_ref().is_some_and(|h| h.no == no)).and_then(|x| x.hold.take()));
+                    if let Some(h) = late {
+                        release(h);
+                    }
+                });
                 Ok(())
             }))?;
-            let kinds = DevicePairingKinds::ConfirmOnly | DevicePairingKinds::DisplayPin | DevicePairingKinds::ConfirmPinMatch;
-            let r = custom.PairAsync(kinds)?.join()?;
-            Ok(pairing_text(r.Status()?.0))
-        })()
-        .unwrap_or_else(|e| tf!("Не удалось сопрячь: {}", "Could not pair: {}", ja: "ペアリングできませんでした: {}", pt: "Não foi possível parear: {}", zh: "无法配对：{}", e.message()));
-        with(|s| s.note = msg);
+            let kinds = DevicePairingKinds::ConfirmOnly | DevicePairingKinds::DisplayPin | DevicePairingKinds::ConfirmPinMatch | DevicePairingKinds::ProvidePin;
+            let res = (|| -> windows::core::Result<(PairOutcome, &'static str)> {
+                let op = custom.PairAsync(kinds)?;
+                let stop = op.clone();
+                let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    let _ = stop.Cancel();
+                });
+                let cancelled = ACTIVE.lock().ok().is_some_and(|mut g| {
+                    g.as_mut().filter(|a| a.session == session).is_some_and(|a| {
+                        a.cancel_op = Some(cancel.clone());
+                        a.cancelled
+                    })
+                });
+                if cancelled {
+                    cancel();
+                }
+                let r = op.join()?;
+                Ok(outcome_of(r.Status()?.0))
+            })();
+            let _ = custom.RemovePairingRequested(token);
+            res.map(|(o, name)| (o, name.to_string()))
+        })();
+        // whatever is still held (the pairing ended first) is let go, and the attempt is over
+        let (hold, cancelled) = ACTIVE
+            .lock()
+            .ok()
+            .and_then(|mut g| if g.as_ref().is_some_and(|a| a.session == session) { g.take().map(|a| (a.hold, a.cancelled)) } else { None })
+            .unwrap_or((None, false));
+        if let Some(h) = hold {
+            release(h);
+        }
+        let (outcome, status) = match r {
+            Ok(x) => x,
+            Err(_) if cancelled => (PairOutcome::Cancelled, "PairingCanceled".to_string()),
+            Err(e) => (PairOutcome::Other, format!("0x{:08X}", e.code().0)),
+        };
+        say(session, PairWhat::Result { outcome, status });
+        done();
         BUSY.store(false, Relaxed);
         refresh(|| {});
-        done();
     });
 }
 
@@ -193,4 +432,46 @@ pub fn unpair(id: String, done: impl FnOnce() + Send + 'static) {
 
 pub fn take_note() -> Option<String> {
     with(|s| std::mem::take(&mut s.note)).filter(|n| !n.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_windows_asks_is_told_apart() {
+        assert_eq!(PairKind::of(DevicePairingKinds::ConfirmOnly), PairKind::ConfirmOnly);
+        assert_eq!(PairKind::of(DevicePairingKinds::DisplayPin), PairKind::DisplayPin);
+        assert_eq!(PairKind::of(DevicePairingKinds::ConfirmPinMatch), PairKind::ConfirmPinMatch);
+        assert_eq!(PairKind::of(DevicePairingKinds::ProvidePin), PairKind::ProvidePin);
+        assert_eq!(PairKind::of(DevicePairingKinds::ProvidePasswordCredential), PairKind::Unsupported);
+        assert_eq!(PairKind::of(DevicePairingKinds::ProvideAddress), PairKind::Unsupported);
+        assert_eq!(PairKind::of(DevicePairingKinds::None), PairKind::Unsupported);
+        // if several are ever set together, the one that needs the person's eyes wins, never the plain "yes"
+        assert_eq!(PairKind::of(DevicePairingKinds::ConfirmOnly | DevicePairingKinds::ConfirmPinMatch), PairKind::ConfirmPinMatch);
+    }
+
+    #[test]
+    fn windows_results_become_what_the_person_is_told() {
+        use DevicePairingResultStatus as S;
+        let o = |s: S| outcome_of(s.0);
+        assert_eq!(o(S::Paired), (PairOutcome::Paired, "Paired"));
+        assert_eq!(o(S::AlreadyPaired), (PairOutcome::Paired, "AlreadyPaired"));
+        assert_eq!(o(S::AuthenticationFailure), (PairOutcome::AuthFailed, "AuthenticationFailure"));
+        assert_eq!(o(S::ConnectionRejected), (PairOutcome::Declined, "ConnectionRejected"));
+        assert_eq!(o(S::AuthenticationNotAllowed), (PairOutcome::Declined, "AuthenticationNotAllowed"));
+        assert_eq!(o(S::AuthenticationTimeout), (PairOutcome::TimedOut, "AuthenticationTimeout"));
+        assert_eq!(o(S::PairingCanceled), (PairOutcome::Cancelled, "PairingCanceled"));
+        assert_eq!(o(S::RejectedByHandler), (PairOutcome::Cancelled, "RejectedByHandler"));
+        assert_eq!(o(S::RequiredHandlerNotRegistered), (PairOutcome::Unsupported, "RequiredHandlerNotRegistered"));
+        assert_eq!(o(S::HardwareFailure), (PairOutcome::Other, "HardwareFailure"));
+        assert_eq!(outcome_of(12345), (PairOutcome::Other, "Unknown"));
+    }
+
+    #[test]
+    fn answers_for_an_attempt_that_is_not_running_reach_nothing() {
+        pair_accept(99, Some("0000".into()));
+        pair_cancel(99);
+        assert!(pair_poll().is_empty());
+    }
 }
