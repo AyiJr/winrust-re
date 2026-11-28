@@ -57,7 +57,8 @@ pub fn busy() -> bool {
     RUNNING.load(Relaxed)
 }
 
-/// Asks the running pack / unpack to stop (a copy ignores it). The half-made archive or folder is removed.
+/// Asks the running job to stop: a copy stops inside the file it is on (what was copied before stays, a move deletes nothing), a pack
+/// or unpack removes its half-made archive or folder. Only a 7z unpack cannot be stopped (its library has no hook).
 pub fn cancel() {
     if let Some(p) = JOB.lock().unwrap().as_ref() {
         p.cancel.store(true, Relaxed);
@@ -190,7 +191,7 @@ fn copy_file(src: &Path, dst: &Path, size: u64, p: &Progress) -> std::io::Result
         let (prog, last) = unsafe { &mut *(data as *mut (&Progress, u64)) };
         prog.bytes.fetch_add(done as u64 - *last, Relaxed);
         *last = done as u64;
-        0 // PROGRESS_CONTINUE
+        if prog.cancelled() { 1 } else { 0 } // PROGRESS_CANCEL: the copy of this file stops and its half-written target is deleted by Windows
     }
     // a path past MAX_PATH goes to CopyFileExW in its \\?\ form (it would not find the file otherwise)
     let w = |p: &Path| -> Vec<u16> { crate::longpath::wide(p) };
@@ -236,6 +237,9 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         for _ in 0..threads {
             s.spawn(|| {
                 while let Some(e) = files.get(next.fetch_add(1, Relaxed) as usize) {
+                    if p.cancelled() {
+                        break;
+                    }
                     let dst = to.join(&e.1);
                     match copy_file(&e.0, &dst, e.2.unwrap(), p) {
                         Ok(()) => _ = p.files.fetch_add(1, Relaxed),
@@ -246,6 +250,11 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         }
     });
     let errors = errors.into_inner().unwrap();
+    if p.cancelled() {
+        // stopped on request: the files that were stopped are not listed as errors, a move deletes nothing, and the window is told
+        // (an error, so that a cut stays on the clipboard)
+        return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消").to_string());
+    }
     if !errors.is_empty() {
         let more = if errors.len() > 5 { format!("\n... and {} more", errors.len() - 5) } else { String::new() };
         let kept = if then_delete { "\nNothing was deleted from the source." } else { "" };
@@ -416,6 +425,28 @@ mod tests {
         copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap();
         assert!(d.join("dst/src (2)/a/two.bin").is_file() && !d.join("src").exists());
         assert!(!can_fast_copy(&[d.join("dst")], &d.join("dst/src")), "into itself");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_stops_on_cancel_leaves_no_half_file_and_a_move_deletes_nothing() {
+        let d = tmp("cancel");
+        tree(&d);
+        fs::create_dir(d.join("dst")).unwrap();
+        // cancelled before it starts: nothing is copied, nothing deleted, the answer is an error (so a cut stays on the clipboard)
+        let p = Progress::new(String::new());
+        p.cancel.store(true, Relaxed);
+        let r = copy_now(&[d.join("src")], &d.join("dst"), true, &p);
+        assert_eq!(r, Err("Отменено".to_string()), "tests run in Russian");
+        assert!(d.join("src/one.txt").is_file() && d.join("src/a/two.bin").is_file(), "the source is whole");
+        assert!(!d.join("dst/src/one.txt").exists());
+        // cancelled inside a file (the callback of CopyFileExW says stop): an error and no half-written target
+        let (src, dst) = (d.join("big.bin"), d.join("big-copy.bin"));
+        fs::write(&src, vec![3u8; 8 << 20]).unwrap();
+        assert!(copy_file(&src, &dst, 8 << 20, &p).is_err());
+        assert!(!dst.exists(), "Windows deletes the half-written file");
+        // not cancelled: the same call works
+        assert!(copy_file(&src, &dst, 8 << 20, &Progress::new(String::new())).is_ok());
         let _ = fs::remove_dir_all(&d);
     }
 
