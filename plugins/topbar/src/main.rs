@@ -1107,23 +1107,33 @@ fn refresh_buttons() {
 thread_local! {
     // hwnd -> (pid, when read, AppUserModelID, icon): the AUMID is a COM call and a host app's icon up to two 40 ms
     // WM_GETICON round trips, too much for every refresh; re-read after META_TTL (apps set both shortly after start)
-    static META: RefCell<HashMap<usize, (u32, u64, String, HICON)>> = RefCell::new(HashMap::new());
+    static META: RefCell<HashMap<usize, Meta>> = RefCell::new(HashMap::new());
 }
-const META_TTL: u64 = 4000;
+
+/// What was read of a window: its process, when, its AppUserModelID, its icon, and how many times it has been read.
+type Meta = (u32, u64, String, HICON, u8);
+
+/// How long what was read of a window stays good, by how many times it was read: the second read comes after 4 s (apps set the id
+/// and the icon shortly after they start), then they are asked again only every 30 s. Re-reading every window every 4 s on each
+/// refresh was ~0.3 ms per window (a COM call and an icon round trip), about a millisecond of CPU a second with a dozen windows.
+fn meta_ttl(reads: u8) -> u64 {
+    if reads < 2 { 4000 } else { 30_000 }
+}
 
 unsafe fn win_meta(w: HWND) -> (String, HICON) {
     let mut pid = 0u32;
     GetWindowThreadProcessId(w, &mut pid);
     let now = now_ms();
-    if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < META_TTL).map(|e| (e.2.clone(), e.3))) {
+    if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < meta_ttl(e.4)).map(|e| (e.2.clone(), e.3))) {
         return v;
     }
     let v = (win_aumid(w), win_icon(w));
     META.with_borrow_mut(|m| {
+        let reads = m.get(&(w as usize)).filter(|e| e.0 == pid).map_or(0, |e| e.4.saturating_add(1));
         if m.len() > 512 {
             m.clear(); // closed windows never leave on their own
         }
-        m.insert(w as usize, (pid, now, v.0.clone(), v.1));
+        m.insert(w as usize, (pid, now, v.0.clone(), v.1, reads));
     });
     v
 }
@@ -3023,6 +3033,14 @@ fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_id_and_icon_are_read_again_once_soon_and_then_rarely() {
+        assert_eq!(super::meta_ttl(0), 4000, "the first read may be too early: apps set both after they start");
+        assert_eq!(super::meta_ttl(1), 4000);
+        assert_eq!(super::meta_ttl(2), 30_000);
+        assert_eq!(super::meta_ttl(255), 30_000);
+    }
+
     #[test]
     fn windows_settings_is_told_apart_from_other_store_apps() {
         assert!(super::is_windows_settings("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"));
