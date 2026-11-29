@@ -91,6 +91,8 @@ pub struct Pane {
     pub fed: u64,
     /// A mistyped command shows what it was probably meant to be (the setting "Did you mean").
     pub did_you_mean: bool,
+    /// The starter chips of the welcome, for the folder the shell is in (`starters`): found when the folder changes, not each frame.
+    pub starters: Vec<String>,
 }
 
 /// What a sync found out.
@@ -148,6 +150,7 @@ impl Pane {
             fresh: false,
             fed: 0,
             did_you_mean: true,
+            starters: Vec::new(),
         }
     }
 
@@ -211,6 +214,14 @@ impl Pane {
                 wake();
             }),
         );
+    }
+
+    /// The starter chips for where the shell is (the folder it was started in until it says).
+    pub fn find_starters(&mut self, be: &dyn Backend) {
+        let dir = self.cwd.as_deref().map(flow::disk_path).map(PathBuf::from).or_else(|| self.folder.clone());
+        let entries = dir.as_deref().map(|d| be.list_dir(d)).unwrap_or_default();
+        let git = self.branch.is_some() || dir.as_deref().is_some_and(|d| be.branch(d).is_some());
+        self.starters = super::starters::starters(self.profile.kind, &entries, git, &self.composer.hist);
     }
 
     /// The changed files of the work tree, when there are any to show.

@@ -12,9 +12,9 @@ use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 29] = [
+pub const STATES: [&str; 30] = [
     "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help", "split",
-    "split-live", "find", "find-none", "find-live", "palette", "palette-search", "settings",
+    "split-live", "find", "find-none", "find-live", "palette", "palette-search", "settings", "welcome-wsl",
 ];
 
 const BEL: &str = "\x07";
@@ -160,6 +160,14 @@ pub fn build(state: &str) -> Terminal {
             t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
             t.script = Some(Box::new(move |t| {
                 f.feed(0, prompt(HOME).as_bytes());
+                t.output_all(&mut Cx::default());
+            }));
+        }
+        "welcome-wsl" => {
+            // the design's second tab: a work tree without a Cargo.toml, so its chips are git's
+            t.open_tab(Some(3), Some(PathBuf::from(r"C:\Projects\atlas")), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                f.feed(0, bash_prompt(ATLAS).as_bytes());
                 t.output_all(&mut Cx::default());
             }));
         }

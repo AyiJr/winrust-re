@@ -248,6 +248,7 @@ impl Terminal {
             }
         };
         self.pane_prefs(&mut pane);
+        pane.find_starters(&*self.be);
         pane
     }
 
@@ -334,6 +335,9 @@ impl Terminal {
         // `git status` is a program to run: it is asked for after a command, or a change of folder, and answers from a thread
         if synced.cwd_changed || synced.changes.finished {
             pane.ask_dirty(&*be);
+        }
+        if synced.cwd_changed {
+            pane.find_starters(&*be);
         }
         let ended_well = pane.exit == Some(0) && pane.shell.is_some() && self.settings.exit_closes;
         if i == self.active {

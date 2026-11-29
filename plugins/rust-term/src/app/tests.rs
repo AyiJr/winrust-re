@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use winrust_ui::core::App;
 use winrust_ui::frame::{Button, Cx, Req};
 use winrust_ui::gfx::Rect;
 
@@ -918,4 +919,18 @@ fn a_drag_over_the_output_selects_its_text_and_ctrl_c_copies_it_without_stopping
     w.t.pick_down(0, 55.0, 105.0, false);
     w.t.pick_up();
     assert!(!w.t.picked());
+}
+
+#[test]
+fn the_starter_chips_follow_the_folder() {
+    let mut w = T::blocks();
+    assert_eq!(w.t.tabs[0].starters, ["help", "ls", "z atlas"], "the home folder: no work tree, no project");
+    w.prompt(REPO);
+    assert_eq!(w.t.tabs[0].starters, ["help", "ls", "git status", "cargo build"], "a work tree with a Cargo.toml");
+    w.prompt(r"C:\Projects\atlas");
+    assert_eq!(w.t.tabs[0].starters[2..], ["git status", "git log --oneline"], "cargo only where there is a Cargo.toml");
+    // a chip runs its command
+    w.prompt(REPO);
+    w.t.click(super::draw::ID_START + 2, Button::Left, 0.0, 0.0, &mut Cx::default());
+    assert_eq!(w.written(0), "git status\r");
 }

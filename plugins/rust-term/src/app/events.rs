@@ -217,7 +217,9 @@ impl App for Terminal {
         } else if (ID_POP..ID_POP + 8).contains(&id) && b == Button::Left {
             self.pick_row((id - ID_POP) as usize, cx);
         } else if (ID_START..ID_START + 4).contains(&id) && b == Button::Left {
-            self.starter(super::paint_flow::STARTERS[(id - ID_START) as usize], cx);
+            if let Some(cmd) = self.tab().and_then(|t| t.starters.get((id - ID_START) as usize).cloned()) {
+                self.starter(&cmd, cx);
+            }
         } else if (ID_TAB..ID_TAB + MAX_TABS as Id).contains(&id) {
             let i = (id - ID_TAB) as usize;
             match b {

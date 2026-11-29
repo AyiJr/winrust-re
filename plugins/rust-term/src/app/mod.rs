@@ -10,7 +10,8 @@
 //!   `picker` (the shell picker), `settings` (what is set, and its file);
 //! * the block view: `flow` (the blocks as they are shown), `layout` (where they go), `compose` (what the keys and clicks do to it),
 //!   `pick` (selecting the text of the output),
-//!   `composer` (the input line, its history and popup), `complete` (Tab), `suggest` ("Did you mean"), `help` (the terminal's own);
+//!   `composer` (the input line, its history and popup), `complete` (Tab), `suggest` ("Did you mean"), `help` (the terminal's own),
+//!   `starters` (the welcome's chips for the folder);
 //! * painting: `draw` (the frame, the panes and the caption), `paint_flow`, `paint_composer`, `paint_text`, `paint_find`,
 //!   `paint_palette`, `paint_settings`, `grid` (the live grid and the cells of the output), `boxes`; `look`: the colours; `events`: the
 //!   window's side (`winrust-ui`'s `App`);
@@ -49,6 +50,7 @@ pub mod picker;
 pub mod select;
 pub mod settings;
 pub mod shells;
+pub mod starters;
 pub mod states;
 pub mod suggest;
 pub mod tab;
