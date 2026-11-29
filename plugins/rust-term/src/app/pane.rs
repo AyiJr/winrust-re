@@ -89,6 +89,8 @@ pub struct Pane {
     pub fresh: bool,
     /// How many times output was taken in: what was found in it is looked for again when this changes.
     pub fed: u64,
+    /// A mistyped command shows what it was probably meant to be (the setting "Did you mean").
+    pub did_you_mean: bool,
 }
 
 /// What a sync found out.
@@ -145,6 +147,7 @@ impl Pane {
             geo: Geo::default(),
             fresh: false,
             fed: 0,
+            did_you_mean: true,
         }
     }
 
@@ -228,6 +231,11 @@ impl Pane {
             for r in rows.iter_mut().filter(|r| r.state == State::Running) {
                 r.state = if code == 0 { State::Ok } else { State::Failed(i32::try_from(code).unwrap_or(i32::MAX)) };
                 r.cursor = None;
+            }
+        }
+        if !self.did_you_mean {
+            for r in &mut rows {
+                r.sug = None;
             }
         }
         rows

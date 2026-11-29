@@ -12,9 +12,9 @@ use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 28] = [
+pub const STATES: [&str; 29] = [
     "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help", "split",
-    "split-live", "find", "find-none", "find-live", "palette", "palette-search",
+    "split-live", "find", "find-none", "find-live", "palette", "palette-search", "settings",
 ];
 
 const BEL: &str = "\x07";
@@ -376,6 +376,8 @@ pub fn build(state: &str) -> Terminal {
                         t.compose_key(0x26, true, false, false, &mut cx);
                         t.compose_key(0x26, true, false, false, &mut cx);
                     }
+                    // the settings panel, in the design's sections
+                    "settings" => t.run(Action::Settings, &mut cx),
                     // the design's "Command palette", and the same narrowed by what is typed
                     "palette" | "palette-search" => {
                         t.run(Action::Palette, &mut cx);

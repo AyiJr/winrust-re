@@ -11,6 +11,7 @@ use super::actions::Action;
 use super::input::{VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP};
 use super::model::{BeClip, Terminal};
 use super::over::Over;
+use super::settings::Theme;
 
 /// How many rows the list shows at once (the design's `max-height: 340px` of rows 36 tall).
 pub const ROWS: usize = 9;
@@ -31,6 +32,9 @@ const PASTE: &str = "M8 4h8v3H8zM6 6H5v15h14V6h-1";
 const RIGHT: &str = "M5 12h14M13 6l6 6-6 6";
 const LEFT: &str = "M19 12H5M11 6l-6 6 6 6";
 const AGAIN: &str = "M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5";
+const GEAR: &str = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
+const SUN: &str = "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4";
+const MOON: &str = "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z";
 
 /// A command of the palette: what it says, its keys, its icon, what it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +124,8 @@ pub fn entries(t: &Terminal) -> Vec<Entry> {
     ];
     out.extend(t.profiles.iter().enumerate().map(|(i, p)| Entry::new(format!("New tab: {}", p.name), SHELL, Action::NewTab(Some(i)))));
     out.extend(t.profiles.iter().enumerate().filter(|(i, _)| *i != t.default).map(|(i, p)| Entry::new(format!("Make default: {}", p.name), STAR, Action::MakeDefault(i))));
+    out.push(Entry::new("Settings", GEAR, Action::Settings));
+    out.extend(Theme::ALL.into_iter().filter(|th| *th != t.settings.theme).map(|th| Entry::new(format!("Theme: {}", th.label()), if th == Theme::Light { SUN } else { MOON }, Action::Theme(th))));
     out.push(Entry::new("Reset text size", LETTER, Action::Zoom(0)));
     out.push(Entry::new("Copy", COPY, Action::Copy));
     out.push(Entry::new("Paste", PASTE, Action::Paste));
@@ -218,8 +224,9 @@ impl Terminal {
 
     /// The shell at `i` opens with new tabs from now on.
     pub fn make_default(&mut self, i: usize, cx: &mut Cx) {
-        let Some(p) = self.profiles.get(i) else { return };
+        let Some(p) = self.profiles.get(i).cloned() else { return };
         self.default = i;
+        self.change(|s| s.shell = Some(p.short.clone()), cx);
         cx.toast(format!("{} opens in new tabs", p.name), None);
         cx.invalidate();
     }

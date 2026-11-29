@@ -22,6 +22,7 @@ pub const VK_F1: u32 = 0x70;
 pub const VK_F12: u32 = 0x7B;
 pub const VK_OEM_PLUS: u32 = 0xBB;
 pub const VK_OEM_MINUS: u32 = 0xBD;
+pub const VK_OEM_COMMA: u32 = 0xBC;
 pub const VK_OEM_4: u32 = 0xDB;
 pub const VK_OEM_5: u32 = 0xDC;
 pub const VK_OEM_6: u32 = 0xDD;

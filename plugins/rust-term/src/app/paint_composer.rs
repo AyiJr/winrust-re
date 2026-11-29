@@ -119,7 +119,7 @@ impl Terminal {
         let mut x = chip_r.x + chip_r.w + 8.0;
         let right = row1.x + row1.w;
         let typing_to = k.waiting.as_deref().filter(|_| k.takeover).map(|cmd| format!("Typing goes to {}", cmd.split_whitespace().next().unwrap_or(cmd)));
-        let hint = if k.split {
+        let hint = if k.split || !self.settings.hints {
             ""
         } else if k.ended.is_some() {
             "Ctrl+Shift+W closes the tab"
@@ -209,7 +209,7 @@ impl Terminal {
                 let idle = f.now.saturating_sub(self.active_at);
                 const HALF: u64 = 530;
                 const FOR: u64 = 10_000;
-                let on = if idle < FOR {
+                let on = if self.settings.blink && idle < FOR {
                     f.due(f.now + HALF - idle % HALF);
                     (idle / HALF).is_multiple_of(2)
                 } else {

@@ -26,6 +26,10 @@ pub enum Action {
     CloseTab,
     /// The shell of the focused pane, which ended, starts again (Enter does it too).
     Restart,
+    /// The settings panel (Ctrl+,).
+    Settings,
+    /// Light or dark, or the suite's choice.
+    Theme(super::settings::Theme),
     NextTab,
     PrevTab,
     /// The tab at this place (Alt+1 ..), counted from 0.
@@ -48,7 +52,8 @@ impl Action {
         match self {
             Action::NewTab(None) => "Ctrl+Shift+T".into(),
             Action::NewTab(Some(i)) if i < 9 => format!("Ctrl+Shift+{}", i + 1),
-            Action::NewTab(Some(_)) | Action::MakeDefault(_) | Action::CloseTab => String::new(),
+            Action::NewTab(Some(_)) | Action::MakeDefault(_) | Action::CloseTab | Action::Theme(_) => String::new(),
+            Action::Settings => "Ctrl+,".into(),
             Action::Restart => "Enter".into(),
             Action::ClosePane => "Ctrl+Shift+W".into(),
             Action::Split => "Ctrl+Shift+D".into(),
@@ -105,6 +110,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool, alt_screen: bool) -
             VK_OEM_MINUS | VK_SUBTRACT => Some(Action::Zoom(-1)),
             0x30 | 0x60 => Some(Action::Zoom(0)),
             VK_INSERT => Some(Action::Copy),
+            VK_OEM_COMMA => Some(Action::Settings),
             _ => None,
         };
     }

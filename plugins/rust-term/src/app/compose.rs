@@ -195,7 +195,7 @@ impl Terminal {
 
     /// The suggestion of the last block, when it has one ("Did you mean cargo test").
     fn last_suggestion(&self) -> Option<String> {
-        let t = self.tab()?;
+        let t = self.tab().filter(|t| t.did_you_mean)?;
         let b = t.blocks.list().iter().rev().find(|b| b.output.is_some() && b.prompt >= t.flow.hidden_before)?;
         t.flow.meta.get(&b.prompt)?.sug.clone()
     }

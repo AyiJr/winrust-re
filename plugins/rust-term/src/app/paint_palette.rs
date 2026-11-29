@@ -27,7 +27,7 @@ impl Terminal {
         let k = f.tween(ID_PAL_FIELD - 1, 3, 1.0, 200, SPRING);
         let dim = f.tween(ID_PAL_FIELD - 1, 4, 1.0, 200, EASE);
         let (all, shown) = self.palette_rows();
-        let dimmed = self.dim_palette;
+        let dimmed = self.settings.dim;
         let hover = f.hover;
         let Some(Over::Palette(p)) = self.over.as_mut() else { return };
         p.keep(shown.len());

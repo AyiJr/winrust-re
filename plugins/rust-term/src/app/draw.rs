@@ -114,6 +114,8 @@ impl Terminal {
     pub fn paint(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
         let (w, h) = f.size;
         self.win = (w, h);
+        // a theme of the window's own wins over the suite's, which the host takes again when Windows or the bar switch
+        self.apply_theme();
         c.fill(Rect::new(0.0, 0.0, w, h), 0.0, PANE);
         let cell = c.mono_cell(self.px, LINE);
         let bcell = c.mono_cell(self.px, LINE_BLOCK);
@@ -389,7 +391,7 @@ impl Terminal {
             };
             let font = Font::new(11.5, 400);
             let hw = c.measure(hint, font).ceil();
-            if card.w > 760.0 {
+            if card.w > 760.0 && self.settings.hints {
                 c.text(hint, Rect::new(right - hw, card.y, hw, card.h), font, T4, Align::Start);
                 left_end -= hw + 12.0;
             }

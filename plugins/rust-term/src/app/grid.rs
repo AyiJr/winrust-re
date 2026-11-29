@@ -215,7 +215,7 @@ impl Terminal {
         let idle = f.now.saturating_sub(self.active_at);
         const HALF: u64 = 530;
         const FOR: u64 = 10_000;
-        let on = if blinks && idle < FOR {
+        let on = if blinks && self.settings.blink && idle < FOR {
             let next = f.now + HALF - idle % HALF;
             f.due(next);
             (idle / HALF).is_multiple_of(2)

@@ -7,7 +7,8 @@ use winrust_ui::widgets::scroll::{self, bar_id};
 
 use super::actions::Action;
 use super::draw::{CAPTION_H, ID_BAR, ID_BLOCK, ID_COMMANDS, ID_DEMO, ID_FLOW, ID_INPUT, ID_NEWTAB, ID_PANE, ID_PICKER, ID_POP, ID_START, ID_TAB, ID_TAB_X, ID_VIEW, MAX_TABS, OTHER};
-use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, Terminal};
+use super::model::{MSG_OUTPUT, MSG_PROFILES, TAG_BLOCK, TAG_CLOSE, Terminal};
+use super::paint_settings::ID_SET_BODY;
 use super::over::Over;
 use super::paint_find::{ID_FIND_BAR, ID_FIND_CLOSE, ID_FIND_FIELD, ID_FIND_NEXT, ID_FIND_PREV};
 use super::paint_palette::ID_PAL_FIELD;
@@ -49,7 +50,7 @@ impl App for Terminal {
             // the items of a pane without the keys lie under its own item: they are never what the pointer is on
             return;
         }
-        if self.over_down(id, b, x, cx) {
+        if self.over_down(id, b, x, y, cx) {
             return;
         }
         if (ID_FIND_BAR..=ID_FIND_CLOSE).contains(&id) {
@@ -112,7 +113,13 @@ impl App for Terminal {
     }
 
     fn drag(&mut self, id: Id, x: f32, y: f32, cx: &mut Cx) {
-        if id == ID_PAL_FIELD {
+        if id == bar_id(ID_SET_BODY) {
+            let now = winrust_ui::anim::now_ms();
+            if let Some(Over::Settings(p)) = self.over.as_mut() {
+                scroll::bar_drag(&mut p.scroll, y, now);
+            }
+            cx.invalidate();
+        } else if id == ID_PAL_FIELD {
             let now = winrust_ui::anim::now_ms();
             if let Some(p) = self.palette_mut() {
                 p.tf.mouse_drag(x, now);
@@ -142,7 +149,11 @@ impl App for Terminal {
     }
 
     fn release(&mut self, id: Id, cx: &mut Cx) {
-        if id == ID_PAL_FIELD {
+        if id == bar_id(ID_SET_BODY) {
+            if let Some(Over::Settings(p)) = self.over.as_mut() {
+                scroll::bar_up(&mut p.scroll);
+            }
+        } else if id == ID_PAL_FIELD {
             if let Some(p) = self.palette_mut() {
                 p.tf.mouse_up();
             }
@@ -240,6 +251,12 @@ impl App for Terminal {
             cx.invalidate();
             return;
         }
+        if let Some(Over::Settings(p)) = self.over.as_mut() {
+            let now = winrust_ui::anim::now_ms();
+            scroll::wheel(&mut p.scroll, Some((x, y)), dy, 20.0, now);
+            cx.invalidate();
+            return;
+        }
         if self.over.is_some() {
             return;
         }
@@ -262,7 +279,14 @@ impl App for Terminal {
     fn command(&mut self, tag: u32, choice: usize, cx: &mut Cx) {
         if tag == TAG_BLOCK {
             self.block_menu_choice(choice, cx);
+        } else if tag == TAG_CLOSE && choice == 1 {
+            self.closing = true;
+            cx.close_window();
         }
+    }
+
+    fn close(&mut self, cx: &mut Cx) -> bool {
+        self.may_close(cx)
     }
 
     fn message(&mut self, msg: u32, wp: usize, _lp: isize, cx: &mut Cx) {

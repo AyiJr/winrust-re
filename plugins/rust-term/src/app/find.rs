@@ -161,7 +161,7 @@ impl Terminal {
     pub fn refresh_find(&mut self) {
         let Some(mut find) = self.find.take() else { return };
         let now = self.be.now_ms();
-        let case = self.find_case;
+        let case = self.settings.find_case;
         if let Some(pane) = self.tab() {
             let rows = (!pane.live(now)).then(|| pane.rows(&self.home));
             find.refresh(pane, rows.as_deref(), case);

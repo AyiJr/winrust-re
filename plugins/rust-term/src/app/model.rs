@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use winrust_ui::frame::{Button, Cx};
 use winrust_ui::gfx::Rect;
 use winrust_ui::widgets::field_model::Clip;
+use winrust_ui::widgets::overlay::Dialog;
 
 use super::actions::Action;
 use super::backend::{Backend, Profile, Spawn, Wake};
@@ -32,8 +33,9 @@ pub const MSG_OUTPUT: u32 = 0x8000 + 1;
 /// The list of shells grew (the WSL distributions were listed).
 pub const MSG_PROFILES: u32 = 0x8000 + 2;
 
-/// Tag of the menu of a block.
+/// Tag of the menu of a block, and of the dialog that asks before the window closes on running commands.
 pub const TAG_BLOCK: u32 = 2;
+pub const TAG_CLOSE: u32 = 3;
 
 /// The block view's text is a face of this many times its own line height (the design's 1.54 over the face's 1.3): taller than the live
 /// grid's rows, as a document's lines are.
@@ -151,12 +153,12 @@ pub struct Terminal {
     pub ids: winrust_ui::frame::Id,
     /// The find bar, while it is open.
     pub find: Option<super::find::Find>,
-    /// Find tells capitals from small letters.
-    pub find_case: bool,
-    /// The overlay that has the keys (the palette, the shell picker), while one is open.
+    /// The overlay that has the keys (the palette, the shell picker, the settings), while one is open.
     pub over: Option<super::over::Over>,
-    /// The palette darkens the window behind it.
-    pub dim_palette: bool,
+    /// The settings, as they are applied.
+    pub settings: super::settings::Settings,
+    /// Closing the window was agreed to (its dialog asked, or nothing runs): the next request to close is not asked again.
+    pub closing: bool,
 }
 
 /// What a render runs once, on the window.
@@ -177,7 +179,7 @@ impl Terminal {
         let home = be.home().to_string_lossy().into_owned();
         let (cols, rows) = estimate_grid(win, DEFAULT_PX);
         let geo = Geo { cols, rows, cell: (DEFAULT_PX * 0.6, (DEFAULT_PX * 1.3 * LINE).round()), ..Geo::default() };
-        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None, menu_key: None, bar: Bar::default(), win, ids: 0, find: None, find_case: false, over: None, dim_palette: true }
+        Self { be, profiles, default: 0, tabs: Vec::new(), active: 0, px: DEFAULT_PX, geo, hwnd: Arc::new(AtomicIsize::new(0)), next_id: 1, active_at: 0, clicks: (0, Pos { line: 0, col: 0 }, 0), wheel_acc: 0.0, home, held: None, bar_grab: 0.0, hook: Hook::None, script: None, menu_key: None, bar: Bar::default(), win, ids: 0, find: None, over: None, settings: super::settings::Settings::default(), closing: false }
     }
 
     /// How many columns and rows a pane `width` DIPs wide holds in this window, with the cell of the last frame.
@@ -232,7 +234,7 @@ impl Terminal {
         let spawn = Spawn { profile: profile.clone(), cwd: folder.clone(), cols: size.0, rows: size.1 };
         let wake = self.wake_for(id, Arc::clone(&awake));
         let make = |shell| Make { id, profile: profile.clone(), shell, size, folder: folder.clone(), awake: Arc::clone(&awake), wake: Arc::clone(&wake), now: self.be.now_ms(), history: self.be.history() };
-        match self.be.spawn(&spawn, Arc::clone(&wake)) {
+        let mut pane = match self.be.spawn(&spawn, Arc::clone(&wake)) {
             Ok(shell) => Pane::new(make(Some(shell))),
             Err(e) => {
                 let mut pane = Pane::new(make(None));
@@ -244,7 +246,9 @@ impl Terminal {
                 pane.failed = Some(e);
                 pane
             }
-        }
+        };
+        self.pane_prefs(&mut pane);
+        pane
     }
 
     /// Starts the shell of the ended focused pane again, in the folder it was started in.
@@ -258,6 +262,23 @@ impl Terminal {
             t.geo = geo;
         }
         cx.invalidate();
+    }
+
+    /// The window is about to close: with commands running (and the setting on) the design's kind of dialog asks first.
+    pub fn may_close(&mut self, cx: &mut Cx) -> bool {
+        if self.closing || !self.settings.confirm_close {
+            return true;
+        }
+        let running: Vec<String> = self.tabs.iter().flat_map(|t| t.panes.iter().filter_map(Pane::running)).collect();
+        if running.is_empty() {
+            return true;
+        }
+        let what = match running.as_slice() {
+            [one] => format!("{one} is still running. Closing the window stops it."),
+            many => format!("{} commands are still running. Closing the window stops them.", many.len()),
+        };
+        cx.dialog(TAG_CLOSE, Dialog::new("Close the terminal?", what, &["Cancel", "Close"]).icon("M12 4L2.8 20h18.4zM12 10v4M12 17h.01", true));
+        false
     }
 
     pub fn close_tab(&mut self, i: usize, cx: &mut Cx) {
@@ -314,7 +335,7 @@ impl Terminal {
         if synced.cwd_changed || synced.changes.finished {
             pane.ask_dirty(&*be);
         }
-        let ended_well = pane.exit == Some(0) && pane.shell.is_some();
+        let ended_well = pane.exit == Some(0) && pane.shell.is_some() && self.settings.exit_closes;
         if i == self.active {
             self.active_at = winrust_ui::anim::now_ms();
         }
@@ -472,13 +493,14 @@ impl Terminal {
         (row, col)
     }
 
+    /// The text size one step bigger (1), smaller (-1) or back to the default (0): it is the setting, kept for the next start.
     pub fn zoom(&mut self, d: i8, cx: &mut Cx) {
         let to = match d {
             0 => DEFAULT_PX,
             d => (self.px + f32::from(d)).clamp(MIN_PX, MAX_PX),
         };
         if (to - self.px).abs() > f32::EPSILON {
-            self.px = to;
+            self.change(|s| s.px = to, cx);
             cx.toast(format!("Text size {}", to as u32), None);
         }
         cx.invalidate();
@@ -582,10 +604,12 @@ impl Terminal {
     pub fn run(&mut self, a: Action, cx: &mut Cx) {
         match a {
             Action::NewTab(p) => {
-                // a new tab opens where the current one is
-                let folder = self.tab().and_then(|t| t.cwd.clone().map(PathBuf::from).or_else(|| t.folder.clone()));
+                // a new tab opens where the current one is (or in the home folder, as the settings say)
+                let folder = self.tab().filter(|_| self.settings.here).and_then(|t| t.cwd.clone().map(PathBuf::from).or_else(|| t.folder.clone()));
                 self.open_tab(p, folder, cx);
             }
+            Action::Settings => self.toggle_settings(cx),
+            Action::Theme(th) => self.change(|s| s.theme = th, cx),
             Action::ClosePane => {
                 let p = self.tabs.get(self.active).map_or(0, |t| t.focus);
                 self.close_pane(self.active, p, cx);
