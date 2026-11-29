@@ -199,14 +199,53 @@ pub(crate) unsafe fn taskview_toggle() {
     });
 }
 
+thread_local! {
+    /// The icons of the other desktops' windows, by window: Start shows them every time it opens, and an icon is a shell lookup.
+    static DESK_ICONS: RefCell<HashMap<isize, Rc<OwnedIcon>>> = RefCell::new(HashMap::new());
+}
+
+/// The tiles of the desktops for Task view and Start: their names and wallpapers, the windows on each (`mini`, from
+/// `vdesk::miniatures_on`) and, for every window that is not shown live (the other desktops'), its app's icon.
+pub(crate) unsafe fn desk_tiles(desks: &[vdesk::Desktop], cur: usize, mini: crate::desks::Tiles) -> Vec<Desk> {
+    let mut used: Vec<isize> = Vec::new();
+    let list = desks
+        .iter()
+        .zip(mini)
+        .enumerate()
+        .map(|(i, (d, wins))| {
+            let icons = wins
+                .iter()
+                .map(|&(w, _)| {
+                    (i != cur && w != 0 && IsWindow(w as HWND) != 0).then(|| {
+                        used.push(w);
+                        // SAFETY: the window was just seen to exist; the copy belongs to the cache.
+                        DESK_ICONS.with_borrow_mut(|c| Rc::clone(c.entry(w).or_insert_with(|| unsafe { Rc::new(OwnedIcon(wicon(card_icon(w as HWND)))) })))
+                    })
+                })
+                .collect();
+            Desk { name: d.name.clone(), current: i == cur, wallpaper: d.wallpaper.clone(), wins, icons }
+        })
+        .collect();
+    DESK_ICONS.with_borrow_mut(|c| c.retain(|w, _| used.contains(w))); // the windows that have come back or closed let theirs go
+    list
+}
+
+/// Task view changed what is on the desktops (a window dropped on another one, a desktop deleted): after a moment it is laid out
+/// again, without the window that left.
+unsafe fn relayout(skip: isize) {
+    REOPEN.set((TASKVIEW, skip));
+    SetTimer(BAR.load(Relaxed) as HWND, 10, 180, None);
+}
+
 unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Content>, panel::Anchor)> {
     let a = anchor(TASKVIEW)?;
     let (desks, cur) = vdesk::desktops();
     let mut v: Vec<HWND> = Vec::new();
     EnumWindows(Some(collect), &mut v as *mut _ as LPARAM); // z-order: the active window first
     v.retain(|&w| w as isize != skip); // (`collect` leaves out what DWM cloaks: the windows of the other desktops)
-    let mut mini = vdesk::miniatures(&desks, cur);
-    // Without Explorer there is only one desktop; use the same windows as the cards even when DWM's cloak state is unavailable.
+    let mut mini = vdesk::miniatures_on(&desks, cur, a.origin, a.screen);
+    // Without Explorer the current desktop is the bar's own: its tile shows the same windows as the cards, the ones kept on top
+    // of every desktop too.
     if !EXPLORER_UP.load(Relaxed) && let Some(current) = mini.get_mut(cur) {
         current.clear();
         for &w in v.iter().rev().filter(|&&w| IsIconic(w) == 0) {
@@ -214,8 +253,8 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
             if let Some(m) = vdesk::on_screen((l - a.origin.0, t - a.origin.1, r - a.origin.0, b - a.origin.1), a.screen.0.max(1) as f32, a.screen.1.max(1) as f32) { current.push((w as isize, m)); }
         }
     }
-    let can_add = EXPLORER_UP.load(Relaxed) && desks.len() < 8;
-    let list: Vec<Desk> = desks.iter().zip(mini).enumerate().map(|(i, (d, wins))| Desk { name: d.name.clone(), current: i == cur, wallpaper: d.wallpaper.clone(), wins }).collect();
+    let can_add = vdesk::can_add(desks.len());
+    let list = desk_tiles(&desks, cur, mini);
     let tv = TaskView::new(SCALE.get(), a.screen, list, can_add, win_cards(&v), calm, move |p| {
         // SAFETY: handles of other programs' windows, which the system checks; keys go to the system.
         unsafe {
@@ -224,10 +263,43 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
                 taskview::Pick::Close(w) => closed(TASKVIEW, w as HWND),
                 taskview::Pick::Desktop(i) => vdesk::go(cur, i),
                 taskview::Pick::NewDesktop => vdesk::add(),
+                taskview::Pick::MoveTo(w, i) => {
+                    if vdesk::move_window(w as HWND, i) {
+                        relayout(w);
+                    }
+                }
+                taskview::Pick::MoveToNew(w) => {
+                    if vdesk::move_to_new(w as HWND) {
+                        relayout(w);
+                    }
+                }
+                taskview::Pick::RemoveDesktop(i) => {
+                    if vdesk::remove(i) {
+                        relayout(0);
+                    }
+                }
+                taskview::Pick::ReorderDesktop(from, to) => {
+                    if vdesk::reorder(from, to) {
+                        relayout(0);
+                    }
+                }
                 taskview::Pick::Scope => {}
             }
         }
-    });
+    })
+    .movable(vdesk::can_move());
+    // the bar's own desktops take a name typed under their tile
+    let tv = if vdesk::can_move() {
+        tv.on_rename(|i, name| {
+            // SAFETY: the bar's own model and file.
+            if unsafe { vdesk::rename(i, &name) } {
+                // SAFETY: lays out the bar's own panel again.
+                unsafe { relayout(0) };
+            }
+        })
+    } else {
+        tv
+    };
     Some((Box::new(tv), a))
 }
 

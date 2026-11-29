@@ -14,7 +14,7 @@ use winrust_common::style::pal;
 use super::anim::{EASE, SNAP, SPRING};
 use super::gfx::{Align, Canvas, Font, Gfx, Picture, Rect, Rgba};
 use super::menu::{DIM, INK, MUTED, cap, cap_width};
-use super::panel::{Along, Button, Content, Cx, Dir, Entry, Exit, Frame, Hole, Id, Look, Origin, Place, Pose, Scrim, Shadow};
+use super::panel::{Along, Button, Content, Cx, Dir, Entry, Exit, Frame, Hole, Id, Look, Mods, Origin, Place, Pose, Scrim, Shadow};
 
 /// A Windows icon the panel owns for as long as it lives.
 pub struct OwnedIcon(pub HICON);
@@ -51,6 +51,14 @@ pub enum Pick {
     Close(isize),
     Desktop(usize),
     NewDesktop,
+    /// A window card dropped on desktop `.1`'s tile (the bar's own desktops).
+    MoveTo(isize, usize),
+    /// A window card dropped on the "New desktop" tile: a new desktop, with the window on it.
+    MoveToNew(isize),
+    /// The cross on a desktop's tile (the bar's own desktops): it goes, its windows go to its neighbour.
+    RemoveDesktop(usize),
+    /// A desktop's tile dragged to another's place (the bar's own desktops).
+    ReorderDesktop(usize, usize),
     /// The switcher's scope button: this monitor's windows or all of them.
     Scope,
 }
@@ -64,6 +72,22 @@ pub struct Desk {
     /// The windows on it, back to front: the window (0 = none to show live) and its rectangle in fractions of the screen (left,
     /// top, width, height).
     pub wins: Vec<(isize, (f32, f32, f32, f32))>,
+    /// The icons of those windows, in the same order (may be shorter): a window that is not shown live (one the bar hid for its
+    /// own desktops has no live picture) is its rectangle with its app's icon in the middle.
+    pub icons: Vec<Option<Rc<OwnedIcon>>>,
+}
+
+/// Draws a window's miniature that is not live: a dark plate with a lighter title strip, and its app's icon when it has room.
+pub fn draw_mini(c: &mut Canvas<'_>, m: Rect, radius: f32, strip: f32, icon: Option<&Rc<OwnedIcon>>) {
+    c.fill(m.inset(-0.5), radius, Rgba::css(0, 0, 0, 0.5));
+    c.fill(m, radius, Rgba::css(29, 30, 36, 1.0));
+    c.clipped(Rect::new(m.x, m.y, m.w, strip.min(m.h)), |c| c.fill(m, radius, Rgba::css(38, 39, 47, 1.0)));
+    if let Some(i) = icon {
+        let k = 16.0f32.min(m.h - strip - 4.0).min(m.w - 6.0).floor();
+        if k >= 10.0 {
+            c.hicon(i.0, Rect::new((m.cx() - k / 2.0).round(), (m.y + strip + (m.h - strip - k) / 2.0).round(), k, k), 1.0);
+        }
+    }
 }
 
 /// A window's miniature in a desktop's tile.
@@ -76,6 +100,10 @@ const CLOSE_BASE: i32 = 1000;
 const DESK_BASE: i32 = 2000;
 const NEW_DESK: i32 = 3000;
 const SCRIM: i32 = 4000;
+const DESK_CLOSE: i32 = 5000;
+const DESK_NAME: i32 = 6000;
+/// The longest name a desktop takes.
+const NAME_MAX: usize = 40;
 
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
 const PLUS: &str = "M12 5v14M5 12h14";
@@ -239,6 +267,33 @@ pub struct TaskView {
     empty: String,
     /// The wallpapers of the tiles, loaded when the first frame is drawn.
     walls: Option<Vec<Option<Picture>>>,
+    /// The desktops are the bar's own: a window card can be dropped on a tile, and a tile has a cross that deletes its desktop.
+    movable: bool,
+    /// The card held with the left button: which, where the press was and where the pointer is (DIPs), and whether it has moved
+    /// far enough to be a drag.
+    held: Option<Held>,
+    /// The desktop tile held the same way (it can go to another tile's place).
+    held_tile: Option<Held>,
+    /// A desktop's name being typed: which desktop, the text, and whether all of it is selected (the first key replaces it).
+    naming: Option<(usize, String, bool)>,
+    rename: Option<Rc<dyn Fn(usize, String)>>,
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    /// The card (or the tile) held.
+    card: usize,
+    press: (f32, f32),
+    at: (f32, f32),
+    live: bool,
+}
+
+/// Where a dragged card is drawn: shrunk towards the pointer (it is on its way into a tile) and following it.
+fn carried(r: Rect, press: (f32, f32), at: (f32, f32)) -> Rect {
+    let k = (160.0 / r.w.max(1.0)).min(110.0 / r.h.max(1.0)).min(1.0);
+    let (fx, fy) = ((press.0 - r.x) / r.w.max(1.0), (press.1 - r.y) / r.h.max(1.0));
+    let (w, h) = (r.w * k, r.h * k);
+    Rect::new((at.0 - fx * w).round(), (at.1 - fy * h).round(), w.round(), h.round())
 }
 
 impl TaskView {
@@ -255,7 +310,69 @@ impl TaskView {
             .collect();
         let name = desks.iter().find(|d| d.current).map_or("", |d| d.name.as_str());
         let empty = winrust_common::tf!("Нет окон на {}", "No windows on {}", ja: "{} にウィンドウはありません", pt: "Nenhuma janela em {}", zh: "{} 上没有窗口", name);
-        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None }
+        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None, movable: false, held: None, held_tile: None, naming: None, rename: None }
+    }
+
+    /// The name under a tile can be clicked and typed (the bar's own desktops); `f` gets the desktop and its new name.
+    #[must_use]
+    pub fn on_rename(mut self, f: impl Fn(usize, String) + 'static) -> Self {
+        self.rename = Some(Rc::new(f));
+        self
+    }
+
+    /// Where the name under tile `r` is.
+    fn name_at(r: Rect) -> Rect {
+        Rect::new(r.x, 40.0 + 108.0 + 6.0, r.w, 19.0)
+    }
+
+    /// The name being typed is kept.
+    fn commit_name(&mut self, cx: &mut Cx) {
+        let Some((i, name, _)) = self.naming.take() else { return };
+        if let Some(f) = self.rename.clone() {
+            cx.run(move || f(i, name));
+        }
+    }
+
+    /// The tile a dragged tile would take the place of.
+    fn tile_drop(&self) -> Option<(usize, usize)> {
+        let h = self.held_tile.filter(|h| h.live)?;
+        let (_, tiles, _) = self.strip();
+        let to = tiles.iter().position(|r| (r.x - 8.0..r.x + r.w + 8.0).contains(&h.at.0))?;
+        Some((h.card, to))
+    }
+
+    /// The desktops are the bar's own: windows can be dragged onto them and a desktop can be deleted from its tile.
+    #[must_use]
+    pub fn movable(mut self, on: bool) -> Self {
+        self.movable = on;
+        self
+    }
+
+    /// A picture of window card `card` carried onto tile `tile` (`desks.len()`: "New desktop"), for the renders.
+    #[must_use]
+    pub fn carrying(mut self, card: usize, tile: usize) -> Self {
+        let (_, tiles, add) = self.strip();
+        let over = tiles.get(tile).copied().or(add.filter(|_| tile == self.desks.len()));
+        if let (Some(r), Some(t)) = (over, self.target.get(card)) {
+            self.held = Some(Held { card, press: (t.cx(), t.cy()), at: (r.cx(), r.cy() + 24.0), live: true });
+        }
+        self
+    }
+
+    /// The cross on tile `r` (only with more than one desktop).
+    fn tile_cross(r: Rect) -> Rect {
+        Rect::new(r.x + r.w - 26.0, r.y + 6.0, 20.0, 20.0)
+    }
+
+    /// The tile (or the "New desktop" one: `desks.len()`) under a point.
+    fn tile_at(&self, x: f32, y: f32) -> Option<usize> {
+        let (_, tiles, add) = self.strip();
+        tiles.iter().position(|r| r.inset(-8.0).contains(x, y)).or_else(|| add.filter(|r| r.inset(-8.0).contains(x, y)).map(|_| self.desks.len()))
+    }
+
+    /// The card being dragged and the tile under it, if the press has become a drag.
+    fn dragging(&self) -> Option<(usize, Option<usize>)> {
+        self.held.filter(|h| h.live).map(|h| (h.card, self.tile_at(h.at.0, h.at.1)))
     }
 
     /// Left edge of the row of tiles, the tiles and the "new desktop" one.
@@ -275,9 +392,14 @@ impl TaskView {
 
     fn draw_tile(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, i: usize, r: Rect, accent: Rgba) {
         let d = &self.desks[i];
-        let hot = f.hover(DESK_BASE + i as i32, 200, SPRING);
+        let over = self.dragging().is_some_and(|(_, t)| t == Some(i)) || self.tile_drop().is_some_and(|(from, to)| to == i && from != i);
+        let cross_hot = f.hover(DESK_CLOSE + i as i32, 160, EASE);
+        let hot = f.hover(DESK_BASE + i as i32, 200, SPRING).max(cross_hot).max(f32::from(u8::from(over)));
         let r = r.shift(0.0, -2.0 * hot);
-        if d.current {
+        if over {
+            c.shadow(r, 12.0, 8.0, 24.0, Rgba::css(0, 0, 0, 0.45));
+            c.ring(r.inset(-3.0), 15.0, 3.0, accent);
+        } else if d.current {
             c.shadow(r, 12.0, 8.0, 24.0, Rgba::css(0, 0, 0, 0.45));
             c.ring(r.inset(-2.0), 14.0, 2.0, accent);
         } else {
@@ -290,16 +412,44 @@ impl TaskView {
         }
         c.clipped(r, |c| {
             // the current desktop's windows are live pictures (cut in `draw`); the others' are drawn like the mockup's
-            for &(_, m) in d.wins.iter().filter(|w| !(d.current && w.0 != 0)) {
+            for (k, &(_, m)) in d.wins.iter().enumerate().filter(|(_, w)| !(d.current && w.0 != 0)) {
                 let m = mini(r, m);
-                c.fill(m.inset(-0.5), 3.0, Rgba::css(0, 0, 0, 0.5));
-                c.fill(m, 3.0, Rgba::css(29, 30, 36, 1.0));
-                c.fill(Rect::new(m.x, m.y, m.w, (m.h * 0.12).clamp(2.0, 8.0)), 0.0, Rgba::css(38, 39, 47, 1.0));
+                draw_mini(c, m, 3.0, (m.h * 0.12).clamp(2.0, 8.0), d.icons.get(k).and_then(Option::as_ref));
             }
         });
         c.clipped(Rect::new(r.x, r.y + r.h - 7.0, r.w, 7.0), |c| c.fill(r, 12.0, Rgba::css(20, 21, 27, 0.9)));
         let ink = if d.current { INK } else { DIM };
-        c.text_fit(&d.name, Rect::new(r.x, 40.0 + 108.0 + 8.0, r.w, 15.0), Font::new(12.0, 500), ink, Align::Center);
+        match self.naming.as_ref().filter(|n| n.0 == i) {
+            Some((_, name, all)) => {
+                // the name's field: the text centred, all of it marked until the first key, the caret after it
+                let field = Self::name_at(r).inset(-2.0);
+                c.fill(field, 6.0, Rgba::white(0.08));
+                c.ring(field, 6.0, 1.0, accent);
+                let font = Font::new(12.0, 500);
+                let w = c.measure(name, font).min(field.w - 12.0);
+                let x = (field.cx() - w / 2.0).round();
+                if *all && !name.is_empty() {
+                    c.fill(Rect::new(x - 1.0, field.y + 3.0, w + 2.0, field.h - 6.0), 2.0, accent.alpha(0.45));
+                }
+                c.text_fit(name, Rect::new(x, field.y, w + 1.0, field.h), font, INK, Align::Start);
+                if (f.now / 530).is_multiple_of(2) {
+                    c.fill(Rect::new(x + w + 1.0, field.y + 3.0, 1.0, field.h - 6.0), 0.0, accent.accent_text());
+                }
+            }
+            None => {
+                let named = self.rename.is_some() && f.hover(DESK_NAME + i as i32, 140, EASE) > 0.0;
+                c.text_fit(&d.name, Rect::new(r.x, 40.0 + 108.0 + 8.0, r.w, 15.0), Font::new(12.0, 500), if named { INK } else { ink }, Align::Center);
+            }
+        }
+        // the bar's own desktops can be deleted from their tile: a cross over its corner while the pointer is on it
+        if self.movable && self.desks.len() > 1 && self.held.is_none() && self.held_tile.is_none() {
+            let x = Self::tile_cross(r);
+            c.faded(hot, |c| {
+                c.fill(x, 10.0, Rgba::css(30, 31, 38, 0.95).mix(Rgba::css(229, 72, 77, 1.0), cross_hot));
+                c.ring(x, 10.0, 1.0, Rgba::white(0.12 * (1.0 - cross_hot)));
+                c.icon(CROSS, (x.cx(), x.cy()), 9.0, 2.4, INK, 0.0);
+            });
+        }
     }
 }
 
@@ -368,14 +518,20 @@ impl Content for TaskView {
         let (_, tiles, add) = self.strip();
         c.faded(strip.opacity, |c| {
             c.transformed(self.screen.0 / 2.0, 40.0, 1.0, 0.0, strip.dy, |c| {
-                for (i, r) in tiles.iter().enumerate() {
+                let lifted = self.held_tile.filter(|h| h.live);
+                for (i, r) in tiles.iter().enumerate().filter(|(i, _)| lifted.is_none_or(|h| h.card != *i)) {
                     self.draw_tile(c, f, i, *r, accent);
                 }
+                // a tile on its way to another's place: over the others, under the pointer
+                if let Some(h) = lifted {
+                    self.draw_tile(c, f, h.card, tiles[h.card].shift(h.at.0 - h.press.0, (h.at.1 - h.press.1) * 0.3), accent);
+                }
                 if let Some(r) = add {
-                    let hot = f.hover(NEW_DESK, 200, SPRING);
+                    let over = self.dragging().is_some_and(|(_, t)| t == Some(self.desks.len()));
+                    let hot = f.hover(NEW_DESK, 200, SPRING).max(f32::from(u8::from(over)));
                     let r = r.shift(0.0, -2.0 * hot);
-                    c.fill(r, 12.0, Rgba::white(0.06));
-                    c.ring(r, 12.0, 1.0, Rgba::white(0.1));
+                    c.fill(r, 12.0, Rgba::white(if over { 0.1 } else { 0.06 }));
+                    c.ring(r, 12.0, if over { 2.0 } else { 1.0 }, if over { accent } else { Rgba::white(0.1) });
                     c.icon(PLUS, (r.cx(), r.cy()), 22.0, 2.0, DIM, 0.0);
                     let label = winrust_common::t!("Новый рабочий стол", "New desktop", ja: "新しいデスクトップ", pt: "Nova área de trabalho", zh: "新建桌面");
                     c.text_fit(label, Rect::new(r.x - 20.0, 40.0 + 108.0 + 8.0, r.w + 40.0, 15.0), Font::new(12.0, 500), DIM, Align::Center);
@@ -385,7 +541,8 @@ impl Content for TaskView {
         // the current desktop's windows show live in its tile, back to front (the later thumbnail is drawn on top), cut out of
         // the tile's round corners and kept under its bottom edge; outside the strip's fade, which a cut could not go through
         for (i, t) in tiles.iter().enumerate().filter(|(i, _)| self.desks[*i].current) {
-            let t = t.shift(0.0, strip.dy - 2.0 * f.hover(DESK_BASE + i as i32, 200, SPRING));
+            let lift = self.held_tile.filter(|h| h.live && h.card == i).map_or((0.0, 0.0), |h| (h.at.0 - h.press.0, (h.at.1 - h.press.1) * 0.3));
+            let t = t.shift(lift.0, lift.1 + strip.dy - 2.0 * f.hover(DESK_BASE + i as i32, 200, SPRING));
             for &(win, m) in self.desks[i].wins.iter().filter(|w| w.0 != 0) {
                 let m = mini(t, m);
                 c.clipped(Rect::new(t.x, t.y, t.w, t.h - 7.0), |c| c.erase_within(m, 3.0, t, 12.0, Rgba::new(0.0, 0.0, 0.0, 1.0 / 255.0)));
@@ -397,7 +554,22 @@ impl Content for TaskView {
             c.faded(strip.opacity, |c| c.text_fit(&self.empty, Rect::new(0.0, 430.0 - 10.0, self.screen.0, 20.0), Font::new(15.0, 400), DIM, Align::Center));
         }
 
+        let held = self.held.filter(|h| h.live);
         for (i, (card, &to)) in self.cards.iter().zip(&self.target).enumerate() {
+            if let Some(h) = held.filter(|h| h.card == i) {
+                // the card on its way to a tile: under the pointer, smaller, its place left empty
+                c.ring(to, 14.0, 1.0, Rgba::white(0.12));
+                let r = carried(to, h.press, h.at);
+                c.shadow(r, 14.0, 12.0, 30.0, Rgba::css(0, 0, 0, 0.55));
+                if card.minimized {
+                    draw_plate(c, card, r);
+                } else {
+                    cut(c, r, 10.0);
+                    self.holes.push(Hole { win: card.hwnd, rect: r, opacity: 1.0 });
+                }
+                c.ring(r, 10.0, 2.0, accent);
+                continue;
+            }
             let r = if card.minimized { to } else { lerp_rect(self.from[i], to, p) };
             let hot = f.hover(i as i32, 200, EASE);
             if card.minimized {
@@ -426,8 +598,14 @@ impl Content for TaskView {
             return Some(i as i32);
         }
         let (_, tiles, add) = self.strip();
+        if self.movable && self.desks.len() > 1 && let Some(i) = tiles.iter().position(|r| Self::tile_cross(*r).contains(x, y)) {
+            return Some(DESK_CLOSE + i as i32);
+        }
         if let Some(i) = tiles.iter().position(|r| r.contains(x, y)) {
             return Some(DESK_BASE + i as i32);
+        }
+        if self.rename.is_some() && let Some(i) = tiles.iter().position(|r| Self::name_at(*r).contains(x, y)) {
+            return Some(DESK_NAME + i as i32);
         }
         if add.is_some_and(|r| r.contains(x, y)) {
             return Some(NEW_DESK);
@@ -437,8 +615,21 @@ impl Content for TaskView {
 
     fn click(&mut self, id: i32, b: Button, cx: &mut Cx) {
         let pick = Rc::clone(&self.pick);
+        if self.naming.as_ref().is_some_and(|n| id != DESK_NAME + n.0 as i32) {
+            return self.commit_name(cx); // a click away from the field keeps what was typed
+        }
         match id {
             SCRIM => cx.close(),
+            DESK_NAME.. => {
+                let i = (id - DESK_NAME) as usize;
+                if self.naming.is_none() && let Some(d) = self.desks.get(i) {
+                    self.naming = Some((i, d.name.clone(), true));
+                }
+            }
+            DESK_CLOSE.. => {
+                let i = (id - DESK_CLOSE) as usize;
+                cx.run(move || pick(Pick::RemoveDesktop(i)));
+            }
             NEW_DESK => cx.close_then(move || pick(Pick::NewDesktop)),
             DESK_BASE..NEW_DESK => {
                 let i = (id - DESK_BASE) as usize;
@@ -461,6 +652,87 @@ impl Content for TaskView {
                 }
             }
         }
+    }
+
+    /// A card is not clicked when the button goes down on it while windows can move between desktops: it may be on its way to
+    /// a tile.
+    fn grab(&mut self, id: i32, x: f32, y: f32) -> bool {
+        if !self.movable || self.naming.is_some() {
+            return false;
+        }
+        let held = Some(Held { card: 0, press: (x, y), at: (x, y), live: false });
+        if (0..CLOSE_BASE).contains(&id) && (id as usize) < self.cards.len() {
+            self.held = held.map(|h| Held { card: id as usize, ..h });
+            return true;
+        }
+        if (DESK_BASE..NEW_DESK).contains(&id) && self.desks.len() > 1 {
+            self.held_tile = held.map(|h| Held { card: (id - DESK_BASE) as usize, ..h });
+            return true;
+        }
+        false
+    }
+
+    fn drag(&mut self, _id: i32, x: f32, y: f32) {
+        for h in [&mut self.held, &mut self.held_tile].into_iter().flatten() {
+            h.at = (x, y);
+            h.live |= (x - h.press.0).hypot(y - h.press.1) > 6.0;
+        }
+    }
+
+    /// The card comes down: on a tile it goes to that desktop (on "New desktop", to a new one), elsewhere it goes back to its
+    /// place; a press that never moved is a click, which brings the window.
+    fn released(&mut self, _id: i32, cx: &mut Cx) {
+        let drop = self.tile_drop();
+        if let Some(t) = self.held_tile.take() {
+            // a tile let go where it was taken is a click on it; elsewhere it takes the place it was carried to
+            let pick = Rc::clone(&self.pick);
+            match drop {
+                _ if !t.live => self.click(DESK_BASE + t.card as i32, Button::Left, cx),
+                Some((from, to)) if from != to => cx.run(move || pick(Pick::ReorderDesktop(from, to))),
+                _ => {}
+            }
+            return;
+        }
+        let Some(h) = self.held.take() else { return };
+        let Some(w) = self.cards.get(h.card).map(|c| c.hwnd) else { return };
+        let pick = Rc::clone(&self.pick);
+        if !h.live {
+            return cx.close_then(move || pick(Pick::Window(w)));
+        }
+        match self.tile_at(h.at.0, h.at.1) {
+            Some(i) if i == self.desks.len() => cx.run(move || pick(Pick::MoveToNew(w))),
+            Some(i) if !self.desks[i].current => cx.run(move || pick(Pick::MoveTo(w, i))),
+            _ => {}
+        }
+    }
+
+    fn typing(&self) -> bool {
+        self.naming.is_some()
+    }
+
+    fn text(&mut self, ch: char, _cx: &mut Cx) {
+        if let Some((_, name, all)) = &mut self.naming {
+            super::start_panel::edit_text(name, all, ch, NAME_MAX);
+        }
+    }
+
+    /// Esc leaves the name's field as it was; without one it closes Task view.
+    fn escape(&mut self) -> bool {
+        self.naming.take().is_some()
+    }
+
+    fn enter(&mut self, hover: Option<i32>, _mods: Mods, cx: &mut Cx) {
+        if self.naming.is_some() {
+            return self.commit_name(cx);
+        }
+        if let Some(id) = hover {
+            self.click(id, Button::Left, cx);
+        }
+    }
+
+    /// The caret blinks while a name is typed.
+    fn pulse(&self) -> u32 {
+        if self.naming.is_some() { 106 } else { 0 }
     }
 
     fn nav(&self, from: Option<i32>, dir: Dir) -> Option<i32> {

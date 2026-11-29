@@ -51,6 +51,23 @@ fn ctrl_alt_key(vk: u32, ctrl: bool, left_alt: bool, shift: bool, win: bool) -> 
     }
 }
 
+/// Win+Ctrl+D or F4 was taken: its key repeat must not make or delete more desktops.
+static DESK_KEY_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// The bar's own desktops' key that `vk` is with Win and Ctrl down (`DESK_KEY`'s `wp`): Left / Right go to the desktop beside,
+/// with Shift the window in front comes along; D makes a desktop and goes to it, F4 deletes the current one.
+fn desk_key(vk: u32, shift: bool) -> Option<WPARAM> {
+    match (vk, shift) {
+        (0x25, false) => Some(desks_win::KEY_LEFT),
+        (0x27, false) => Some(desks_win::KEY_RIGHT),
+        (0x25, true) => Some(desks_win::KEY_TAKE_LEFT),
+        (0x27, true) => Some(desks_win::KEY_TAKE_RIGHT),
+        (0x44, false) => Some(desks_win::KEY_NEW),
+        (0x73, false) => Some(desks_win::KEY_CLOSE),
+        _ => None,
+    }
+}
+
 /// `TILE_WINDOWS`: Ctrl+Alt+W tiles the windows like the gear menu. Ctrl+Alt+T opens WinRust's terminal in the home folder, as the bar's
 /// menu does, and tiles as it did before the terminal existed when that is not installed.
 pub(crate) unsafe fn ctrl_alt(wp: WPARAM) {
@@ -125,6 +142,25 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                     }
                     PostMessageW(BAR.load(Relaxed) as HWND, SNIP, snip_key as usize, 0); // wp 1: PrtSc, 0: Win+Shift+S
+                }
+                return 1;
+            }
+            // Win+Ctrl+Left/Right/D/F4 and Win+Ctrl+Shift+Left/Right: the bar's own desktops, while Explorer (which has these
+            // keys for Windows' desktops) is not running. An arrow repeats as it is held (one desktop further each time, as
+            // Windows does); D and F4 count once per press.
+            if !EXPLORER_UP.load(Relaxed) && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_CONTROL) && !held(VK_MENU)
+                && let Some(wp) = desk_key(k.vkCode, held(VK_SHIFT))
+            {
+                let once = wp == desks_win::KEY_NEW || wp == desks_win::KEY_CLOSE;
+                if !down0 {
+                    if once {
+                        DESK_KEY_DOWN.store(false, Relaxed);
+                    }
+                } else if !once || !DESK_KEY_DOWN.swap(true, Relaxed) {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    PostMessageW(BAR.load(Relaxed) as HWND, DESK_KEY, wp, 0);
                 }
                 return 1;
             }
@@ -266,6 +302,17 @@ mod tests {
         assert_eq!(ctrl_alt_key(0x54, true, true, false, false), Some(CTRL_ALT_T));
         assert_eq!(ctrl_alt_key(0x57, true, true, false, false), Some(CTRL_ALT_W));
         assert_eq!(ctrl_alt_key(0x52, true, true, false, false), None, "only these two keys");
+    }
+
+    #[test]
+    fn the_desktop_keys() {
+        assert_eq!(desk_key(0x25, false), Some(desks_win::KEY_LEFT));
+        assert_eq!(desk_key(0x27, false), Some(desks_win::KEY_RIGHT));
+        assert_eq!(desk_key(0x27, true), Some(desks_win::KEY_TAKE_RIGHT), "Shift: the window in front comes along");
+        assert_eq!(desk_key(0x44, false), Some(desks_win::KEY_NEW));
+        assert_eq!(desk_key(0x73, false), Some(desks_win::KEY_CLOSE));
+        assert_eq!(desk_key(0x44, true), None, "Win+Ctrl+Shift+D is not ours");
+        assert_eq!(desk_key(0x26, false), None, "nor Up");
     }
 
     #[test]
