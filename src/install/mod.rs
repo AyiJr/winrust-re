@@ -132,7 +132,7 @@ pub(crate) fn checkpoint() -> Result<(), String> {
 // Shared by the window and the command line, so both do exactly the same thing.
 pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     let p = &PLUGINS[i];
-    let (inst, uninst) = p.actions.ok_or(t!("установка недоступна", "installation is not available", ja: "インストールは利用できません", pt: "a instalação não está disponível", zh: "安装不可用"))?;
+    let (inst, uninst) = p.actions;
     init().inspect_err(|e| log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", p.name)))?; // before anything is written: no user, no install
     let was = (p.installed)(); // already installed = an update: a failure must not remove the working copy
     WARN.lock().unwrap().clear();
@@ -158,7 +158,7 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
 
 pub(crate) fn uninstall_plugin(i: usize) -> Result<String, String> {
     let p = &PLUGINS[i];
-    let (_, uninst) = p.actions.ok_or(t!("удаление недоступно", "uninstall is not available", ja: "アンインストールは利用できません", pt: "a desinstalação não está disponível", zh: "卸载不可用"))?;
+    let (_, uninst) = p.actions;
     WARN.lock().unwrap().clear();
     init_soft();
     uninst().inspect_err(|e| log(&tf!("{}: ОШИБКА удаления {e}", "{}: uninstall ERROR {e}", ja: "{}: アンインストール エラー {e}", pt: "{}: ERRO ao desinstalar {e}", zh: "{}：卸载错误 {e}", p.name)))?;
@@ -178,9 +178,7 @@ pub(crate) fn rollback() -> Result<String, String> {
     for p in PLUGINS.iter().rev().filter(|p| (p.installed)()) {
         if explorer_left && p.name == "topbar" {
             errs.push(format!("{}: {}", p.name, t!("не удалён: rust-explorer ещё установлен", "kept: rust-explorer is still installed", ja: "削除していません: rust-explorer がまだインストールされています", pt: "mantido: o rust-explorer ainda está instalado", zh: "已保留：rust-explorer 仍已安装")));
-        } else if let Some((_, uninst)) = p.actions
-            && let Err(e) = uninst()
-        {
+        } else if let Err(e) = (p.actions.1)() {
             explorer_left |= p.name == RUST_EXPLORER;
             errs.push(format!("{}: {e}", p.name));
         }

@@ -10,13 +10,14 @@
 //! ```
 //! States: choose, installing, done (each also as -ru, -ja, -pt, -zh), p-explorer, p-term, p-keys, p-tree, p-purge, sel-rec, sel-all,
 //! sel-none, installed, confirm, remove-all, failed, newer. The stage is the mockup's 1080 x 720.
-#![allow(dead_code, unused_imports)]
 
 #[path = "selection.rs"]
+#[allow(dead_code)] // the command line's name lookup
 mod selection;
 #[path = "ui/mod.rs"]
 mod ui;
 #[path = "ui_fake.rs"]
+#[allow(dead_code)] // what only the tests ask of the fake
 mod fake;
 #[path = "ui_states.rs"]
 mod states;
