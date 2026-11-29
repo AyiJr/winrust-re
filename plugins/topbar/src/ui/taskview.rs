@@ -177,7 +177,7 @@ pub fn grid(n: usize, aw: f32, ah: f32, cw: f32, ch: f32, gap: f32) -> (Vec<Rect
 }
 
 /// The largest rectangle of `src`'s shape that fits in `cell` (no more than `cap` times the size of `src`), in its middle.
-fn fit(src: (f32, f32), cell: Rect, cap: f32) -> Rect {
+pub(super) fn fit(src: (f32, f32), cell: Rect, cap: f32) -> Rect {
     let k = (cell.w / src.0).min(cell.h / src.1).min(cap);
     let (w, h) = ((src.0 * k).floor().max(1.0), (src.1 * k).floor().max(1.0));
     Rect::new((cell.cx() - w / 2.0).round(), (cell.cy() - h / 2.0).round(), w, h)
