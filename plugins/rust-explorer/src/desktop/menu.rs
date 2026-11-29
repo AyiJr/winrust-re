@@ -1,7 +1,7 @@
 //! The folder's own menu, painted in the window's palette (glyph, label, check mark, submenus) instead of the grey system one.
 //! Each owner-drawn item starts with an MSAAMENUINFO, so screen readers still read its label.
 #![allow(unsafe_op_in_unsafe_fn)]
-use crate::ui::{fill, font, pal, sc, text, ui_face};
+use super::gdi::{fill, font, pal, sc, text, ui_face};
 use std::cell::RefCell;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::*, WindowsAndMessaging::*}};
 
@@ -18,6 +18,7 @@ struct Entry {
 }
 
 thread_local! {
+    #[allow(clippy::vec_box)] // boxed: the menu holds each entry's address (its item data), which must not move as the list grows
     static ITEMS: RefCell<Vec<Box<Entry>>> = const { RefCell::new(Vec::new()) }; // alive while the menu is open
 }
 

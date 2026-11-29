@@ -775,7 +775,7 @@ fn the_sidebar_places_the_pc_and_drives_open_their_folders() {
     assert!(t.dir().ends_with("Pictures"));
     t.click(ID_PC, Button::Left);
     assert!(t.fm.at_pc());
-    let d = t.fm.places.drives.iter().position(|d| d.root == PathBuf::from(r"D:\")).unwrap();
+    let d = t.fm.places.drives.iter().position(|d| d.root == *r"D:\").unwrap();
     t.click(ID_DRIVE + d as Id, Button::Left);
     assert_eq!(t.dir(), r"D:\");
     // a middle click opens it in a tab, a right click asks for the place's menu
@@ -964,9 +964,9 @@ fn a_new_tab_remembers_only_the_folder_like_before() {
 #[test]
 fn drives_nearly_full_are_told_apart_by_their_percentage() {
     let t = T::new("folder");
-    let z = t.fm.places.drives.iter().find(|d| d.root == PathBuf::from(r"Z:\")).unwrap();
+    let z = t.fm.places.drives.iter().find(|d| d.root == *r"Z:\").unwrap();
     assert!(z.used_pct() >= 90);
-    let c = t.fm.places.drives.iter().find(|d| d.root == PathBuf::from(r"C:\")).unwrap();
+    let c = t.fm.places.drives.iter().find(|d| d.root == *r"C:\").unwrap();
     assert!(c.used_pct() < 90);
 }
 
@@ -1150,4 +1150,16 @@ fn pictures_past_the_old_600_cap_are_kept_and_the_oldest_leave_when_the_budget_i
     assert!(t.fm.thumbs.contains_key(&pic(2039)) && !t.fm.thumbs.contains_key(&pic(0)));
     assert!(!t.fm.asked.contains(&pic(0)), "a dropped picture can be asked for again");
     assert!(t.fm.asked.contains(&pic(2039)));
+}
+
+#[test]
+fn window_place_parses_and_rejects_junk() {
+    let (max, r) = super::parse_place("max 10 20 1010 680").unwrap();
+    assert!(max);
+    assert_eq!((r.left, r.top, r.right, r.bottom), (10, 20, 1010, 680));
+    assert!(!super::parse_place("normal -1900 5 -900 700").unwrap().0); // a monitor left of the primary
+    assert!(super::parse_place("max 0 0 50 50").is_none()); // collapsed
+    assert!(super::parse_place("max 0 0 800").is_none());
+    assert!(super::parse_place("big 0 0 800 600").is_none());
+    assert!(super::parse_place("").is_none());
 }

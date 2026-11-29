@@ -1,5 +1,5 @@
-﻿//! What the desktop and its menus still use of the old GDI look: the system scale, a rounded fill and a line of text for the owner-drawn menus
-//! (`menu.rs`), the switch to dark system menus, and the pins of Quick access. The file manager window is `fm` (winrust-ui).
+//! What the desktop and its menu use of the old GDI look: the system scale, a rounded fill and a line of text for the owner-drawn menu
+//! (`menu.rs`), and the switch to dark system menus. The file manager window is `fm` (winrust-ui).
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::cell::Cell;
@@ -31,8 +31,8 @@ pub fn dark_mode() {
     unsafe {
         let m = LoadLibraryW(w("uxtheme.dll").as_ptr());
         if m.is_null() { return; }
-        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(2); } // SetPreferredAppMode(ForceDark)
-        if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<_, extern "system" fn()>(f)(); } // FlushMenuThemes
+        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn(i32) -> i32>(f)(2); } // SetPreferredAppMode(ForceDark)
+        if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn()>(f)(); } // FlushMenuThemes
     }
 }
 
@@ -86,21 +86,4 @@ pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
 pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
     SetTextColor(dc, c);
     DrawTextW(dc, w(s).as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-}
-
-/// Folders the user pinned to Quick access: %APPDATA%\WinRust\rust-explorer-pins.txt, one path per line.
-fn pins_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("rust-explorer-pins.txt")) }
-
-pub fn pins() -> Vec<PathBuf> {
-    pins_file().and_then(|f| fs::read_to_string(f).ok()).map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
-}
-
-/// Pins `p` (or unpins it when already pinned).
-pub fn toggle_pin(p: &Path) {
-    let mut v = pins();
-    if let Some(i) = v.iter().position(|x| x == p) { v.remove(i); } else { v.push(p.to_path_buf()); }
-    if let Some(f) = pins_file() {
-        if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
-        let _ = fs::write(f, v.iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
-    }
 }

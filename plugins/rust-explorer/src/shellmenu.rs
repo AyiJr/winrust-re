@@ -650,7 +650,7 @@ fn offer_now(hw: *mut c_void, dir: &Path, paths: &[PathBuf], key_at: Option<(i32
     let one = paths.len() == 1;
     if crate::desk() { flags |= rq::DESKTOP; } else { flags |= rq::TAB; }
     if one { flags |= rq::CAN_RENAME; }
-    if one && paths[0].is_dir() && crate::ui::pins().contains(&paths[0]) { flags |= rq::PINNED; }
+    if one && paths[0].is_dir() && crate::pins::pins().contains(&paths[0]) { flags |= rq::PINNED; }
     let id = new_session();
     let req = Request { session: id, at, flags, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), items };
     // kept before the bar is asked: its first message back can come while it is still answering
@@ -672,7 +672,7 @@ pub(crate) fn row_at(list: *mut c_void) -> Option<(i32, i32)> {
     // SAFETY: the list view fills the rectangle; the point is converted with the list's own handle.
     unsafe {
         crate::put(list, LVM_GETITEMRECT, i as usize, &mut r as *mut RECT as isize);
-        let mut pt = windows_sys::Win32::Foundation::POINT { x: (r.left + r.right) / 2, y: r.bottom - crate::ui::sc(10) };
+        let mut pt = windows_sys::Win32::Foundation::POINT { x: (r.left + r.right) / 2, y: r.bottom - crate::desktop::gdi::sc(10) };
         if ClientToScreen(list, &mut pt) == 0 { return None; }
         Some((pt.x, pt.y))
     }
@@ -786,7 +786,7 @@ impl Win for Desk {
     }
 
     fn toggle_pin(&self, _hw: *mut c_void, p: PathBuf) {
-        crate::ui::toggle_pin(&p);
+        crate::pins::toggle_pin(&p);
     }
 }
 

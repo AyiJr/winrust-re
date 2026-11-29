@@ -28,13 +28,6 @@ pub struct GraphSpec<'a> {
     pub ymax: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum GLayout {
-    Single,
-    Stack,
-    Grid,
-}
-
 /// Какой ресурс показывает пункт списка слева.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PerfKind {
@@ -61,16 +54,10 @@ pub struct PerfItem<'a> {
     pub line1: String,
     pub line2: String,
     pub graphs: Vec<GraphSpec<'a>>,
-    #[allow(dead_code)] // the design draws one chart a device; the other layouts stay in the numbers
-    pub layout: GLayout,
     pub big_title: String,
     pub device: String,
     pub stats: Vec<(String, String)>,
-    #[allow(dead_code)]
-    pub stat_cols: usize,
     pub facts: Vec<(String, String)>,
-    #[allow(dead_code)]
-    pub composition: Option<(String, Vec<(f32, Rgb)>)>,
 }
 
 fn gb(b: u64) -> String {
@@ -133,7 +120,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                 line1: tf!("{:.0}%  {} ГГц", "{:.0}%  {} GHz", ja: "{:.0}%  {} GHz", pt: "{:.0}%  {} GHz", zh: "{:.0}%  {} GHz", last(&s.cpu), dec(speed as f64, 2)),
                 line2: String::new(),
                 graphs: vec![gspec(t!("% использования", "% utilization", ja: "使用率 (%)", pt: "% de utilização", zh: "% 利用率"), "100%", &s.cpu, col(0), 100.0)],
-                layout: GLayout::Single,
                 big_title: t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU").into(),
                 device: cpu_brand.clone(),
                 stats: vec![
@@ -144,7 +130,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                     (t!("Дескрипторы", "Handles", ja: "ハンドル", pt: "Identificadores", zh: "句柄").into(), m.handles.to_string()),
                     (t!("Время работы", "Up time", ja: "稼働時間", pt: "Tempo de atividade", zh: "运行时间").into(), fmt_uptime(crate::perf::uptime_secs())),
                 ],
-                stat_cols: 2,
                 facts: vec![
                     (t!("Базовая скорость:", "Base speed:", ja: "基本速度:", pt: "Velocidade base:", zh: "基准速度：").into(), tf!("{} ГГц", "{} GHz", ja: "{} GHz", pt: "{} GHz", zh: "{} GHz", dec(si.base_mhz as f64 / 1000.0, 2))),
                     (t!("Сокетов:", "Sockets:", ja: "ソケット:", pt: "Soquetes:", zh: "插槽：").into(), si.sockets.to_string()),
@@ -155,7 +140,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                     (t!("Кэш L2:", "L2 cache:", ja: "L2 キャッシュ:", pt: "Cache L2:", zh: "L2 缓存：").into(), mb_cache(si.l2)),
                     (t!("Кэш L3:", "L3 cache:", ja: "L3 キャッシュ:", pt: "Cache L3:", zh: "L3 缓存：").into(), mb_cache(si.l3)),
                 ],
-                composition: None,
             }),
 
             PerfKind::Mem => {
@@ -178,28 +162,12 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         facts.push((t!("Производитель:", "Manufacturer:", ja: "製造元:", pt: "Fabricante:", zh: "制造商：").into(), d0.mfr.clone()));
                     }
                 }
-                let t = total.max(1) as f32;
-                let (mut seg, mut parts): (Vec<(f32, Rgb)>, Vec<String>) = (vec![], vec![]);
-                seg.push((used as f32 / t, col(1)));
-                parts.push(tf!("Используется {}", "In use {}", ja: "使用中 {}", pt: "Em uso {}", zh: "使用中 {}", gb(used)));
-                if d.sample.mem_modified > 0 {
-                    seg.push((d.sample.mem_modified as f32 / t, col(1).lerp(Rgb(255, 255, 255), 0.25)));
-                    parts.push(tf!("Изменено {}", "Modified {}", ja: "変更済み {}", pt: "Modificada {}", zh: "已修改 {}", gb(d.sample.mem_modified)));
-                }
-                if d.sample.mem_standby > 0 {
-                    seg.push(((d.sample.mem_standby.min(avail)) as f32 / t, col(1).lerp(Rgb(128, 128, 128), 0.6)));
-                    parts.push(tf!("В режиме ожидания {}", "Standby {}", ja: "スタンバイ {}", pt: "Em espera {}", zh: "备用 {}", gb(d.sample.mem_standby)));
-                }
-                if d.sample.mem_free > 0 {
-                    parts.push(tf!("Свободно {}", "Free {}", ja: "空き {}", pt: "Livre {}", zh: "可用 {}", gb(d.sample.mem_free)));
-                }
                 v.push(PerfItem {
                     kind,
                     title: t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(),
                     line1: format!("{}/{} ({:.0}%)", dec(used as f64 / 1_073_741_824.0, 1), gb(total), d.mem_pct),
                     line2: String::new(),
                     graphs: vec![gspec(t!("Использование памяти", "Memory usage", ja: "メモリ使用量", pt: "Uso de memória", zh: "内存使用量"), &gb(total), &s.mem, col(1), 100.0)],
-                    layout: GLayout::Single,
                     big_title: t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(),
                     device: if kind_txt.is_empty() { gb(total) } else { format!("{} {}", gb(total), kind_txt) },
                     stats: vec![
@@ -210,9 +178,7 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         (t!("Выгружаемый пул", "Paged pool", ja: "ページ プール", pt: "Pool paginado", zh: "分页池").into(), tf!("{} МБ", "{} MB", ja: "{} MB", pt: "{} MB", zh: "{} MB", dec(m.paged as f64 / 1_048_576.0, 0))),
                         (t!("Невыгружаемый пул", "Non-paged pool", ja: "非ページ プール", pt: "Pool não paginado", zh: "非分页池").into(), tf!("{} МБ", "{} MB", ja: "{} MB", pt: "{} MB", zh: "{} MB", dec(m.nonpaged as f64 / 1_048_576.0, 0))),
                     ],
-                    stat_cols: 2,
                     facts,
-                    composition: Some((tf!("Состав памяти: {}", "Memory composition: {}", ja: "メモリの構成: {}", pt: "Composição da memória: {}", zh: "内存构成：{}", parts.join(" · ")), seg)),
                 });
             }
 
@@ -238,7 +204,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         gspec(t!("Время активности", "Active time", ja: "アクティブな時間", pt: "Tempo ativo", zh: "活动时间"), "100%", &dk.s_active, col(2), 100.0),
                         GraphSpec { label: t!("Скорость передачи данных", "Transfer rate", ja: "転送速度", pt: "Taxa de transferência", zh: "传输速率").into(), right: tf!("{} МБ/с", "{} MB/s", ja: "{} MB/秒", pt: "{} MB/s", zh: "{} MB/s", dec(xfer_max as f64, 0)), series: vec![(&dk.s_rd, col(2)), (&dk.s_wr, col(2).lerp(Rgb(255, 255, 255), 0.45))], ymax: xfer_max },
                     ],
-                    layout: GLayout::Stack,
                     big_title: title,
                     device: model,
                     stats: vec![
@@ -247,7 +212,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         (t!("Скорость чтения", "Read speed", ja: "読み取り速度", pt: "Velocidade de leitura", zh: "读取速度").into(), ms(dk.rd)),
                         (t!("Скорость записи", "Write speed", ja: "書き込み速度", pt: "Velocidade de gravação", zh: "写入速度").into(), ms(dk.wr)),
                     ],
-                    stat_cols: 2,
                     facts: vec![
                         (t!("Ёмкость:", "Capacity:", ja: "容量:", pt: "Capacidade:", zh: "容量：").into(), gb(info.capacity.max(dk.formatted))),
                         (t!("Форматированный объём:", "Formatted:", ja: "フォーマット済み:", pt: "Formatada:", zh: "已格式化：").into(), gb(dk.formatted)),
@@ -255,7 +219,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         (t!("Файл подкачки:", "Page file:", ja: "ページ ファイル:", pt: "Arquivo de paginação:", zh: "页面文件：").into(), if system { t!("Да", "Yes", ja: "はい", pt: "Sim", zh: "是") } else { t!("Нет", "No", ja: "いいえ", pt: "Não", zh: "否") }.into()),
                         (t!("Тип:", "Type:", ja: "種類:", pt: "Tipo:", zh: "类型：").into(), kind_txt),
                     ],
-                    composition: None,
                 });
             }
 
@@ -271,13 +234,10 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                     line1: conn.into(),
                     line2: tf!("О: {} П: {} Кбит/с", "S: {} R: {} Kbps", ja: "送: {} 受: {} Kbps", pt: "E: {} R: {} Kbps", zh: "发送：{} 接收：{} Kbps", tx as i64, rx as i64),
                     graphs: vec![GraphSpec { label: t!("Пропускная способность", "Throughput", ja: "スループット", pt: "Taxa de transferência", zh: "吞吐量").into(), right: tf!("{} Кбит/с", "{} Kbps", ja: "{} Kbps", pt: "{} Kbps", zh: "{} Kbps", ymax as i64), series: vec![(&n.s_rx, col(3)), (&n.s_tx, col(3).lerp(Rgb(255, 255, 255), 0.4))], ymax }],
-                    layout: GLayout::Single,
                     big_title: title,
                     device: n.name.clone(),
                     stats: vec![(t!("Отправка", "Send", ja: "送信", pt: "Enviar", zh: "发送").into(), tf!("{} Кбит/с", "{} Kbps", ja: "{} Kbps", pt: "{} Kbps", zh: "{} Kbps", tx as i64)), (t!("Получение", "Receive", ja: "受信", pt: "Receber", zh: "接收").into(), tf!("{} Кбит/с", "{} Kbps", ja: "{} Kbps", pt: "{} Kbps", zh: "{} Kbps", rx as i64))],
-                    stat_cols: 2,
                     facts: vec![(t!("Имя адаптера:", "Adapter name:", ja: "アダプター名:", pt: "Nome do adaptador:", zh: "适配器名称：").into(), n.name.clone()), (t!("Тип подключения:", "Connection type:", ja: "接続の種類:", pt: "Tipo de conexão:", zh: "连接类型：").into(), conn.into()), (t!("Скорость канала:", "Link speed:", ja: "リンク速度:", pt: "Velocidade do link:", zh: "链接速度：").into(), tf!("{:.0} Мбит/с", "{:.0} Mbps", ja: "{:.0} Mbps", pt: "{:.0} Mbps", zh: "{:.0} Mbps", n.bw / 1e6))],
-                    composition: None,
                 });
             }
 
@@ -306,7 +266,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         gspec(t!("Использование выделенной памяти GPU", "Dedicated GPU memory usage", ja: "専用 GPU メモリ使用量", pt: "Uso de memória dedicada da GPU", zh: "专用 GPU 内存使用量"), &gb(vram), &g.series.ded, col(4), vram_mb),
                         gspec(t!("Использование общей памяти GPU", "Shared GPU memory usage", ja: "共有 GPU メモリ使用量", pt: "Uso de memória compartilhada da GPU", zh: "共享 GPU 内存使用量"), &gb(shared_total), &g.series.shr, col(4), (shared_total >> 20).max(1) as f32),
                     ],
-                    layout: GLayout::Grid,
                     big_title: title,
                     device: name.clone(),
                     stats: vec![
@@ -315,7 +274,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                         (t!("Память GPU", "GPU memory", ja: "GPU メモリ", pt: "Memória da GPU", zh: "GPU 内存").into(), format!("{}/{}", dec((g.ded_used + g.shr_used) as f64 / 1_073_741_824.0, 1), gb(vram + shared_total))),
                         (t!("Температура GPU", "GPU temperature", ja: "GPU 温度", pt: "Temperatura da GPU", zh: "GPU 温度").into(), temp.clone().unwrap_or_else(|| "—".into())),
                     ],
-                    stat_cols: 2,
                     facts: {
                         let dash = |s: &str| if s.is_empty() { "—".to_string() } else { s.to_string() };
                         vec![
@@ -326,7 +284,6 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
                             (t!("Физическое расположение:", "Physical location:", ja: "物理的な場所:", pt: "Local físico:", zh: "物理位置：").into(), dash(&a.location)),
                         ]
                     },
-                    composition: None,
                 });
             }
         }

@@ -1,0 +1,191 @@
+//! Shell integration through COM (windows crate): file operations, context menu, drag and drop.
+
+use std::{ffi::c_void, path::PathBuf};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
+
+#[derive(Clone, Copy)]
+pub enum Op { Copy, Move, Delete }
+
+/// A known folder where Windows says it is (it may be moved to another drive).
+pub fn known_dir(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const c_void));
+        s.map(PathBuf::from)
+    }
+}
+
+pub fn init() { unsafe { let _ = OleInitialize(None); } }
+
+use winrust_common::wide_os as wide;
+
+/// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
+pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {
+    unsafe {
+        let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        fo.SetOwnerWindow(HWND(h))?;
+        fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_RENAMEONCOLLISION })?;
+        let item = |p: &PathBuf| SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(p).as_ptr()), None);
+        let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
+        for p in from {
+            let it = item(p)?;
+            match (op, &dest) {
+                (Op::Copy, Some(d)) => fo.CopyItem(&it, d, PCWSTR::null(), None)?,
+                (Op::Move, Some(d)) => fo.MoveItem(&it, d, PCWSTR::null(), None)?,
+                _ => fo.DeleteItem(&it, None)?,
+            }
+        }
+        fo.PerformOperations()
+    }
+}
+
+/// Puts `paths` on the system clipboard like Explorer: the shell's own data object plus the "Preferred DropEffect"
+/// marker (copy or cut), so Ctrl+V works in a real Explorer window and in other file managers.
+pub fn clip_set(h: *mut c_void, paths: &[PathBuf], cut: bool) -> Result<()> {
+    unsafe {
+        let data: IDataObject = ui(HWND(h), paths)?;
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let hg = GlobalAlloc(GMEM_MOVEABLE, 4)?;
+        let effect = GlobalLock(hg) as *mut u32;
+        if effect.is_null() { // a failed lock must not be written through
+            let _ = GlobalFree(Some(hg));
+            return Err(windows::core::Error::from_thread());
+        }
+        *effect = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 };
+        let _ = GlobalUnlock(hg);
+        let med = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: hg }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+        data.SetData(&fmt, &med, true)?; // the data object owns the memory from here
+        OleSetClipboard(&data)
+    }
+}
+
+/// What is on the system clipboard as files: (paths, cut?). None = no files there.
+pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
+    unsafe {
+        let o = OleGetClipboard().ok()?;
+        let paths = hdrop_paths(&o).ok().filter(|p| !p.is_empty())?;
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let cut = o.GetData(&fmt).ok().is_some_and(|mut m| {
+            let p = GlobalLock(m.u.hGlobal) as *const u32;
+            let v = if p.is_null() { 0 } else { *p };
+            let _ = GlobalUnlock(m.u.hGlobal);
+            ReleaseStgMedium(&mut m);
+            v & DROPEFFECT_MOVE.0 != 0
+        });
+        Some((paths, cut))
+    }
+}
+
+pub fn clip_clear() { unsafe { let _ = OleSetClipboard(None); } }
+
+struct Pidls(Vec<*mut ITEMIDLIST>);
+impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }
+
+/// A shell UI object (IContextMenu, IDataObject...) for items that all live in one folder.
+pub(crate) fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
+    unsafe {
+        let mut abs = Pidls(vec![]);
+        for p in paths {
+            let mut pidl = std::ptr::null_mut();
+            SHParseDisplayName(PCWSTR(wide(p).as_ptr()), None, &mut pidl, 0, None)?;
+            abs.0.push(pidl);
+        }
+        let parent: IShellFolder = SHBindToParent(abs.0[0], None)?;
+        let kids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|&p| ILFindLastID(p) as *const _).collect();
+        parent.GetUIObjectOf(h, &kids, None)
+    }
+}
+
+/// The name Windows shows for its own "Send to > Compressed (zipped) folder": the stem of the .ZFSendToTarget file in SendTo.
+pub(crate) fn system_zip_name() -> Option<String> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\SendTo");
+    let f = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ZFSendToTarget")))?;
+    f.file_stem().map(|s| s.to_string_lossy().into_owned())
+}
+
+unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
+    unsafe { (*(lp.0 as *mut Vec<isize>)).push(h.0 as isize); }
+    TRUE
+}
+
+pub(crate) fn top_windows() -> Vec<isize> {
+    let mut v: Vec<isize> = vec![];
+    unsafe { let _ = EnumWindows(Some(collect), LPARAM(&mut v as *mut _ as isize)); }
+    v
+}
+
+/// Dialogs the shell opens for a command ("Open with" > choose another app, Properties) can land partly off screen on some
+/// setups. For a few seconds after the command, any new window that sticks out of its monitor is moved back inside.
+pub(crate) fn keep_on_screen(before: Vec<isize>) {
+    std::thread::spawn(move || unsafe {
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            for h in top_windows().into_iter().filter(|h| !before.contains(h)) {
+                let h = HWND(h as *mut c_void);
+                // only what the command put up for our window (a dialog owned by it, or one of this process): the app that "Open"
+                // started is placed by its own settings, and a window meant to straddle two monitors is left where it is
+                let pid_of = |w: HWND| { let mut p = 0u32; GetWindowThreadProcessId(w, Some(&mut p)); p };
+                let owner = GetWindow(h, GW_OWNER).unwrap_or_default();
+                let mine = std::process::id();
+                if pid_of(h) != mine && (owner.0.is_null() || pid_of(owner) != mine) { continue; }
+                let mut r = RECT::default();
+                if !IsWindowVisible(h).as_bool() || IsZoomed(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r.right <= r.left { continue; }
+                let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO { cbSize: size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32, ..Default::default() };
+                let mon = windows::Win32::Graphics::Gdi::MonitorFromWindow(h, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST);
+                if !windows::Win32::Graphics::Gdi::GetMonitorInfoW(mon, &mut mi).as_bool() { continue; }
+                let a = mi.rcWork;
+                if r.right - r.left > a.right - a.left || r.bottom - r.top > a.bottom - a.top { continue; } // maximized-like: not a stray dialog
+                let x = r.left.min(a.right - (r.right - r.left)).max(a.left);
+                let y = r.top.min(a.bottom - (r.bottom - r.top)).max(a.top);
+                if (x, y) != (r.left, r.top) {
+                    let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+    });
+}
+
+/// A small popup of our own rows (`extra`: id, text), at the pointer: the id picked, None when nothing was. It never asks the
+/// shell for a context menu, which can hang (see `shellmenu`).
+pub fn own_menu(h: *mut c_void, extra: &[(u32, &str)]) -> Option<u32> {
+    unsafe {
+        let hwnd = HWND(h);
+        let menu = CreatePopupMenu().ok()?;
+        for (id, text) in extra {
+            let t: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            let _ = AppendMenuW(menu, MF_STRING, *id as usize, PCWSTR(t.as_ptr()));
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, hwnd, None).0;
+        let _ = DestroyMenu(menu);
+        u32::try_from(id).ok().filter(|i| *i > 0)
+    }
+}
+
+/// Starts an OLE drag of `paths` (blocks until dropped).
+pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<()> {
+    unsafe {
+        let hwnd = HWND(h);
+        let data: IDataObject = ui(hwnd, paths)?;
+        SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
+        Ok(())
+    }
+}
+
+pub(crate) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
+    unsafe {
+        let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let mut med = o.GetData(&fmt)?;
+        let hd = HDROP(med.u.hGlobal.0);
+        let mut out = vec![];
+        for i in 0..DragQueryFileW(hd, u32::MAX, None) {
+            let mut buf = vec![0u16; DragQueryFileW(hd, i, None) as usize + 1];
+            let n = DragQueryFileW(hd, i, Some(&mut buf)) as usize;
+            out.push(PathBuf::from(String::from_utf16_lossy(&buf[..n])));
+        }
+        ReleaseStgMedium(&mut med);
+        Ok(out)
+    }
+}

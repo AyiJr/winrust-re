@@ -1,6 +1,6 @@
 //! Сеть по процессам: ETW-сессия провайдера Microsoft-Windows-Kernel-Network.
 //! Запускать сессию можно только с правами администратора; без них модуль не используется.
-use std::{collections::HashMap, ptr::null, ptr::null_mut, sync::Mutex};
+use std::{collections::HashMap, ptr::null, sync::Mutex};
 use windows_sys::{core::GUID, Win32::System::Diagnostics::Etw::*};
 
 const KERNEL_NETWORK: GUID = GUID { data1: 0x7DD42A49, data2: 0x5329, data3: 0x4832, data4: [0x8D, 0xFD, 0x43, 0xD9, 0x79, 0x15, 0x3A, 0x88] };
@@ -104,9 +104,4 @@ pub fn stop(s: Session) {
 /// Забирает накопленные байты по процессам (и обнуляет счётчики).
 pub fn drain() -> HashMap<u32, (u64, u64)> {
     TOTALS.lock().ok().and_then(|mut g| g.take()).unwrap_or_default()
-}
-
-#[allow(dead_code)]
-fn _unused(_: *mut u8) -> *mut u8 {
-    null_mut()
 }

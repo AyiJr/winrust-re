@@ -20,7 +20,7 @@ use crate::{
     look::{self, Tile},
     model::{Page, Row},
     net,
-    perfview::{GLayout, GraphSpec, PerfItem, PerfKind, Rgb},
+    perfview::{GraphSpec, PerfItem, PerfKind, Rgb},
     res::Res,
     startup, store, suspect,
     sys::Svc,
@@ -381,13 +381,10 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
         line1: l1.into(),
         line2: l2.into(),
         graphs,
-        layout: GLayout::Single,
         big_title: big_title.into(),
         device: device.into(),
         stats: stats.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
-        stat_cols: 2,
         facts: vec![],
-        composition: None,
         }
     }
     vec![

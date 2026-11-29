@@ -25,7 +25,7 @@ use super::{
     text,
     thumbcache::Lru,
 };
-use crate::{Hist, Row};
+use crate::Row;
 
 /// The order of the drive kinds in the This PC list's Type column: the disks of the machine first, then what is plugged in or shared.
 fn kind_rank(k: look::DriveKind) -> u8 {
@@ -370,7 +370,7 @@ impl Fm {
         if let Some(d) = self.places.drives.iter().find(|d| d.root == dir) {
             return d.label.clone();
         }
-        crate::label(&dir.to_path_buf())
+        crate::label(dir)
     }
 
     #[must_use]
@@ -912,5 +912,39 @@ impl Fm {
     #[must_use]
     pub fn place(&self, i: usize) -> Option<&Place> {
         self.places.quick.get(i)
+    }
+}
+
+/// Back / forward trail of visited folders (one for the whole window, not per tab).
+#[derive(Default)]
+pub(crate) struct Hist { v: Vec<PathBuf>, pos: usize }
+impl Hist {
+    fn visit(&mut self, p: PathBuf) {
+        if self.v.get(self.pos) == Some(&p) { return; }
+        self.v.truncate(self.pos + usize::from(!self.v.is_empty())); // a new visit drops the forward trail
+        self.v.push(p);
+        self.pos = self.v.len() - 1;
+    }
+    fn back(&mut self) -> Option<PathBuf> { if self.pos > 0 { self.pos -= 1; Some(self.v[self.pos].clone()) } else { None } }
+    fn forward(&mut self) -> Option<PathBuf> { if self.pos + 1 < self.v.len() { self.pos += 1; Some(self.v[self.pos].clone()) } else { None } }
+}
+
+#[cfg(test)]
+mod hist_tests {
+    use super::*;
+
+    #[test]
+    fn history_goes_back_and_forward_and_a_new_visit_drops_the_forward_trail() {
+        let mut h = Hist::default();
+        for p in ["a", "b", "c"] { h.visit(p.into()); }
+        assert_eq!(h.back(), Some("b".into()));
+        assert_eq!(h.back(), Some("a".into()));
+        assert_eq!(h.back(), None);
+        assert_eq!(h.forward(), Some("b".into()));
+        h.visit("x".into()); // from b: c is no longer ahead
+        assert_eq!(h.forward(), None);
+        assert_eq!(h.back(), Some("b".into()));
+        h.visit("x".into()); h.visit("x".into()); // same folder twice is one step
+        assert_eq!(h.v.len(), 3);
     }
 }

@@ -138,7 +138,7 @@ impl crate::shellmenu::Win for WinHost {
     }
 
     fn toggle_pin(&self, h: *mut c_void, p: PathBuf) {
-        crate::ui::toggle_pin(&p);
+        crate::pins::toggle_pin(&p);
         // SAFETY: a message to the window.
         unsafe { PostMessageW(h, MSG_PLACES, 0, 0) };
     }
@@ -316,7 +316,7 @@ pub fn run(owner: isize, d: Do) {
         }
         Do::CopyPaths(paths) => crate::shellmenu::copy_paths_text(h, &paths),
         Do::Pin(p) => {
-            crate::ui::toggle_pin(&p);
+            crate::pins::toggle_pin(&p);
         }
         Do::Terminal(dir) => crate::shellmenu::terminal(&dir),
         Do::DiskUsage(dir) => {
@@ -374,7 +374,7 @@ pub fn places() -> Places {
             quick.push(Place { title: title.into(), path: p, icon: IconKind::Folder(Some(special)), pinned: false });
         }
     }
-    for p in crate::ui::pins() {
+    for p in crate::pins::pins() {
         if p.is_dir() {
             let title = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
             quick.push(Place { title, path: p, icon: IconKind::Folder(None), pinned: true });

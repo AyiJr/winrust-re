@@ -1,0 +1,476 @@
+//! The desktop's window (`--desktop`): its icon list (a list view over the wallpaper), the keys, the menus, renames and drags.
+
+use super::*;
+
+pub(crate) static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // the rename box (only one exists at a time)
+
+/// The desktop's list: the folder it shows and its rows.
+pub(crate) struct State { pub(crate) list: HWND, pub(crate) dir: PathBuf, pub(crate) rows: Vec<Row> }
+thread_local! {
+    pub(crate) static ST: RefCell<State> = const { RefCell::new(State { list: 0 as _, dir: PathBuf::new(), rows: vec![] }) };
+}
+
+pub(crate) const WM_WALL: u32 = WM_APP + 8; // desktop: rs-shell made the new wallpaper BMP, paint it
+pub(crate) const WM_DESKWATCH: u32 = WM_APP + 30; // desktop: the watcher saw a change in a folder it lists
+
+pub(crate) const MENU_ZIP: u32 = 0x9001;
+pub(crate) const MENU_EXTRACT: u32 = 0x9002;
+pub(crate) const MENU_PIN: u32 = 0x9003;
+pub(crate) const MENU_RENAME: u32 = 0x9004;
+pub(crate) const MENU_OPEN: u32 = 0x9005;
+pub(crate) const MENU_RUNAS: u32 = 0x9006;
+pub(crate) const MENU_COPY_PATH: u32 = 0x9007;
+pub(crate) const MENU_PROPS: u32 = 0x9008;
+pub(crate) const MENU_DELETE: u32 = 0x9009;
+
+/// True while the window shows the inside of a .zip: read-only, its rows are no files on disk.
+pub(crate) fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
+
+/// Enter / double click on a row.
+pub(crate) unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
+    if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
+    else if is_dir || (look_zip(&p) && p.is_file()) { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
+    else { open_file(h, p) }
+}
+
+/// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
+pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
+    // the bar draws it (and runs nothing here until it is chosen from); from the keyboard it opens at the selected row
+    if shellmenu::offer(h, dir, paths, if key { shellmenu::row_at(selected().0) } else { None }) { return; }
+    // the bar is not there (or does not answer): a small menu of our own rows. Windows' own menu (7-Zip, Send to...) is not built here:
+    // asking the shell for it on this thread can hang the whole desktop, and `shellmenu::offer` is where it is asked, on a worker.
+    let mut extra: Vec<(u32, &str)> = vec![];
+    let one = paths.len() == 1;
+    if one { extra.push((MENU_OPEN, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"))); }
+    if one && paths[0].extension().is_some_and(|e| ["exe", "lnk", "bat", "cmd", "msi"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
+        extra.push((MENU_RUNAS, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行")));
+    }
+    if paths.iter().all(|p| p.is_file() && jobs::is_archive(p)) {
+        extra.push((MENU_EXTRACT, t!("Извлечь сюда", "Extract here", ja: "ここに展開", pt: "Extrair aqui", zh: "解压到此处")));
+    }
+    if !jobs::busy() { extra.push((MENU_ZIP, t!("Сжать в ZIP", "Compress to ZIP", ja: "ZIP に圧縮", pt: "Compactar em ZIP", zh: "压缩为 ZIP"))); }
+    extra.push((MENU_COPY_PATH, t!("Копировать как путь", "Copy as path", ja: "パスのコピー", pt: "Copiar como caminho", zh: "复制文件地址")));
+    // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same edit box as F2
+    if one { extra.push((MENU_RENAME, t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"))); }
+    if let [p] = paths && p.is_dir() { extra.push((MENU_PIN, if pins::pins().contains(p) { t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定") } else { t!("Закрепить в быстром доступе", "Pin to Quick access", ja: "クイック アクセスにピン留め", pt: "Fixar no Acesso rápido", zh: "固定到快速访问") })); }
+    if !in_zip() { extra.push((MENU_DELETE, t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除"))); }
+    if one { extra.push((MENU_PROPS, t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"))); }
+    match sh::own_menu(h, &extra) {
+        Some(MENU_OPEN) => unsafe { activate(h, paths[0].clone(), paths[0].is_dir()) },
+        Some(MENU_RUNAS) => run_as(h, &paths[0]),
+        Some(MENU_COPY_PATH) => shellmenu::copy_paths_text(h, paths),
+        Some(MENU_PROPS) => properties(&paths[0]),
+        Some(MENU_DELETE) => { let _ = sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf()); reload(h); }
+        Some(MENU_PIN) => pins::toggle_pin(&paths[0]),
+        Some(MENU_RENAME) => unsafe {
+            let (list, ..) = selected();
+            let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+            if i >= 0 {
+                SetFocus(list);
+                put(list, LVM_EDITLABELW, i as usize, 0);
+            }
+        },
+        Some(MENU_ZIP) => {
+            let base = if paths.len() == 1 { paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
+            let dest = jobs::free_name(dir, &format!("{base}.zip"), false);
+            jobs::zip(h as isize, paths.to_vec(), dest);
+        }
+        Some(MENU_EXTRACT) => _ = jobs::extract(h as isize, paths.to_vec(), dir.to_path_buf()),
+        _ => reload(h),
+    }
+}
+
+/// Right click on empty space: the folder's own menu. On the desktop the bar draws the design's menu when it runs (`desktop::ask_bar`);
+/// this one is the desktop's own, for when it does not.
+#[allow(unsafe_op_in_unsafe_fn)]
+pub(crate) unsafe fn bg_menu(h: HWND) {
+    if desk() && desktop::ask_bar() { return; }
+    let m = CreatePopupMenu();
+    menu::item(m, 1, "\u{E8F4}", t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), false);
+    menu::item(m, 2, "\u{E8A5}", t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件"), false);
+    menu::item(m, 3, "\u{E77F}", t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴"), false);
+    menu::sep(m);
+    {
+        menu::item(m, 8, "\u{E8D2}", t!("Упорядочить значки по имени", "Sort icons by name", ja: "名前順にアイコンを並べ替え", pt: "Classificar ícones por nome", zh: "按名称排列图标"), false);
+        menu::item(m, 9, "\u{E787}", t!("Упорядочить значки по дате", "Sort icons by date", ja: "日付順にアイコンを並べ替え", pt: "Classificar ícones por data", zh: "按日期排列图标"), false);
+        menu::item(m, 10, "\u{E9D9}", t!("Упорядочить значки по размеру", "Sort icons by size", ja: "サイズ順にアイコンを並べ替え", pt: "Classificar ícones por tamanho", zh: "按大小排列图标"), false);
+        menu::item(m, 11, "\u{E80A}", t!("Выровнять значки", "Arrange icons", ja: "アイコンの整列", pt: "Alinhar ícones", zh: "排列图标"), false);
+        let lbl = if view().size == deskmenu::IconSize::Small { t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标") } else { t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标") };
+        menu::item(m, 12, "\u{E8A9}", lbl, false);
+        let lbl = if icons_hidden() { t!("Показать значки рабочего стола", "Show desktop icons", ja: "デスクトップ アイコンを表示", pt: "Mostrar ícones da área de trabalho", zh: "显示桌面图标") } else { t!("Скрыть значки рабочего стола", "Hide desktop icons", ja: "デスクトップ アイコンを非表示", pt: "Ocultar ícones da área de trabalho", zh: "隐藏桌面图标") };
+        menu::item(m, 7, "\u{E7B3}", lbl, false);
+    }
+    menu::sep(m);
+    menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
+    let disk = tool("winrust-disk");
+    if disk.is_some() { menu::item(m, 6, "\u{EDA2}", t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）"), false); }
+    menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
+    let id = menu::track(h, m);
+    let dir = cur_dir();
+    if desk() && matches!(id, 1..=3) { desk::want_near_click(); } // new icons where the menu was opened
+    match id {
+        7 => set_icons_hidden(!icons_hidden()),
+        12 => { // the grid changes with the size: icons are laid out again
+            set_view(view().toggled_small());
+            apply_icon_size(ST.with_borrow(|st| st.list));
+            let _ = fs::remove_file(desk::pos_file());
+        }
+        8..=11 => { // the saved cells are dropped: reload lays every icon out again, down the columns in sort order
+            if id != 11 { let s = deskmenu::Sort::ALL[id as usize - 8]; set_view(View { sort: s, ..view() }); SORT_COL.store(sort_col(s), Relaxed); SORT_ASC.store(true, Relaxed); }
+            let _ = fs::remove_file(desk::pos_file());
+        }
+        6 => { // WinRust Disk takes the drive letter and asks for admin rights itself
+            let drive: String = dir.to_string_lossy().chars().take(2).collect();
+            if let Some(exe) = disk { let _ = std::process::Command::new(exe).arg(drive).spawn(); }
+        }
+        1 => new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true),
+        2 => new_entry(&dir, t!("Новый текстовый документ.txt", "New text document.txt", ja: "新しいテキスト ドキュメント.txt", pt: "Novo documento de texto.txt", zh: "新建文本文档.txt"), false),
+        3 => paste(h, &dir),
+        5 => properties(&dir),
+        _ => {}
+    }
+    if id != 0 { reload(h); }
+}
+
+pub fn cur_dir() -> PathBuf { ST.with_borrow(|st| st.dir.clone()) }
+
+/// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
+pub(crate) fn icon_of(p: &Path, dir: bool) -> i32 {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
+    let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let attr = if dir { 0x10 } else { 0x80 }; // DIRECTORY / NORMAL
+    let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
+    unsafe { SHGetFileInfoW(w(&p.to_string_lossy()).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, flags) };
+    fi.iIcon
+}
+
+/// The text of a desktop row. Rows from the public desktop carry absolute paths: only the file name is shown, and shortcuts
+/// lose their ".lnk" / ".url" like in Explorer. Other windows show the row as it is.
+pub(crate) fn shown_name(name: &str, desktop: bool) -> String {
+    if !desktop { return name.to_string(); }
+    let file = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
+    let lower = file.to_lowercase();
+    if lower.ends_with(".lnk") || lower.ends_with(".url") { file[..file.len() - 4].to_string() } else { file }
+}
+
+/// Loads `dir` into the desktop's list. Unreadable dir (access denied, gone) leaves the view unchanged.
+/// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
+pub(crate) fn load(_h: HWND, dir: PathBuf) {
+    let Some(rows) = rows_of(&dir) else { return };
+    let (list, n) = ST.with_borrow_mut(|st| {
+        st.dir = dir.clone(); st.rows = rows;
+        (st.list, st.rows.len())
+    });
+    shellwin::navigated(&dir);
+    put(list, LVM_DELETEALLITEMS, 0, 0);
+    desk::fill(list, n);
+}
+
+pub(crate) fn reload(h: HWND) { load(h, cur_dir()); }
+
+thread_local! {
+    pub(crate) static DESK_WATCH: RefCell<Vec<watch::Watch>> = const { RefCell::new(Vec::new()) }; // the folders the desktop lists, watched
+}
+
+/// What the desktop's list shows, as far as a listing can tell: the order of the rows, what they are, their dates, the sizes of files.
+pub(crate) fn same_rows(a: &[Row], b: &[Row]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.name == y.name && x.dir == y.dir && x.time == y.time && (x.dir || x.size == y.size))
+}
+
+/// The watcher saw a change in a folder of the desktop: it is listed again, unless the listing is the same (our own operation and its
+/// echo are one reload). The icons stay on their saved cells and what was selected stays selected. While a label is being edited or an
+/// icon dragged the listing waits (a timer asks again).
+pub(crate) fn desk_changed(h: HWND) {
+    let list = ST.with_borrow(|st| st.list);
+    if list.is_null() { return; }
+    // SAFETY: plain queries and a timer of our own windows.
+    unsafe {
+        if put(list, LVM_GETEDITCONTROL, 0, 0) != 0 || desk::dragging() {
+            SetTimer(h, 9, 300, None);
+            return;
+        }
+    }
+    let Some(new) = rows_of(&cur_dir()) else { return };
+    if ST.with_borrow(|st| same_rows(&st.rows, &new)) { return; }
+    let (_, dir, picked) = selected();
+    put(list, WM_SETREDRAW, 0, 0);
+    reload(h);
+    let rows: Vec<PathBuf> = ST.with_borrow(|st| st.rows.iter().map(|r| dir.join(&r.name)).collect());
+    for (i, _) in rows.iter().enumerate().filter(|(_, p)| picked.contains(p)) {
+        // SAFETY: a state change of one item of our own list view.
+        unsafe {
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.stateMask = LVIS_SELECTED;
+            it.state = LVIS_SELECTED;
+            put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
+        }
+    }
+    // SAFETY: our own list view.
+    unsafe {
+        put(list, WM_SETREDRAW, 1, 0);
+        InvalidateRect(list, ptr::null(), 1);
+    }
+}
+
+/// (list, current dir, full paths of the selected rows)
+pub(crate) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
+    ST.with_borrow(|st| {
+        let (mut sel, mut i) = (vec![], -1isize);
+        loop {
+            i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
+            if !r.hdr { sel.push(st.dir.join(&r.name)); }
+        }
+        (st.list, st.dir.clone(), sel)
+    })
+}
+
+/// Ctrl+Backspace in an edit box (it arrives as WM_CHAR 0x7F): deletes back to the start of the previous word.
+pub(crate) unsafe fn delete_word(h: HWND) {
+    unsafe {
+        let (mut a, mut b) = (0u32, 0u32);
+        SendMessageW(h, EM_GETSEL, &mut a as *mut u32 as usize, &mut b as *mut u32 as isize);
+        if a == b {
+            let n = GetWindowTextLengthW(h) as usize;
+            let mut buf = vec![0u16; n + 1];
+            GetWindowTextW(h, buf.as_mut_ptr(), n as i32 + 1);
+            let mut i = a as usize;
+            while i > 0 && buf[i - 1] == b' ' as u16 { i -= 1; }
+            while i > 0 && buf[i - 1] != b' ' as u16 { i -= 1; }
+            SendMessageW(h, EM_SETSEL, i, a as isize);
+        }
+        SendMessageW(h, EM_REPLACESEL, 1, w("").as_ptr() as isize);
+    }
+}
+
+/// Rename box subclass: only Ctrl+Backspace is ours.
+pub(crate) unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if m == WM_CHAR && wp == 0x7F { delete_word(h); return 0; }
+        CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(LABEL_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp)
+    }
+}
+
+/// The desktop's window (`--desktop`). The file manager window is `fm`, on winrust-ui.
+pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if m == winrust_common::style::msg() {
+            // the topbar switched the WinRust style: take it now (the desktop's list keeps its see-through colours)
+            winrust_common::style::reload();
+            InvalidateRect(h, ptr::null(), 1);
+            return 0;
+        }
+        if m == winrust_common::deskwall::msg() {
+            // the bar went to one of its own desktops (or changed one's picture): draw what it named, or the main background
+            use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow};
+            reload_wall();
+            RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            return 0;
+        }
+        if m == winrust_common::filemenu::act_msg() { // what the bar's menu for files chose
+            shellmenu::act(h, wp, lp);
+            return 0;
+        }
+        if m == deskmenu::cmd_msg() { // what the bar's desktop menu chose
+            if let Some(c) = Cmd::decode(wp, lp) { desktop::command(h, c); }
+            return 0;
+        }
+        match m {
+            WM_CREATE => {
+                let inst = GetModuleHandleW(ptr::null());
+                // the bar may run elevated, we do not: what its menu for files chose must not be dropped (UIPI)
+                ChangeWindowMessageFilterEx(h, winrust_common::filemenu::act_msg(), MSGFLT_ALLOW, ptr::null_mut());
+                ChangeWindowMessageFilterEx(h, winrust_common::deskwall::msg(), MSGFLT_ALLOW, ptr::null_mut()); // the bar's desktops' pictures
+                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
+                put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
+                let mut fi: SHFILEINFOW = std::mem::zeroed();
+                let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
+                put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
+                desktop::setup_list(h, list, inst, &mut fi);
+                ST.with_borrow_mut(|st| st.list = list);
+                let _ = droptarget::register_drop(list as _, h as isize);
+                if icons_hidden() { ShowWindow(list, SW_HIDE); }
+                // live wallpaper: the list is see-through (colour key), so over empty desktop OLE finds the wallpaper window under it,
+                // and walks up from there to the desktop window: it must accept the drop too
+                let _ = droptarget::register_drop(h as _, h as isize);
+                load(h, desktop::desktop_dirs().into_iter().next().unwrap_or_default());
+                // the folders the desktop lists (the user's and the public one) are watched
+                DESK_WATCH.set(desktop::desktop_dirs().iter().filter_map(|d| {
+                    let hw = h as isize;
+                    watch::Watch::start(d, move |_| { PostMessageW(hw as HWND, WM_DESKWATCH, 0, 0); })
+                }).collect());
+                desktop::register_resident();
+                0
+            }
+            // the bar came, went or changed size (it sets the work area), or the screen changed: the icon list follows
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+                if m == WM_DISPLAYCHANGE {
+                    reload_wall(); // monitors came, went or changed resolution: each one gets its picture again
+                    let (vx, vy, vw, vh) = virt();
+                    SetWindowPos(h, HWND_BOTTOM, vx, vy, vw, vh, SWP_NOACTIVATE); // WM_SIZE sizes the list
+                    desk::relayout(ST.with_borrow(|st| st.list)); // icons of a monitor that went (or moved) snap to the cells of the others
+                    InvalidateRect(h, ptr::null(), 1);
+                } else if wp == SPI_SETWORKAREA as usize {
+                    desk::relayout(ST.with_borrow(|st| st.list)); // a bar strip came or went on some monitor: the icons go with their area
+                } else if wp == SPI_SETDESKWALLPAPER as usize {
+                    wallpaper_changed(h); // Settings or the Photo viewer set a new picture
+                }
+                0
+            }
+            WM_WALL => {
+                use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow};
+                reload_wall();
+                RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+                0
+            }
+            WM_SIZE => {
+                let list = ST.with_borrow(|st| st.list);
+                let (cw, ch) = ((lp & 0xFFFF) as i32, ((lp >> 16) & 0xFFFF) as i32);
+                place_desk_list(list);
+                desk::size_workerw(cw, ch);
+                0
+            }
+            WM_ERASEBKGND if desk::erase(wp as _, h) => 1,
+            WM_WINDOWPOSCHANGING => { // the desktop never rises above other windows
+                let wp = &mut *(lp as *mut WINDOWPOS);
+                wp.hwndInsertAfter = HWND_BOTTOM;
+                wp.flags |= SWP_NOACTIVATE;
+                0
+            }
+            WM_DRAWITEM | WM_MEASUREITEM if menu::message(h, m, lp) => 1,
+            WM_NOTIFY => {
+                let nm = &*(lp as *const NMHDR);
+                let list = ST.with_borrow(|st| st.list);
+                match nm.code {
+                    LVN_GETDISPINFOW => {
+                        let it = &mut (*(lp as *mut NMLVDISPINFOW)).item;
+                        // a request that arrives while ST is borrowed is skipped; the list repaints later
+                        ST.with(|c| {
+                            let Ok(mut st) = c.try_borrow_mut() else { return };
+                            let State { dir, rows, .. } = &mut *st;
+                            let Some(i) = usize::try_from(it.iItem).ok() else { return };
+                            let Some(r) = rows.get_mut(i) else { return };
+                            if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
+                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else { match it.iSubItem { 0 => shown_name(&r.name, true), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
+                                let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();
+                                ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
+                                *it.pszText.add(u.len()) = 0;
+                            }
+                            if r.hdr { if it.mask & LVIF_IMAGE != 0 { it.iImage = I_IMAGENONE; } return; }
+                            if it.mask & LVIF_IMAGE != 0 {
+                                if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+                                it.iImage = r.icon;
+                            }
+                        });
+                    }
+                    LVN_ITEMACTIVATE => {
+                        let i = (*(lp as *const NMITEMACTIVATE)).iItem;
+                        let hit = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
+                        if let Some((p, is_dir)) = hit { activate(h, p, is_dir); }
+                    }
+                    NM_RCLICK if nm.hwndFrom == list => {
+                        let (_, dir, paths) = selected();
+                        if !paths.is_empty() { item_menu(h, &dir, &paths, false); } else { bg_menu(h); }
+                    }
+                    LVN_BEGINDRAG => {
+                        let (_, _, paths) = selected();
+                        let paths = match real_paths(&paths) { Ok(p) => p, Err(e) => { warn(h, &e); return 0; } }; // out of a zip: real files first
+                        if !paths.is_empty() {
+                            let p = (*(lp as *const NMLISTVIEW)).ptAction;
+                            desk::drag_start((p.x, p.y));
+                            let _ = sh::drag(h, &paths);
+                            // dropped on the desktop itself: the icons were moved (or went into a folder icon), no reload needed
+                            let handled = desk::drag_end(h, list);
+                            if !handled { reload(h); }
+                        }
+                    }
+                    LVN_KEYDOWN => {
+                        let vk = (*(lp as *const NMLVKEYDOWN)).wVKey as u32;
+                        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                        let (list, dir, paths) = selected();
+                        match vk {
+                            0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
+                            0x2E if !paths.is_empty() => { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
+                            0x71 => {
+                                let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                                if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
+                            }
+                            0x5D if !paths.is_empty() => item_menu(h, &dir, &paths, true),
+                            0x43 | 0x58 if ctrl && !paths.is_empty() => {
+                                match real_paths(&paths) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58); } Err(e) => warn(h, &e) }
+                                return 0;
+                            }
+                            0x41 if ctrl => { // Ctrl+A: select all (state mask LVIS_SELECTED, item -1 = every row)
+                                let mut it: LVITEMW = std::mem::zeroed();
+                                it.stateMask = LVIS_SELECTED;
+                                it.state = LVIS_SELECTED;
+                                put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
+                                return 0;
+                            }
+                            0x56 if ctrl => paste(h, &dir),
+                            0x4E if ctrl => { new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true); }
+                            0x48 if ctrl => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // Ctrl+H: hidden files
+                            0x74 => {} // F5: just the reload below
+                            _ => return 0,
+                        }
+                        reload(h);
+                    }
+                    LVN_BEGINLABELEDITW => {
+                        let hdr = ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.hdr));
+                        if hdr { return 1; } // a heading cannot be renamed
+                        let e = SendMessageW(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) as HWND;
+                        if e != 0 as HWND { LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed); }
+                    }
+                    LVN_ENDLABELEDITW => {
+                        let it = &(*(lp as *const NMLVDISPINFOW)).item;
+                        if !it.pszText.is_null() {
+                            let new = wstr(it.pszText);
+                            // reject separators so a rename can never move the item
+                            if !new.is_empty() && !new.contains(['\\', '/', ':']) {
+                                ST.with_borrow(|st| if let Some(r) = usize::try_from(it.iItem).ok().and_then(|i| st.rows.get(i)) { let _ = fs::rename(st.dir.join(&r.name), st.dir.join(&new)); });
+                                PostMessageW(h, WM_APP, 0, 0); // reload after the edit control is gone
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_SETFOCUS => { SetFocus(ST.with_borrow(|st| st.list)); 0 }
+            WM_APP => { reload(h); 0 }
+            WM_JOB => {
+                let err = *Box::from_raw(wp as *mut Option<String>);
+                cut_finished(err.is_none());
+                reload(h);
+                if let Some(e) = err { MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
+                0
+            }
+            // a click on the desktop itself, not on the icon list (which has its own NM_RCLICK menu and covers every monitor): icons hidden
+            WM_CONTEXTMENU if icons_hidden() || wp as HWND == h => { bg_menu(h); 0 }
+            desk::SPAWN_WORKERW => { desk::spawn_workerw(h); 0 }
+            WM_TIMER if wp == shellmenu::TIMER => { shellmenu::tick(h); 0 }
+            WM_DESKWATCH => { desk_changed(h); 0 }
+            WM_TIMER if wp == 9 => { KillTimer(h, 9); desk_changed(h); 0 }
+            WM_TIMER if wp == 7 => { desk::check_live(ST.with_borrow(|st| st.list)); 0 }
+            // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it
+            // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
+            WM_CLOSE => { power::ask(); 0 }
+            WM_DESTROY => { DESK_WATCH.set(Vec::new()); shellwin::revoke(); PostQuitMessage(0); 0 }
+            _ => DefWindowProcW(h, m, wp, lp),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_rows_show_file_names_without_shortcut_extensions() {
+        assert_eq!(shown_name(r"C:\Users\Public\Desktop\Steam.lnk", true), "Steam");
+        assert_eq!(shown_name("Notes.txt", true), "Notes.txt");
+        assert_eq!(shown_name(r"C:\x\Game.URL", true), "Game");
+        assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
+    }
+}

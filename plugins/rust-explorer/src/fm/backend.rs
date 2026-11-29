@@ -205,7 +205,7 @@ impl Backend for Real {
         crate::SORT_ASC.store(o.asc, Relaxed);
         crate::SHOW_HIDDEN.store(o.hidden, Relaxed);
         crate::THUMBS.store(o.icons, Relaxed);
-        crate::rows_of(&dir.to_path_buf())
+        crate::rows_of(dir)
     }
 
     fn sort(&self, rows: &mut Vec<Row>, o: &Opts) {

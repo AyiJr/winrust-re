@@ -1,0 +1,199 @@
+//! What is done with files, by the file manager and the desktop: open (in our photo viewer or the file's app), run as
+//! administrator, properties, a new folder or file, paste, and things inside a .zip taken out as real files first.
+
+use super::*;
+
+pub(crate) const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<String>> (the error, if any)
+
+/// Our own tools installed by the launcher (photoview, winrust-disk, rs-term): the exe in Program Files, None when not installed.
+pub(crate) fn tool(name: &str) -> Option<PathBuf> {
+    let pf = PathBuf::from(env::var_os("ProgramFiles")?);
+    // the disk map: a copy installed under its old name (wiztree) stays in use until the next update moves it
+    if name == winrust_common::disk::NAME {
+        return winrust_common::disk::exe_in(&pf);
+    }
+    let p = pf.join(name).join(format!("{name}.exe"));
+    p.is_file().then_some(p)
+}
+
+/// Same list as photoview's EXTS.
+pub(crate) fn is_pic(p: &std::path::Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
+pub(crate) fn properties(path: &Path) {
+    let (f, v) = (w(&path.to_string_lossy()), w("properties"));
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = 0x0C; // SEE_MASK_INVOKEIDLIST
+    sei.lpVerb = v.as_ptr(); sei.lpFile = f.as_ptr(); sei.nShow = SW_SHOW;
+    unsafe { ShellExecuteExW(&mut sei) };
+}
+
+/// New folder / new empty file with a free name ("New folder", "New folder (2)", ...).
+pub(crate) fn new_entry(dir: &Path, base: &str, folder: bool) {
+    let _ = new_entry_named(dir, base, folder);
+}
+
+/// [`new_entry`] that says what the new item is called.
+pub(crate) fn new_entry_named(dir: &Path, base: &str, folder: bool) -> Option<String> {
+    if zipx::split_zip(dir).is_some() { return None; }
+    let (stem, ext) = match base.rsplit_once('.') { Some((s, e)) if !folder => (s.to_string(), format!(".{e}")), _ => (base.to_string(), String::new()) };
+    let path = (1..).map(|n| dir.join(if n == 1 { base.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists())?;
+    let made = if folder { fs::create_dir(&path) } else { fs::File::create(&path).map(drop) };
+    made.ok().and_then(|()| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+}
+
+/// Pastes what is on the system clipboard (files copied or cut here or in any other file manager).
+/// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
+/// same drive (a rename), shell items, and folders that need elevation go through the shell.
+pub(crate) fn paste(h: HWND, dir: &PathBuf) {
+    if zipx::split_zip(dir).is_some() { return; } // an archive is read-only here
+    let Some((paths, cut)) = sh::clip_get() else { return };
+    let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
+    if fast && !jobs::busy() {
+        // the clipboard is emptied when the move has arrived (cut_finished, from WM_JOB), not before: a failed or cancelled move keeps its cut
+        if cut { *PENDING_CUT.lock().unwrap() = paths.clone(); }
+        if !jobs::copy(h as isize, paths, dir.clone(), cut) { PENDING_CUT.lock().unwrap().clear(); }
+    } else if sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir).is_ok() && cut {
+        sh::clip_clear();
+    }
+}
+
+/// What a cut handed to our own copier: the clipboard is emptied only when that job ended well and still holds the same cut.
+pub(crate) static PENDING_CUT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a finished move empties the clipboard: it did not fail, and the clipboard still holds the cut that was moved (a new Ctrl+C
+/// or Ctrl+X made while the job ran is not to be wiped).
+pub(crate) fn clears_cut(pending: &[PathBuf], ok: bool, clip: Option<(Vec<PathBuf>, bool)>) -> bool {
+    ok && !pending.is_empty() && clip.is_some_and(|(paths, cut)| cut && paths == pending)
+}
+
+/// The copier's job ended (WM_JOB), `ok` = with no error: empties the clipboard of a cut that arrived.
+pub(crate) fn cut_finished(ok: bool) {
+    let pending = std::mem::take(&mut *PENDING_CUT.lock().unwrap());
+    if clears_cut(&pending, ok, if pending.is_empty() { None } else { sh::clip_get() }) { sh::clip_clear(); }
+}
+
+pub(crate) fn warn(h: HWND, text: &str) {
+    unsafe { MessageBoxW(h, w(text).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING) };
+}
+
+/// (archive, archive paths) when every one of `paths` is something inside one and the same .zip.
+pub(crate) fn zip_names(paths: &[PathBuf]) -> Option<(PathBuf, Vec<String>)> {
+    let mut arc = None;
+    let mut names = vec![];
+    for p in paths {
+        let (a, inner) = zipx::split_zip(p).filter(|(_, i)| !i.is_empty())?;
+        if arc.get_or_insert_with(|| a.clone()) != &a { return None; }
+        names.push(inner);
+    }
+    Some((arc?, names))
+}
+
+/// Things from an archive as real files in a temp folder: the clipboard, drag and "open with" need files on disk. One path per name.
+/// Folders of earlier days are cleaned up here.
+pub(crate) fn materialize(arc: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let root = env::temp_dir().join("WinRust-zip");
+    for e in fs::read_dir(&root).into_iter().flatten().flatten() {
+        if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(86_400)) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    let out = root.join(format!("{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+    zipx::extract_some(arc, names, &out)?;
+    Ok(names.iter().map(|n| out.join(n.rsplit('/').next().unwrap_or(n))).collect())
+}
+
+/// `paths` as files on disk: unchanged, or taken out of the archive they are in first.
+pub(crate) fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    match zip_names(paths) {
+        Some((arc, names)) => materialize(&arc, &names),
+        None => Ok(paths.to_vec()),
+    }
+}
+
+/// A `.zip` by its name.
+pub(crate) fn look_zip(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) }
+
+/// A file: in the photo viewer when it is a picture, in its own app otherwise. A file inside a zip is taken out into the temp folder first.
+pub(crate) fn open_file(h: HWND, p: PathBuf) {
+    let p = match zip_names(std::slice::from_ref(&p)) {
+        Some((arc, names)) => match materialize(&arc, &names) {
+            Ok(mut v) => v.remove(0),
+            Err(e) => return warn(h, &e),
+        },
+        None => p,
+    };
+    if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) { let _ = std::process::Command::new(exe).arg(&p).spawn(); }
+    else { shell_start(h, None, &p) }
+}
+
+/// "Run as administrator".
+pub(crate) fn run_as(h: HWND, p: &Path) { shell_start(h, Some("runas"), p) }
+
+/// Starts a file through the shell on a thread of its own, the way Explorer does. Before an exe that came from the internet
+/// runs, the shell checks its signature, which reads the whole file (seconds for a 1.5 GB installer), and then asks in its
+/// security warning; on the window's thread the window froze until the warning came up. The warning and the UAC prompt are
+/// still owned by the window. Like Explorer, the exe starts in its own folder (games look for files next to it).
+/// It has to be ShellExecuteW: ShellExecuteExW, with or without SEE_MASK_NOASYNC and on any thread, cancels a file that came
+/// from the internet (ERROR_CANCELLED) without showing the warning at all (measured on 10.0.28000), so nothing started.
+pub(crate) fn shell_start(h: HWND, verb: Option<&str>, p: &Path) {
+    let (verb, file, dir) = (verb.map(w), w(&p.to_string_lossy()), p.parent().map(|d| w(&d.to_string_lossy())));
+    let owner = h as isize;
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+        // SAFETY: the shell wants a single-threaded apartment for its verbs and handlers; the strings live until the call returns,
+        // which is after the warning has been answered.
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+            let verb = verb.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+            let dir = dir.as_ref().map_or(ptr::null(), |d| d.as_ptr());
+            ShellExecuteW(owner as HWND, verb, file.as_ptr(), ptr::null(), dir, SW_SHOWNORMAL);
+            if com { CoUninitialize() }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_empties_the_clipboard_only_when_the_move_arrived_and_the_clipboard_is_still_that_cut() {
+        let p = |s: &str| PathBuf::from(s);
+        let cut = Some((vec![p(r"C:\a"), p(r"C:\b")], true));
+        let pending = [p(r"C:\a"), p(r"C:\b")];
+        assert!(super::clears_cut(&pending, true, cut.clone()));
+        assert!(!super::clears_cut(&pending, false, cut.clone()), "a failed or cancelled move keeps the cut");
+        assert!(!super::clears_cut(&[], true, cut), "not a cut of ours");
+        assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\a"), p(r"C:\b")], false))), "it was copied again meanwhile");
+        assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\z")], true))), "something else was cut meanwhile");
+        assert!(!super::clears_cut(&pending, true, None));
+    }
+
+    #[test]
+    fn a_zip_opens_like_a_folder_and_gives_real_files() {
+        let d = std::env::temp_dir().join(format!("rx-zipview-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("f.txt"), "hello").unwrap();
+        let z = d.join("a.zip");
+        let mut w = zipx::Writer::new(fs::File::create(&z).unwrap());
+        w.add_prepared(zipx::prepare("inner/f.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
+        w.add_prepared(zipx::prepare("top.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
+        w.finish().unwrap();
+        let names = |dir: &PathBuf| rows_of(dir).unwrap().into_iter().map(|r| format!("{}{}", r.name, if r.dir { "/" } else { "" })).collect::<Vec<_>>();
+        assert_eq!(names(&z), ["inner/", "top.txt"]); // folders first
+        assert_eq!(names(&z.join("inner")), ["f.txt"]);
+        assert!(rows_of(&d.join("nothing.zip")).is_none());
+        let paths = [z.join("inner").join("f.txt"), z.join("top.txt")];
+        let real = real_paths(&paths).unwrap();
+        assert!(real.iter().all(|p| p.is_file() && fs::read_to_string(p).unwrap() == "hello"), "{real:?}");
+        assert_eq!(real_paths(&[d.join("f.txt")]).unwrap(), [d.join("f.txt")], "ordinary files stay as they are");
+        assert!(zip_names(&[z.join("top.txt"), d.join("f.txt")]).is_none(), "mixed selections are not archive selections");
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(real[0].parent().unwrap());
+    }
+}
