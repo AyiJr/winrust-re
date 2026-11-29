@@ -139,15 +139,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
-        let mut s = Settings::default();
-        s.view = 3;
-        s.sort = 5;
-        s.theme = 1;
-        s.etw = true;
-        s.gpu_temp_always = true;
-        s.desc = false;
-        s.to_tray = true;
-        s.tray_asked = true;
+        let mut s = Settings { view: 3, sort: 5, theme: 1, etw: true, gpu_temp_always: true, desc: false, to_tray: true, tray_asked: true, ..Default::default() };
         s.rules.push(Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: RuleAct::Lower, hits: 2 });
         assert_eq!(parse(&render(&s)), s);
     }
