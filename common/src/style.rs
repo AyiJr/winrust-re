@@ -848,11 +848,6 @@ pub fn card() -> u32 {
     mix(pal().bg, pal().text, 0.06)
 }
 
-/// Text and glyphs drawn on an accent fill: ink on the dark style, white on the light one (the design's `onA`).
-pub fn on_accent() -> u32 {
-    if light() { rgb(255, 255, 255) } else { rgb(11, 18, 32) }
-}
-
 /// sRGB (components 0..1) as Oklab `[L, a, b]`.
 fn oklab(c: [f32; 3]) -> [f32; 3] {
     let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };

@@ -322,11 +322,6 @@ impl Gfx {
         Ok(self.dev.as_mut().expect("device was just created"))
     }
 
-    /// The generation of the device this renderer draws on now (a [`Picture`] of another one is not drawn).
-    fn epoch(&mut self) -> u32 {
-        self.device().map_or(0, |d| d.epoch)
-    }
-
     /// Paints one frame of `w`×`h` device pixels into `surf`; `draw` gets a cleared, transparent canvas in DIPs.
     pub fn paint(&mut self, surf: &mut Surface, w: i32, h: i32, draw: impl FnOnce(&mut Canvas<'_>)) -> Result<()> {
         if w <= 0 || h <= 0 {

@@ -68,12 +68,6 @@ fn face(dw: &IDWriteFactory) -> &'static str {
 }
 
 impl Gfx {
-    /// The family a terminal draws with on this machine.
-    #[must_use]
-    pub fn mono_face(&self) -> &'static str {
-        face(&self.dwrite)
-    }
-
     fn mono_format(&mut self, size: f32, bold: bool, italic: bool) -> Option<IDWriteTextFormat> {
         let key = (size.to_bits(), bold, italic);
         if let Some(f) = FORMATS.with(|m| m.borrow().get(&key).cloned()) {

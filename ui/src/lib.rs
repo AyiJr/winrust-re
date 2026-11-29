@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 pub mod gfx;
 pub mod anim;
 pub mod svg;

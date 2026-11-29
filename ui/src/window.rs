@@ -1107,11 +1107,3 @@ pub fn set_clipboard_text(hwnd: isize, text: &str) {
         CloseClipboard();
     }
 }
-
-/// Bench and self-test helper: asks `hwnd` for a repaint of itself.
-pub(crate) fn invalidate(hwnd: HWND) {
-    event(hwnd, |h| {
-        h.core.ask_redraw();
-        None
-    });
-}

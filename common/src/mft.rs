@@ -185,7 +185,6 @@ pub fn scan_with(drive: char, progress: &mut dyn FnMut(u64, u64)) -> Result<Hash
     let mut left = vd.MftValidDataLength as u64; // bytes of the table still to read
     let mut recs = HashMap::with_capacity(left as usize / rs / 2);
     let (mut idx, mut buf) = (0u32, vec![0u8; 4 << 20]);
-    let (mut seen, mut magic) = (0u32, 0u32);
     for (lcn, clusters) in runs {
         let mut len = clusters.saturating_mul(cl).min(left);
         left -= len;
@@ -197,8 +196,6 @@ pub fn scan_with(drive: char, progress: &mut dyn FnMut(u64, u64)) -> Result<Hash
             let ok = unsafe { SetFilePointerEx(h, pos, ptr::null_mut(), FILE_BEGIN) != 0 && ReadFile(h, buf.as_mut_ptr() as _, want as u32, &mut got, ptr::null_mut()) != 0 };
             if !ok || got as usize != want { return Err(tf!("не удалось прочитать MFT на байте {0}, код {1}", "reading the MFT failed at byte {0}, error {1}", ja: "バイト {0} で MFT を読めません、エラー {1}", pt: "falha ao ler a MFT no byte {0}, erro {1}", zh: "读取 MFT 在字节 {0} 处失败，错误 {1}", pos, unsafe { GetLastError() })); }
             for c in buf[..want].chunks_exact_mut(rs) {
-                seen += 1;
-                magic += (&c[..4] == b"FILE") as u32;
                 parse_slot(&mut recs, idx, c);
                 idx += 1;
             }
@@ -209,7 +206,6 @@ pub fn scan_with(drive: char, progress: &mut dyn FnMut(u64, u64)) -> Result<Hash
     }
     pace.end(u64::from(idx), progress);
     recs.retain(|_, r| !r.name.is_empty()); // no $FILE_NAME anywhere (e.g. attribute list in a record we never saw)
-    eprintln!("mft: {seen} slots read, {magic} with FILE magic, {} named", recs.len());
     Ok(recs)
 }
 
