@@ -58,6 +58,7 @@ pub(crate) fn wipe(p: &std::path::Path, failed: &mut Vec<String>) {
     }
     if !link && m.permissions().readonly() {
         let mut perm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)] // Windows only: this clears the read-only attribute, nothing more
         perm.set_readonly(false);
         let _ = fs::set_permissions(p, perm);
     }
@@ -69,8 +70,8 @@ pub(crate) fn wipe(p: &std::path::Path, failed: &mut Vec<String>) {
 pub(crate) fn size_text(b: u64) -> String {
     let (v, u) = match b {
         0..1024 => return format!("{b} B"),
-        ..1_048_576 => (b as f64 / 1024.0, "KB"),
-        ..1_073_741_824 => (b as f64 / 1_048_576.0, "MB"),
+        1024..1_048_576 => (b as f64 / 1024.0, "KB"),
+        1_048_576..1_073_741_824 => (b as f64 / 1_048_576.0, "MB"),
         _ => (b as f64 / 1_073_741_824.0, "GB"),
     };
     format!("{v:.1} {u}")
@@ -211,13 +212,13 @@ pub(crate) unsafe fn purge_press(h: HWND, i: usize) {
 /// Closes the panel; a path that is gone also leaves the result list.
 pub(crate) unsafe fn close_purge(h: HWND) {
     st(|s| {
-        if let Some(Purge::Done { path, .. }) = &s.purge {
-            if fs::symlink_metadata(path).is_err() {
-                let p = path.clone();
-                s.results.retain(|r| *r != p);
-                s.sel = s.sel.min(s.results.len().saturating_sub(1));
-                s.top = s.top.min(s.sel);
-            }
+        if let Some(Purge::Done { path, .. }) = &s.purge
+            && fs::symlink_metadata(path).is_err()
+        {
+            let p = path.clone();
+            s.results.retain(|r| *r != p);
+            s.sel = s.sel.min(s.results.len().saturating_sub(1));
+            s.top = s.top.min(s.sel);
         }
     });
     set_purge(h, None);
@@ -250,8 +251,10 @@ pub(crate) struct PView {
     path: String,
     lines: Vec<(String, Rgb, bool)>, // text, colour, small
     note: String,
-    buttons: Vec<((i32, i32, i32, i32), &'static str, bool, bool)>, // rect, label, danger, hot
+    buttons: Vec<Button>,
 }
+
+type Button = ((i32, i32, i32, i32), &'static str, bool, bool); // rect, label, danger, hot
 
 pub(crate) fn purge_view(s: &St) -> Option<PView> {
     let rects = purge_buttons(s);

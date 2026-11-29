@@ -7,8 +7,6 @@
 // rows, and a height that eases as results come and go.
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
-#[path = "../common.rs"]
-mod common;
 #[path = "../regsweep.rs"]
 mod regsweep;
 #[path = "../run.rs"]
@@ -201,7 +199,7 @@ fn run_labels(line: &str, src: Option<run::Src>) -> (String, String) {
 
 fn target_height(s: &St) -> f32 {
     let p = |v: i32| v as f32 * s.scale;
-    let rows = s.results.len().min(MAX_ROWS).max(1) as i32;
+    let rows = s.results.len().clamp(1, MAX_ROWS) as i32;
     let base = if s.text.is_empty() && s.results.is_empty() { p(INPUT_H) } else { p(INPUT_H + PAD + rows * ROW_H + if s.results.is_empty() { PAD } else { FOOT_H }) };
     if s.purge.is_some() {
         p(INPUT_H + PAD + PANEL_H)
@@ -405,10 +403,10 @@ unsafe fn on_char(h: HWND, c: u16) {
 unsafe fn backspace(h: HWND, word: bool) {
     st(|s| {
         let drop_one = |t: &mut Vec<u16>| {
-            if let Some(c) = t.pop() {
-                if (0xDC00..0xE000).contains(&c) {
-                    t.pop(); // second half of a surrogate pair
-                }
+            if let Some(c) = t.pop()
+                && (0xDC00..0xE000).contains(&c)
+            {
+                t.pop(); // second half of a surrogate pair
             }
         };
         drop_one(&mut s.text);
@@ -592,10 +590,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 return 0;
             }
             if let Some(hit) = menu_hit(pos.0, pos.1) {
-                if let Some(i) = hit {
-                    if st(|s| s.menu.as_mut().is_some_and(|m| std::mem::replace(&mut m.hot, i) != i)) {
-                        InvalidateRect(h, null(), 0);
-                    }
+                if let Some(i) = hit
+                    && st(|s| s.menu.as_mut().is_some_and(|m| std::mem::replace(&mut m.hot, i) != i))
+                {
+                    InvalidateRect(h, null(), 0);
                 }
                 return 0;
             }
@@ -606,10 +604,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
                 far
             });
-            if let Some(i) = moved.then(|| row_at(pos.1)).flatten() {
-                if st(|s| std::mem::replace(&mut s.sel, i)) != i {
-                    start_anim(h);
-                }
+            if let Some(i) = moved.then(|| row_at(pos.1)).flatten()
+                && st(|s| std::mem::replace(&mut s.sel, i)) != i
+            {
+                start_anim(h);
             }
             0
         }
@@ -650,10 +648,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RESULTS => {
             let a = ANSWER.lock().unwrap().take();
             // drop answers to queries the user has typed past, or that arrive after the card closed
-            if let Some((seq, res)) = a {
-                if seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst) && st(|s| s.ta > 0.0 && s.rename.is_none() && !s.run) { // Run mode never asks the service
-                    apply_results(h, res);
-                }
+            if let Some((seq, res)) = a
+                && seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst)
+                && st(|s| s.ta > 0.0 && s.rename.is_none() && !s.run) // Run mode never asks the service
+            {
+                apply_results(h, res);
             }
             0
         }
@@ -770,7 +769,7 @@ fn main() {
         // Only when the installer's block is present (an uninstalled / unblocked setup must get its search back).
         let blocked = winrust_common::reg::exists(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", Some("Debugger"));
         if blocked {
-            std::thread::spawn(|| search_host_guard());
+            std::thread::spawn(search_host_guard);
         }
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

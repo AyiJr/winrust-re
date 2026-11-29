@@ -152,10 +152,10 @@ pub(crate) unsafe fn begin_rename(h: HWND, p: &str) {
 
 pub(crate) unsafe fn end_rename(h: HWND, renamed_to: Option<String>) {
     st(|s| {
-        if let (Some(old), Some(new)) = (s.rename.take(), renamed_to) {
-            if let Some(r) = s.results.iter_mut().find(|r| **r == old) {
-                *r = new;
-            }
+        if let (Some(old), Some(new)) = (s.rename.take(), renamed_to)
+            && let Some(r) = s.results.iter_mut().find(|r| **r == old)
+        {
+            *r = new;
         }
         s.text = std::mem::take(&mut s.saved);
     });
@@ -171,11 +171,11 @@ pub(crate) unsafe fn finish_rename(h: HWND) {
         return; // stay in rename mode so it can be fixed
     }
     let dst = format!("{dir}\\{new}");
-    if new != cur {
-        if let Err(e) = fs::rename(&old, &dst) {
-            ask_box(h, &format!("Cannot rename:\n{e}"), MB_OK | MB_ICONERROR);
-            return;
-        }
+    if new != cur
+        && let Err(e) = fs::rename(&old, &dst)
+    {
+        ask_box(h, &format!("Cannot rename:\n{e}"), MB_OK | MB_ICONERROR);
+        return;
     }
     end_rename(h, Some(dst));
 }

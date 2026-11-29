@@ -1,10 +1,8 @@
-// Shared by rs and rs-launcher: drive discovery and the pipe client.
-#![allow(dead_code)]
+// rs's drive discovery and the pipe client.
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
 
 const DRIVE_FIXED: u32 = 3;
 
-#[allow(unused_imports)] // each binary uses its own part
 pub use winrust_common::search::{ask, drive_letters, pipe_name};
 
 /// Fixed (non-removable, non-network) drives formatted as NTFS: the ones the service can index.
