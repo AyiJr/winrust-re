@@ -36,7 +36,6 @@ const PLACEHOLDER: Rgba = Rgba::css(117, 117, 117, 1.0);
 
 const TERMINAL: &str = "M4 5h16v14H4zM7.5 10l3 2.5-3 2.5M13 15h4";
 const FILE: &str = "M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5";
-const FOLDER: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
 
 /// What a row shows on its tile: a line icon, or the shell's picture of a file or app.
 #[derive(Clone)]

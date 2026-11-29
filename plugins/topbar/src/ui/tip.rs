@@ -298,12 +298,6 @@ pub fn hide() {
     });
 }
 
-/// A label is on screen or about to be.
-#[must_use]
-pub fn is_up() -> bool {
-    with(|h| h.shown || h.tip.busy(now())).unwrap_or(false)
-}
-
 impl Host {
     fn frame(&mut self, t: u64) {
         let (rect, up, alpha) = self.tip.frame(&mut self.gfx, t);

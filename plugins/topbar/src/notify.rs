@@ -276,6 +276,7 @@ impl Store {
 
     /// Notes that are not dismissed.
     #[must_use]
+    #[cfg(test)]
     pub fn count(&self) -> usize {
         self.notes.iter().filter(|n| n.gone.is_none()).count()
     }

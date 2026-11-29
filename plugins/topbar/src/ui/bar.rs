@@ -634,8 +634,6 @@ pub struct Placement {
     pub bar: (i32, i32, i32, i32),
     /// The same where it rests, without the entry and hide slides.
     pub rest: (i32, i32, i32, i32),
-    /// How far the hide animation has pushed it from its place, in px.
-    pub slide: i32,
     pub alpha: u8,
     pub shadow: Option<(i32, i32, i32, i32)>,
     pub shadow_alpha: u8,
@@ -663,7 +661,6 @@ pub struct Bar {
     origin: (i32, i32),
     seen: Option<bool>,
     lang_seen: Option<String>,
-    dead: Vec<HICON>,
     /// The slot the dragged app button held at the last frame, and how far from it the button was drawn.
     carry: Option<(i32, f32)>,
 }
@@ -687,7 +684,6 @@ impl Bar {
             origin: (0, 0),
             seen: None,
             lang_seen: None,
-            dead: Vec::new(),
             carry: None,
         })
     }
@@ -824,9 +820,7 @@ impl Bar {
         let look = Look { bg: colors.bg.alpha(op), radius: radius.min(bw_d.min(bh_d) / 2.0), edge, ring };
         let (dock, vert) = (sh.dock, sh.vert);
         let lay_ref = &lay;
-        let dead = std::mem::take(&mut self.dead);
         let _ = self.gfx.paint(&mut self.surf, win_w, win_h, |c| {
-            dead.into_iter().for_each(|i| c.forget_icon(i));
             paint(c, lay_ref, v, live, motion, &look, &colors, dock, vert);
         });
         // what catches the mouse: the bar, and the columns over the icons that jump out of it (a morph of the theme: all)
@@ -869,7 +863,6 @@ impl Bar {
             win: (mx + bx, my + by - head, win_w, win_h),
             bar: (mx + bx, my + by, bw, bh),
             rest: (mx + bx - dx, my + by - dy, bw, bh),
-            slide,
             alpha: (255.0 * appear).round() as u8,
             shadow: shadow_rect.map(|(x, y, w, h)| (mx + x, my + y, w, h)),
             shadow_alpha,
@@ -907,11 +900,6 @@ impl Bar {
     #[must_use]
     pub fn gfx(&self) -> &Gfx {
         &self.gfx
-    }
-
-    /// An icon is about to be destroyed: its cached bitmap goes with the next frame.
-    pub fn forget_icon(&mut self, icon: HICON) {
-        self.dead.push(icon);
     }
 
     /// Follows a dragged app button from frame to frame. The list is reordered under it as it goes, so a slot shows another

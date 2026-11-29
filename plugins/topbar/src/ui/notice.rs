@@ -208,16 +208,8 @@ pub fn just_now() -> &'static str {
     t!("сейчас", "now", ja: "今", pt: "agora", zh: "刚刚")
 }
 
-pub fn dismiss_tip() -> &'static str {
-    t!("Закрыть", "Dismiss", ja: "閉じる", pt: "Dispensar", zh: "关闭")
-}
-
 pub fn reply_to(title: &str) -> String {
     tf!("Ответить: {title}", "Reply to {title}", ja: "{title} に返信", pt: "Responder a {title}", zh: "回复 {title}")
-}
-
-pub fn send_tip() -> &'static str {
-    t!("Отправить (Enter)", "Send (Enter)", ja: "送信 (Enter)", pt: "Enviar (Enter)", zh: "发送 (Enter)")
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -591,7 +583,6 @@ struct Snap {
     reply: Option<notify::Reply>,
     highlight: Option<(u64, f32)>,
     undo: bool,
-    count: usize,
     total: usize,
 }
 
@@ -606,7 +597,6 @@ fn snapshot(now: u64) -> Snap {
             reply: s.reply().cloned(),
             highlight: s.highlight(now),
             undo: s.can_undo(),
-            count: s.count(),
             total: s.notes().len(),
         }
     })
@@ -652,9 +642,6 @@ impl Centre {
             snap: None,
         }
     }
-
-    /// The card's width.
-    pub const WIDTH: f32 = W;
 
     #[must_use]
     pub fn typing(&self) -> bool {

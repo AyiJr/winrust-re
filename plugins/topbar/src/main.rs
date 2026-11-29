@@ -58,7 +58,6 @@ mod selftest;
 mod bars;
 use winrust_ui::pacing;
 mod notify;
-#[allow(dead_code)]
 mod rec;
 mod peek;
 mod fs_peek;

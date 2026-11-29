@@ -199,6 +199,7 @@ impl DeskPanel {
     }
 
     /// The menu in the state it is in now (the segments and the switches change it as they are pressed).
+    #[cfg(test)]
     #[must_use]
     pub const fn state(&self) -> State {
         self.st

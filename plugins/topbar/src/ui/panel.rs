@@ -78,7 +78,6 @@ pub enum Id {
     Jump,
     Preview,
     Power,
-    Toast,
     /// Task view: the whole screen under a scrim, the desktops and the windows.
     Task,
     /// The Alt+Tab switcher.
@@ -123,14 +122,10 @@ pub struct Anchor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Along {
     Center,
-    /// Right (or bottom) edges together.
-    End,
     /// Left (or top) edges together.
     Start,
     /// Against the far edge of the screen, `gap` from it (the mockup's `right: 12px` of quick settings and the calendar).
     ScreenEnd,
-    /// The middle of the screen above a bottom bar, the bottom of the screen beside a side bar: the Start menu.
-    Screen,
     /// Centred on the screen, this many DIPs from its top edge whatever the bar does: the search box.
     Top(f32),
     /// The far corner of the screen: `gap` in from the left of a bottom bar, `gap` above the bottom of the screen beside a side
@@ -207,12 +202,6 @@ impl Look {
             shadow,
             scrim: None,
         }
-    }
-
-    /// Adds `inset 0 1px 0 rgba(255,255,255,a)`.
-    #[must_use]
-    pub const fn lit_top(self, a: f32) -> Self {
-        Self { top_light: Rgba::white(a), ..self }
     }
 
     #[must_use]
@@ -659,11 +648,6 @@ impl Popup {
     #[must_use]
     pub fn rect(&self) -> (i32, i32, i32, i32) {
         (self.at.0, self.at.1, (self.size.0 * self.scale).round() as i32, (self.size.1 * self.scale).round() as i32)
-    }
-
-    #[must_use]
-    pub const fn side(&self) -> Side {
-        self.side
     }
 
     #[must_use]
@@ -1174,27 +1158,17 @@ fn place_in_monitor(a: &Anchor, (w, h): (i32, i32), p: Place, s: f32) -> (i32, i
     let (l, t, r, b) = a.button;
     let edge = (8.0 * s).round() as i32;
     let along = |lo: i32, hi: i32, len: i32, screen: i32| match p.along {
-        Along::Center | Along::Screen | Along::Top(_) => (lo + hi) / 2 - len / 2,
+        Along::Center | Along::Top(_) => (lo + hi) / 2 - len / 2,
         Along::Start => lo,
-        Along::End => hi - len,
         Along::ScreenEnd => screen - gap - len,
         Along::Corner => lo,
         Along::Abs(..) => lo,
         Along::Fill => 0,
     };
     let middle = (a.screen.0 - w) / 2;
-    match p.along {
-        // the screen's own places: the Start menu's middle (or bottom corner) and the search box's top
-        Along::Top(top) => return (middle.max(edge), (top * s).round() as i32),
-        Along::Screen => {
-            let bottom = (a.screen.1 - gap - h).max(edge);
-            return match a.side {
-                Side::Bottom => (middle.clamp(edge, (a.screen.0 - edge - w).max(edge)), a.bar.1 - gap - h),
-                Side::Left => (a.bar.2 + gap, bottom),
-                Side::Right => (a.bar.0 - gap - w, bottom),
-            };
-        }
-        _ => {}
+    // the screen's own place: the search box's top
+    if let Along::Top(top) = p.along {
+        return (middle.max(edge), (top * s).round() as i32);
     }
     let corner = p.along == Along::Corner;
     match a.side {

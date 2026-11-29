@@ -285,7 +285,6 @@ const TITLE_INK: Rgba = Rgba::css(111, 116, 134, 1.0);
 const SCRIM: Rgba = Rgba::css(5, 7, 12, 0.5);
 const PLATE: Rgba = Rgba::css(12, 13, 18, 0.9);
 const RED: Rgba = Rgba::hex(0xe5484d);
-const AMBER: Rgba = Rgba::hex(0xffb877);
 
 // icons on the 24 grid, from the mockup
 const I_SHOT: &str = "M4 8h3l2-3h6l2 3h3v11H4zM12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z";
@@ -296,7 +295,6 @@ const I_FULL: &str = "M4 5h16v12H4zM9 21h6M12 17v4";
 const I_X: &str = "M7 7l10 10M17 7L7 17";
 const I_COPY: &str = "M8 8h11v11H8zM5 15V5h10";
 const I_CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
-const I_PLAY: &str = "M8 5v14l11-7z";
 
 pub(crate) fn accent() -> Rgba {
     Rgba::colorref(pal().accent)
@@ -333,12 +331,11 @@ enum Ani {
     Switch(usize),
     KindX,
     ModeX,
-    /// The highlight of Window mode gliding between windows (left, top, width, height in device pixels), and its radius.
+    /// The highlight of Window mode gliding between windows (left, top, width, height in device pixels).
     WinL,
     WinT,
     WinW,
     WinH,
-    WinR,
     /// 1 while the window of a strip card is the one pointed at (on the card or on the screen), and while the card is pressed.
     Lit(usize),
     Press(usize),
@@ -830,11 +827,6 @@ impl Snip {
         }
     }
 
-    #[must_use]
-    pub fn closed(&self, now: u64) -> bool {
-        self.closing.is_some_and(|at| prog(at, now, 160) >= 1.0)
-    }
-
     /// Something moves: frames on every tick of the screen.
     #[must_use]
     pub fn busy(&self, now: u64) -> bool {
@@ -848,12 +840,6 @@ impl Snip {
             || self.flash.is_some_and(|a| early(a, 320))
             || self.closing.is_some()
     }
-
-    #[must_use]
-    pub fn flashed(&self, now: u64) -> bool {
-        self.flash.is_some_and(|a| prog(a, now, 320) >= 1.0)
-    }
-
     // -----------------------------------------------------------------------------------------------------------------
     // layout
 

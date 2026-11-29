@@ -150,35 +150,6 @@ const NAME_MAX: usize = 40;
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
 const PLUS: &str = "M12 5v14M5 12h14";
 
-/// `n` cells of `cw` × `ch` in rows that fit `aw` × `ah`: the rows are balanced, a short last row is centred, and the cells
-/// shrink (down to a third) when there are too many. The cells from (0, 0), and the total width and height.
-#[must_use]
-pub fn grid(n: usize, aw: f32, ah: f32, cw: f32, ch: f32, gap: f32) -> (Vec<Rect>, f32, f32) {
-    if n == 0 {
-        return (Vec::new(), 0.0, 0.0);
-    }
-    let mut s = 1.0f32;
-    let (w, h, rows, cols) = loop {
-        let (w, h) = ((cw * s).floor(), (ch * s).floor());
-        let fit = (((aw + gap) / (w + gap)).floor() as usize).max(1);
-        let rows = n.div_ceil(fit);
-        if rows as f32 * (h + gap) - gap <= ah || s < 0.35 {
-            break (w, h, rows, n.div_ceil(rows));
-        }
-        s *= 0.9;
-    };
-    let (tw, th) = (cols as f32 * (w + gap) - gap, rows as f32 * (h + gap) - gap);
-    let mut out = Vec::with_capacity(n);
-    for r in 0..rows {
-        let count = cols.min(n - r * cols);
-        let x0 = ((tw - (count as f32 * (w + gap) - gap)) / 2.0).floor();
-        for c in 0..count {
-            out.push(Rect::new(x0 + c as f32 * (w + gap), r as f32 * (h + gap), w, h));
-        }
-    }
-    (out, tw, th)
-}
-
 /// The largest rectangle of `src`'s shape that fits in `cell` (no more than `cap` times the size of `src`), in its middle.
 pub(super) fn fit(src: (f32, f32), cell: Rect, cap: f32) -> Rect {
     let k = (cell.w / src.0).min(cell.h / src.1).min(cap);
@@ -912,34 +883,6 @@ impl Content for TaskView {
             (Some(i), Dir::Down | Dir::Right) => i + 1,
         };
         (n > 0).then(|| i.clamp(0, n - 1))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::grid;
-
-    #[test]
-    fn grid_balances_rows_and_centers_the_last_one() {
-        // 5 cards of 100 in 350: at most 3 fit per row -> 2 rows of 3 + 2, the 2 centred under the 3
-        let (r, tw, th) = grid(5, 350.0, 1000.0, 100.0, 50.0, 10.0);
-        assert_eq!((tw, th), (320.0, 110.0));
-        assert_eq!(r[0].x, 0.0);
-        assert_eq!(r[3].x, 55.0);
-        assert_eq!(r[4].y, 60.0);
-    }
-
-    #[test]
-    fn grid_shrinks_cards_when_they_do_not_fit() {
-        let (r, _, th) = grid(40, 500.0, 200.0, 100.0, 50.0, 10.0);
-        assert_eq!(r.len(), 40);
-        assert!(th <= 200.0, "{th}");
-        assert!(r[0].w < 100.0);
-    }
-
-    #[test]
-    fn grid_of_nothing_is_empty() {
-        assert!(grid(0, 100.0, 100.0, 10.0, 10.0, 1.0).0.is_empty());
     }
 }
 

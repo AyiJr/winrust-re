@@ -432,12 +432,6 @@ impl FileMenu {
         }
     }
 
-    /// Where the box stands (device pixels) and its size in DIPs.
-    #[must_use]
-    pub fn stage_at(&self) -> ((i32, i32), (f32, f32)) {
-        (self.stage.at, self.stage.size)
-    }
-
     fn rows(&self, more: bool) -> &[Row] {
         if more { &self.menu.full } else { &self.menu.rows }
     }
