@@ -194,7 +194,7 @@ impl ui::Backend for RealBackend {
     }
 }
 
-/// The window's size: 1000 x 640 DIPs, less on a screen that cannot hold it (the old window shrank to fit the same way).
+/// The window's size: 1000 x 640 DIPs, less on a screen that cannot hold it.
 fn window_size() -> (f32, f32) {
     // SAFETY: plain queries of the screen's DPI and work area.
     unsafe {

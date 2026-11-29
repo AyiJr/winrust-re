@@ -1,10 +1,9 @@
 //! Command line: list / install / update / uninstall / rollback (see README).
 use crate::*;
 
-// ---------- command line ----------
-//
 //   plugin-launcher list
 //   plugin-launcher install <plugin>... --yes   (several names, or `all` for the defaults; without --yes it only prints warnings)
+//   plugin-launcher update <plugin>|all         (from payload\ next to this exe, else the embedded copies)
 //   plugin-launcher uninstall <plugin>
 //   plugin-launcher rollback --yes
 //   plugin-launcher autoupdate               (what the WinRust-update task runs as SYSTEM: src/update)
