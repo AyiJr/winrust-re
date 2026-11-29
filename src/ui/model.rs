@@ -16,7 +16,7 @@ pub struct ModInfo {
     pub installed: bool,
     /// Part of "install everything"; the ones that are not (debloat, purge) change the system and only go in on request.
     pub bulk: bool,
-    /// It has an install and an uninstall (`chrome-rs` has none yet).
+    /// It has an install and an uninstall.
     pub can: bool,
 }
 

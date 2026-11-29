@@ -101,9 +101,8 @@ emoved.txt`. `purge.exe` lists, `--ask` asks for YES (the bar's right-click menu
 4. **Releases**: SHA-256 next to the exe, version in the window, update check.
 5. **Code signing** (removes the SmartScreen warning and part of the antivirus false positives).
 6. **PowerShell profile**: optionally install rg/fd/bat/eza/zoxide through winget (a checkbox in the topbar settings).
-7. **chrome-rs**: a real install once the browser is ready (see `plugins/chrome-rs/ROADMAP.md`).
-8. **Win+S / Start button** open rust-search instead of Windows Search (risky, a separate decision).
-9. **Non-NTFS drives** in rust-search (skipped today).
+7. **Win+S / Start button** open rust-search instead of Windows Search (risky, a separate decision).
+8. **Non-NTFS drives** in rust-search (skipped today).
 
 ## Known limitations
 - System components are disabled or bypassed (reversibly), not removed: deleting `taskmgr.exe` or Windows Search outright would break system protection.

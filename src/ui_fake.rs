@@ -8,7 +8,7 @@ use winrust_common::Lang;
 use crate::ui::{Backend, ModInfo};
 
 /// The plugins of `PLUGINS` in main.rs, in its order: name, part of "install everything", can be installed.
-const NAMES: [(&str, bool, bool); 11] = [
+const NAMES: [(&str, bool, bool); 10] = [
     ("rust-search", true, true),
     ("rtaskmgr-win32", true, true),
     ("topbar", true, true),
@@ -19,7 +19,6 @@ const NAMES: [(&str, bool, bool); 11] = [
     ("rs-term", true, true),
     ("debloat", false, true),
     ("purge", false, true),
-    ("chrome-rs", true, false),
 ];
 
 pub struct Fake {
