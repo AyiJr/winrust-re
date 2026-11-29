@@ -187,7 +187,7 @@ fn the_chrome_stands_where_the_mockup_puts_it() {
 
 #[test]
 fn the_control_makes_room_for_the_hours() {
-    let mut w = |t: &str| pill_width(&mut |s, f| text_w(s, f), true, t);
+    let w = |t: &str| pill_width(&mut |s, f| text_w(s, f), true, t);
     assert_eq!((w("0:07"), w("9:59")), (w("0:00"), w("0:00")));
     assert_eq!(w("12:34"), w("0:00"), "the box has a minimum that holds minutes");
     assert!(w("1:02:03") > w("0:00"), "hours do not fit it");

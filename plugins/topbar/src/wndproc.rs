@@ -316,7 +316,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             hide_taskbar_if_shown();
             taskman_sync(BAR.load(Relaxed) as HWND);
             refresh_status();
-            if TICK.get() % 5 == 0 {
+            if TICK.get().is_multiple_of(5) {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event

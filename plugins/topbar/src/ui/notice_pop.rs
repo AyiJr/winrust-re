@@ -826,7 +826,7 @@ mod tests {
         notify::with(|s| {
             s.tick(4000 + notify::POP_EXIT_MS);
         });
-        assert_eq!(st.frame(&mut g, 4000 + notify::POP_EXIT_MS, &mut grab).visible, true);
+        assert!(st.frame(&mut g, 4000 + notify::POP_EXIT_MS, &mut grab).visible);
         assert_eq!(st.cards.len(), 2);
         notify::with(|s| ids.iter().for_each(|&i| s.dismiss(i, 5000)));
         assert!(!st.frame(&mut g, 5000, &mut grab).visible, "nothing left to show");

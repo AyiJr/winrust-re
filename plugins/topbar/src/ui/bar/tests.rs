@@ -115,7 +115,7 @@ fn hiding_slides_the_bar_out_and_back() {
     let end = b.frame(&v, &Live { hidden: true, ..live(10_400) });
     assert!(end.gone && end.bar.1 >= 900 - 54 + 54 + 14 - 1, "{end:?}");
     assert_eq!(end.rest, shown.rest);
-    let back = b.frame(&v, &live(11_000));
+    b.frame(&v, &live(11_000));
     let back = b.frame(&v, &live(11_400));
     assert_eq!(back.bar, shown.bar);
 }

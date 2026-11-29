@@ -172,7 +172,7 @@ pub(crate) fn refresh_status() {
         if TAPPS.with_borrow(|t| t.is_empty()) && n % 4 == 2 {
             announce(); // no icons yet (apps started before us, or explorer restarted): ask them to register again
         }
-        if n % 3 == 0 {
+        if n.is_multiple_of(3) {
             read_wifi();
         }
     }

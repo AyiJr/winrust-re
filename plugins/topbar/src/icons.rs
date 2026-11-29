@@ -41,8 +41,8 @@ pub(crate) unsafe fn item_icon(path: &str, px: i32) -> HICON {
         return sysimage_icon(path);
     }
     let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
-    let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-    let ic = CreateIconIndirect(&mut ii);
+    let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+    let ic = CreateIconIndirect(&ii);
     DeleteObject(mask);
     DeleteObject(color);
     ic

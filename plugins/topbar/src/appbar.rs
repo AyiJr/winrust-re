@@ -75,9 +75,9 @@ pub(crate) unsafe fn show_taskbar(state: usize) {
 /// lets go as soon as either appears, and takes it back once Explorer is gone (its window, and with it the role, goes away).
 pub(crate) unsafe fn taskman_sync(bar: HWND) {
     let u = GetModuleHandleW(wide("user32.dll").as_ptr());
-    let (Some(get), Some(set)) = (GetProcAddress(u, b"GetTaskmanWindow\0".as_ptr()), GetProcAddress(u, b"SetTaskmanWindow\0".as_ptr())) else { return };
-    let get = std::mem::transmute::<_, unsafe extern "system" fn() -> HWND>(get);
-    let set = std::mem::transmute::<_, unsafe extern "system" fn(HWND) -> i32>(set);
+    let (Some(get), Some(set)) = (GetProcAddress(u, c"GetTaskmanWindow".as_ptr().cast()), GetProcAddress(u, c"SetTaskmanWindow".as_ptr().cast())) else { return };
+    let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn() -> HWND>(get);
+    let set = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(HWND) -> i32>(set);
     let explorer = winrust_common::settings::explorer_lent() || !find_other("Shell_TrayWnd").is_null();
     let cur = get();
     if explorer && cur == bar {

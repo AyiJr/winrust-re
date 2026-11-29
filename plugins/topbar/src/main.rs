@@ -660,7 +660,7 @@ fn run() {
         let mut mm: MINIMIZEDMETRICS = zeroed();
         mm.cbSize = size_of::<MINIMIZEDMETRICS>() as u32;
         if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as *mut _, 0) != 0 {
-            mm.iArrange |= ARW_HIDE as i32;
+            mm.iArrange |= ARW_HIDE;
             SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as *mut _, 0);
         }
         let (mut gtok, mut gin): (usize, GdiplusStartupInput) = (0, zeroed());
