@@ -127,6 +127,13 @@ fn host() {
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: pm.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&wc);
         CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), wide("rs-desktop").as_ptr(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        // a stand-in for a Store app's frame (the class ApplicationFrameHost gives its windows), maximized: the bar parks it
+        let af = wide("ApplicationFrameWindow");
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: af.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        let store = CreateWindowExW(0, af.as_ptr(), wide("probe store").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 150, 500, 400, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        ShowWindow(store, SW_MAXIMIZE);
+        out.push(("store", store));
         let text: String = out.iter().map(|(n, h)| format!("{n} {}\n", *h as isize)).collect();
         let _ = std::fs::write(d.join("host.tmp"), text);
         let _ = std::fs::rename(d.join("host.tmp"), d.join("host.txt"));
@@ -321,7 +328,7 @@ unsafe fn live(wins: &[(String, isize)]) {
     desks_win::sync();
     let before = z_order(&managed);
     println!("live: {} managed windows seen on desktop 1: {}", managed.len(), desks_win::with(|m| m.on(0).len()));
-    assert_eq!(desks_win::with(|m| m.on(0).len()), managed.len());
+    assert_eq!(desks_win::with(|m| m.on(0).len()), managed.len() + 1, "and the Store frame stand-in");
 
     // a new desktop: everything managed leaves, with the popup its owner owns; the topmost and the tool window stay
     assert!(desks_win::create_and_go());
@@ -329,11 +336,21 @@ unsafe fn live(wins: &[(String, isize)]) {
     let (left, owned, kept) = (visible(&managed), IsWindowVisible(h("owned")), IsWindowVisible(h("topmost")) + IsWindowVisible(h("tool")));
     println!("live: after Win+Ctrl+D: {left} managed visible, owned popup visible {owned}, topmost + tool visible {kept}; record holds {}", record());
     assert_eq!((left, owned, kept), (0, 0, 2));
-    assert_eq!(record(), managed.len() + 1, "every hidden window, the owned popup too, is in the record");
+    assert_eq!(record(), managed.len() + 2, "every hidden window, the owned popup and the parked frame too, is in the record");
+    let store = h("store");
+    let listed = |w: HWND| {
+        let mut v: Vec<HWND> = Vec::new();
+        EnumWindows(Some(crate::collect), &mut v as *mut _ as LPARAM);
+        v.contains(&w)
+    };
+    println!("live: the Store frame stand-in is parked: minimized {}, still visible to Windows {}, in the bar's lists {}", IsIconic(store), IsWindowVisible(store), listed(store));
+    assert!(IsIconic(store) != 0 && IsWindowVisible(store) != 0 && !listed(store));
 
     // back: all of them, in their z-order, minimized and maximized as they were
     assert!(desks_win::switch(0));
     settle();
+    println!("live: the Store frame back: minimized {}, maximized {}, in the bar's lists {}", IsIconic(store), IsZoomed(store), listed(store));
+    assert!(IsIconic(store) == 0 && IsZoomed(store) != 0 && listed(store));
     println!(
         "live: back on desktop 1: {} managed visible, owned popup visible {}, z-order kept {}, {} / {}, record holds {}",
         visible(&managed),
@@ -376,9 +393,11 @@ unsafe fn live(wins: &[(String, isize)]) {
     settle();
     let (cur, on_1) = desks_win::with(|m| (m.cur, m.on(0).len()));
     println!("live: restarted bar: {} managed visible, current desktop {}, {on_1} windows taken back onto desktop 1, record holds {}", visible(&managed), cur + 1, record());
-    assert_eq!((visible(&managed), cur, on_1), (0, 1, managed.len()));
+    assert_eq!((visible(&managed), cur, on_1), (0, 1, managed.len() + 1), "the parked frame is taken back too");
+    assert!(IsIconic(store) != 0 && desks_win::elsewhere(store), "and stays parked");
     assert!(desks_win::switch(0));
     settle();
+    assert!(IsIconic(store) == 0 && IsZoomed(store) != 0);
     println!("live: back on desktop 1 after the restart: {} managed visible, owned popup visible {}", visible(&managed), IsWindowVisible(h("owned")));
     assert_eq!(visible(&managed), managed.len());
     assert!(IsWindowVisible(h("owned")) != 0);
@@ -398,7 +417,8 @@ unsafe fn live(wins: &[(String, isize)]) {
     // Explorer comes back and stays, or the bar is closed from its menu: everything is shown
     desks_win::show_everything();
     settle();
-    println!("live: Explorer back / bar closed: {} managed visible, record holds {}", visible(&managed), record());
+    println!("live: Explorer back / bar closed: {} managed visible, the Store frame minimized {}, record holds {}", visible(&managed), IsIconic(store), record());
+    assert_eq!(IsIconic(store), 0);
     assert_eq!((visible(&managed), record()), (managed.len(), 0));
 
     // uninstalled while windows are hidden: `--restore --show-hidden` (another process: only the record) shows them all
@@ -408,7 +428,8 @@ unsafe fn live(wins: &[(String, isize)]) {
     assert_eq!(visible(&managed), 0);
     let shown = desks_safe::restore_all();
     settle();
-    println!("live: uninstall (--restore --show-hidden): asked {shown} windows, {} managed visible, record holds {}", visible(&managed), record());
+    println!("live: uninstall (--restore --show-hidden): asked {shown} windows, {} managed visible, the Store frame restored {} maximized {}, record holds {}", visible(&managed), IsIconic(store) == 0, IsZoomed(store), record());
+    assert!(IsIconic(store) == 0 && IsZoomed(store) != 0);
     assert_eq!(visible(&managed), managed.len());
     assert_eq!(record(), 0);
 
@@ -561,6 +582,28 @@ unsafe fn run(wins: &[(String, isize)]) {
     let t = Instant::now();
     SetWindowPos(hung, null_mut(), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW);
     println!("hung window: ShowWindow(SW_HIDE) blocked {sync_hung} ms; ShowWindowAsync returned in {async_hung} us and took effect after {applied:?} ms (when the thread came back); SWP_ASYNCWINDOWPOS {} us", us(t.elapsed()));
+
+    // 5b. parking by minimizing (what the bar does with Store app frames, which it does not hide): minimized without being
+    // activated, then back in its state (maximized stays maximized) without being activated either
+    let (mx, nm) = (h("maximized"), h("normal"));
+    let mut before: RECT = std::mem::zeroed();
+    GetWindowRect(nm, &mut before);
+    let t = Instant::now();
+    ShowWindowAsync(mx, SW_SHOWMINNOACTIVE);
+    ShowWindowAsync(nm, SW_SHOWMINNOACTIVE);
+    let parked = wait_until(Duration::from_secs(2), || IsIconic(mx) != 0 && IsIconic(nm) != 0).map(|_| us(t.elapsed()));
+    let still_listed = IsWindowVisible(mx);
+    let t = Instant::now();
+    ShowWindowAsync(mx, SW_SHOWNOACTIVATE);
+    ShowWindowAsync(nm, SW_SHOWNOACTIVATE);
+    let back = wait_until(Duration::from_secs(2), || IsIconic(mx) == 0 && IsIconic(nm) == 0).map(|_| us(t.elapsed()));
+    let mut after: RECT = std::mem::zeroed();
+    GetWindowRect(nm, &mut after);
+    println!(
+        "minimize to park: SW_SHOWMINNOACTIVE took {parked:?} us (the window stays visible: {still_listed}, in every list); SW_SHOWNOACTIVATE back in {back:?} us: maximized one zoomed {}, normal one at its place {}",
+        IsZoomed(mx),
+        (before.left, before.top, before.right, before.bottom) == (after.left, after.top, after.right, after.bottom)
+    );
 
     // 6. lower integrity against a window of higher integrity (UIPI)
     let low = low_token();

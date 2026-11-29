@@ -9,10 +9,17 @@
 //! zoomed at -32000, and the app sees the move (and may save it as its place). Windows a process of higher integrity owns refuse
 //! all three (UIPI, error 5): a bar without its elevated task cannot hide an elevated window, which then stays on every desktop.
 //!
+//! A Store app's frame (ApplicationFrameWindow: ApplicationFrameHost's window with the app's CoreWindow inside, Calculator, Photos,
+//! WhatsApp...) is parked instead: minimized without being activated (`SW_SHOWMINNOACTIVE`) and restored the same way
+//! (`SW_SHOWNOACTIVATE`, a maximized one comes back maximized; one the user had minimized stays so). Hiding one is what no tiling
+//! window manager without cloaking does reliably (the frame and the app's window inside it belong to two processes, and the frame
+//! host shows its frames again on its own); minimizing is what every app expects from the user. A parked frame is still in
+//! Windows' lists, so the bar's buttons, Alt+Tab and Task view leave out the ones of other desktops (`elsewhere`).
+//!
 //! Left alone, on every desktop: the bar's own windows, the desktop (Progman / WorkerW, rust-explorer's rs-desktop), tool windows,
-//! windows kept on top, Store app frames (their content is another process's window), windows whose app took them off the taskbar,
-//! cloaked ones, and windows that refuse. Owned windows (dialogs, palettes) go and come with their owner. Windows of other
-//! sessions are never seen (EnumWindows lists this desktop's).
+//! windows kept on top, windows whose app took them off the taskbar, cloaked ones (a Store app suspended in the background), and
+//! windows that refuse. Owned windows (dialogs, palettes) go and come with their owner. Windows of other sessions are never seen
+//! (EnumWindows lists this desktop's).
 use super::*;
 use crate::desks::{Model, Plan, Seen, WinId};
 
@@ -30,7 +37,10 @@ thread_local! {
 }
 
 /// The classes of windows that are never moved between desktops.
-const LEAVE: [&str; 7] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "ApplicationFrameWindow", "Windows.UI.Core.CoreWindow", "Ghost"];
+const LEAVE: [&str; 6] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "Ghost"];
+
+/// A Store app's frame (ApplicationFrameHost's, the app's own window inside it): taken off the screen by minimizing, not hiding.
+const STORE_FRAME: &str = "ApplicationFrameWindow";
 
 fn file() -> PathBuf {
     appdata_file("topbar-desktops.txt")
@@ -139,10 +149,12 @@ unsafe fn frame(h: HWND) -> (i32, i32, i32, i32) {
 /// The managed windows on the screen, back to front. A window the model knows keeps its id (its process start is not read again).
 unsafe fn on_screen_now() -> Vec<Seen> {
     let known: Vec<WinId> = with(|m| m.wins.iter().map(|w| w.id).collect());
+    // a Store app's frame the bar parked (minimized) is still listed: it is off the screen as long as it stays minimized
+    let parked: Vec<isize> = with(|m| m.wins.iter().filter(|w| w.hidden.is_some() && w.parked).map(|w| w.id.hwnd).collect());
     top_level()
         .into_iter()
         .rev()
-        .filter(|&h| managed(h))
+        .filter(|&h| managed(h) && !(parked.contains(&(h as isize)) && IsIconic(h) != 0))
         .map(|h| {
             let mut pid = 0;
             let tid = GetWindowThreadProcessId(h, &mut pid);
@@ -170,10 +182,29 @@ pub(crate) unsafe fn sync() {
 
 /// Writes the record: what the bar has hidden now, where it belongs, and the windows the other desktops had in use; `extra`
 /// (windows on their way back) are kept in it too until they are on the screen. False when it could not be written.
-unsafe fn record(extra: &[(WinId, u32, isize)]) -> bool {
-    let mut wins: Vec<desks_safe::Entry> = with(|m| m.record()).into_iter().chain(extra.iter().copied()).map(|(id, desk, owner)| desks_safe::Entry { session: 0, id, desk, owner }).collect();
+unsafe fn record(extra: &[(WinId, u32, isize, u8)]) -> bool {
+    let mut wins: Vec<desks_safe::Entry> = with(|m| m.record()).into_iter().chain(extra.iter().copied()).map(|(id, desk, owner, how)| desks_safe::Entry { session: 0, id, desk, owner, how }).collect();
     wins.dedup_by_key(|e| e.id);
     desks_safe::write(&wins, &with(|m| m.focus_away()))
+}
+
+/// Brings a window back as the bar took it off the screen (`desks::HIDDEN` / `PARKED` / `PARKED_MIN`), without activating it: shown,
+/// restored from the minimize that parked it (a maximized one maximized again), or left minimized as the user had it. Never waits for
+/// the window's thread. False when Windows refused (`GetLastError` says why).
+pub(crate) unsafe fn bring_back(w: WinId, how: u8) -> bool {
+    let h = w.hwnd as HWND;
+    match how {
+        // only while it is still minimized: on a restored maximized window SW_SHOWNOACTIVATE would make it normal again
+        crate::desks::PARKED => IsIconic(h) == 0 || ShowWindowAsync(h, SW_SHOWNOACTIVATE) != 0,
+        crate::desks::PARKED_MIN => true,
+        _ => ShowWindowAsync(h, SW_SHOWNA) != 0,
+    }
+}
+
+/// Window `h` belongs to another of the bar's desktops while still in Windows' lists (a parked Store frame): the bar's buttons,
+/// Alt+Tab and Task view leave it out.
+pub(crate) fn elsewhere(h: HWND) -> bool {
+    vdesk::own() && MODEL.with(|m| m.try_borrow().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.elsewhere(h as isize))))
 }
 
 /// The window in front changed: the current desktop remembers it.
@@ -220,14 +251,23 @@ unsafe fn carry(plan: Plan) {
     // the windows coming back stay in the record until they are back (a bar that starts again shows them: their desktop is the
     // current one)
     let cur = with(|m| m.cur_id());
-    let coming: Vec<(WinId, u32, isize)> = plan.show.iter().flat_map(|&w| std::iter::once((w, cur, 0)).chain(with(|m| m.owned_of(w)).into_iter().map(move |o| (o, cur, w.hwnd)))).collect();
+    let coming: Vec<(WinId, u32, isize, u8)> = plan
+        .show
+        .iter()
+        .flat_map(|&w| {
+            let how = with(|m| m.record_of(w));
+            std::iter::once((w, cur, 0, how)).chain(with(|m| m.owned_of(w)).into_iter().map(move |o| (o, cur, w.hwnd, crate::desks::HIDDEN)))
+        })
+        .collect();
     let recorded = record(&coming);
     for &w in &plan.show {
         let owned = with(|m| m.take_owned(w));
+        let how = with(|m| m.record_of(w));
+        with(|m| m.unpark(w));
         if !same(&w) {
             continue;
         }
-        ShowWindowAsync(w.hwnd as HWND, SW_SHOWNA);
+        bring_back(w, how);
         for o in owned.iter().rev().filter(|o| unsafe { same(o) }) {
             ShowWindowAsync(o.hwnd as HWND, SW_SHOWNA);
         }
@@ -240,12 +280,18 @@ unsafe fn carry(plan: Plan) {
             stays.push(w);
             continue;
         }
-        if ShowWindowAsync(h, SW_HIDE) == 0 {
+        // a Store app's frame is parked: minimized without being activated (one minimized already needs nothing)
+        let store = class_of(h) == STORE_FRAME;
+        let taken = if store && IsIconic(h) != 0 { 1 } else { ShowWindowAsync(h, if store { SW_SHOWMINNOACTIVE } else { SW_HIDE }) };
+        if taken == 0 {
             if GetLastError() == ERROR_ACCESS_DENIED {
                 REFUSED.with_borrow_mut(|r| r.push(w));
             }
             stays.push(w);
             continue;
+        }
+        if store {
+            with(|m| m.park(w));
         }
         for o in owned {
             ShowWindowAsync(o, SW_HIDE);
@@ -261,7 +307,7 @@ unsafe fn carry(plan: Plan) {
 /// a desktop with nothing to give it to gives it to the desktop window, so typing does not go to a window that has just left.
 pub(crate) unsafe fn focus_tick(bar: HWND) {
     let (target, left) = FOCUS.get();
-    let ready = target.is_none_or(|w| unsafe { IsWindowVisible(w.hwnd as HWND) != 0 });
+    let ready = target.is_none_or(|w| unsafe { IsWindowVisible(w.hwnd as HWND) != 0 && IsIconic(w.hwnd as HWND) == 0 });
     if !ready && left > 0 {
         FOCUS.set((target, left - 1));
         return;
@@ -472,15 +518,17 @@ pub(crate) unsafe fn adopt_at_start() {
     let (desks, cur) = with(|m| (m.desks.iter().map(|d| d.id).collect::<Vec<_>>(), m.cur_id()));
     let a = desks_safe::adopt(&r, desks_safe::session(), &desks, cur, |w| unsafe { same(w) });
     let now = now_ms();
-    for (w, desk, owned) in a.keep {
+    for (w, desk, owned, how) in a.keep {
         let h = w.hwnd as HWND;
-        // shown meanwhile (by its app, or by hand): it is on the screen, so on the current desktop, as the next look will find
-        if IsWindowVisible(h) == 0 {
-            with(|m| m.adopt(w, desk, frame(h), IsIconic(h) != 0, owned, now));
+        // shown meanwhile (by its app, or by hand): it is on the screen, so on the current desktop, as the next look will find; a
+        // parked frame is off the screen while it is minimized
+        let off = if how == crate::desks::HIDDEN { IsWindowVisible(h) == 0 } else { IsIconic(h) != 0 };
+        if off {
+            with(|m| m.adopt(w, desk, frame(h), how, owned, now));
         }
     }
-    for w in a.show {
-        ShowWindowAsync(w.hwnd as HWND, SW_SHOWNA);
+    for (w, how) in a.show {
+        bring_back(w, how);
     }
     for (desk, w) in a.focus {
         with(|m| m.remember_focus(desk, w));
@@ -519,14 +567,16 @@ pub(crate) unsafe fn show_everything() {
         let show: Vec<WinId> = with(|m| m.wins.iter().filter(|w| w.hidden.is_some()).map(|w| w.id).collect());
         for &w in &show {
             let owned = with(|m| m.take_owned(w));
+            let how = with(|m| m.record_of(w));
             if same(&w) {
-                ShowWindowAsync(w.hwnd as HWND, SW_SHOWNA);
+                bring_back(w, how);
             }
             for o in owned.iter().rev().filter(|o| unsafe { same(o) }) {
                 ShowWindowAsync(o.hwnd as HWND, SW_SHOWNA);
             }
         }
         with(Model::all_shown);
+        record(&[]); // what was just shown leaves the record: shown twice, a restored frame would lose its maximized state
     }
     desks_safe::restore_all();
 }

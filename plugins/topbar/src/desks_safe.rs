@@ -29,6 +29,8 @@ pub(crate) struct Entry {
     pub id: WinId,
     pub desk: u32,
     pub owner: isize,
+    /// How it was taken off the screen (`desks::HIDDEN`, `PARKED`, `PARKED_MIN`): what showing it again means.
+    pub how: u8,
 }
 
 /// The whole record: the windows in the order they are to be shown again (back to front, an owner before the windows it owns),
@@ -46,8 +48,8 @@ pub(crate) fn format(r: &Record) -> String {
         let w = e.id;
         s.push_str(&format!("{}\t{}\t{}\t{}\t{}\r\n", e.session, w.hwnd, w.pid, w.tid, w.born));
     }
-    for e in r.wins.iter().filter(|e| e.desk != 0 || e.owner != 0) {
-        s.push_str(&format!("on\t{}\t{}\t{}\t{}\r\n", e.session, e.id.hwnd, e.desk, e.owner));
+    for e in r.wins.iter().filter(|e| e.desk != 0 || e.owner != 0 || e.how != 0) {
+        s.push_str(&format!("on\t{}\t{}\t{}\t{}\t{}\r\n", e.session, e.id.hwnd, e.desk, e.owner, e.how));
     }
     for (session, desk, hwnd) in &r.focus {
         s.push_str(&format!("focus\t{session}\t{desk}\t{hwnd}\r\n"));
@@ -58,13 +60,15 @@ pub(crate) fn format(r: &Record) -> String {
 /// The record in a text; anything that is not a line of it (the heading, a line cut short by a crash) is skipped.
 pub(crate) fn parse(text: &str) -> Record {
     let mut r = Record::default();
-    let mut on: Vec<(u32, isize, u32, isize)> = Vec::new();
+    let mut on: Vec<(u32, isize, u32, isize, u8)> = Vec::new();
     for l in text.lines() {
         let f: Vec<&str> = l.trim().split('\t').map(str::trim).collect();
         match f.as_slice() {
-            ["on", s, h, d, o] => {
-                if let (Ok(s), Ok(h), Ok(d), Ok(o)) = (s.parse(), h.parse(), d.parse(), o.parse()) {
-                    on.push((s, h, d, o));
+            // a desktop line, with how the window was taken off the screen (a bar before parking wrote none: hidden)
+            ["on", s, h, d, o, rest @ ..] if rest.len() <= 1 => {
+                let how = rest.first().map_or(Ok(0), |v| v.parse::<u8>());
+                if let (Ok(s), Ok(h), Ok(d), Ok(o), Ok(how)) = (s.parse(), h.parse(), d.parse(), o.parse(), how) {
+                    on.push((s, h, d, o, how));
                 }
             }
             ["focus", s, d, h] => {
@@ -76,15 +80,15 @@ pub(crate) fn parse(text: &str) -> Record {
                 if let (Ok(session), Ok(hwnd), Ok(pid), Ok(tid), Ok(born)) = (s.parse(), h.parse::<isize>(), p.parse(), t.parse(), b.parse())
                     && hwnd != 0
                 {
-                    r.wins.push(Entry { session, id: WinId { hwnd, pid, tid, born }, desk: 0, owner: 0 });
+                    r.wins.push(Entry { session, id: WinId { hwnd, pid, tid, born }, desk: 0, owner: 0, how: 0 });
                 }
             }
             _ => {}
         }
     }
     for e in &mut r.wins {
-        if let Some(&(_, _, d, o)) = on.iter().find(|x| x.0 == e.session && x.1 == e.id.hwnd) {
-            (e.desk, e.owner) = (d, o);
+        if let Some(&(_, _, d, o, how)) = on.iter().find(|x| x.0 == e.session && x.1 == e.id.hwnd) {
+            (e.desk, e.owner, e.how) = (d, o, how);
         }
     }
     r
@@ -104,10 +108,10 @@ pub(crate) fn merged(old: &Record, session: u32, wins: &[Entry], focus: &[(u32, 
 }
 
 /// Shows again what the record holds for `session`: each window once, in the order written, and only while it is still the
-/// window that was hidden (`same`). `show` says whether Windows took the request. What is left to keep: the other sessions'
-/// lines, and windows that refused (a window of higher integrity than this process: the elevated bar can show it later); windows
-/// that are gone are dropped.
-pub(crate) fn restore(r: &Record, session: u32, same: impl Fn(&WinId) -> bool, mut show: impl FnMut(&WinId) -> bool) -> Record {
+/// window that was hidden (`same`). `show` brings one back as it was taken off (`Entry::how`) and says whether Windows took the
+/// request. What is left to keep: the other sessions' lines, and windows that refused (a window of higher integrity than this
+/// process: the elevated bar can show it later); windows that are gone are dropped.
+pub(crate) fn restore(r: &Record, session: u32, same: impl Fn(&WinId) -> bool, mut show: impl FnMut(&Entry) -> bool) -> Record {
     let mut done: Vec<WinId> = Vec::new();
     let mut keep = Record { wins: Vec::new(), focus: r.focus.iter().filter(|f| f.0 != session).copied().collect() };
     for e in &r.wins {
@@ -119,7 +123,7 @@ pub(crate) fn restore(r: &Record, session: u32, same: impl Fn(&WinId) -> bool, m
             continue;
         }
         done.push(e.id);
-        if !show(&e.id) {
+        if !show(e) {
             keep.wins.push(Entry { desk: 0, owner: 0, ..*e });
         }
     }
@@ -130,8 +134,9 @@ pub(crate) fn restore(r: &Record, session: u32, same: impl Fn(&WinId) -> bool, m
 /// owns), the ones it shows, and the window each of those desktops had in use.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Adopted {
-    pub keep: Vec<(WinId, u32, Vec<WinId>)>,
-    pub show: Vec<WinId>,
+    pub keep: Vec<(WinId, u32, Vec<WinId>, u8)>,
+    /// With how each was taken off the screen.
+    pub show: Vec<(WinId, u8)>,
     pub focus: Vec<(u32, WinId)>,
 }
 
@@ -152,12 +157,12 @@ pub(crate) fn adopt(r: &Record, session: u32, desks: &[u32], cur: u32, same: imp
         if e.owner != 0 {
             match out.keep.iter_mut().find(|k| k.0.hwnd == e.owner) {
                 Some(k) => k.2.push(e.id),
-                None => out.show.push(e.id),
+                None => out.show.push((e.id, e.how)),
             }
         } else if e.desk != 0 && e.desk != cur && desks.contains(&e.desk) {
-            out.keep.push((e.id, e.desk, Vec::new()));
+            out.keep.push((e.id, e.desk, Vec::new(), e.how));
         } else {
-            out.show.push(e.id);
+            out.show.push((e.id, e.how));
         }
     }
     for &(s, d, h) in &r.focus {
@@ -177,9 +182,8 @@ pub(crate) fn shows_hidden(args: &[String]) -> bool {
 // ---------------------------------------------------------------------------------------------------------------------
 // the file and Windows
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND};
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNA, ShowWindowAsync};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -231,9 +235,9 @@ pub(crate) fn restore_all() -> usize {
     }
     let mut asked = 0;
     // SAFETY: ShowWindowAsync on handles that were just checked to be the windows that were hidden; it never waits for them.
-    let keep = restore(&r, session(), |w| unsafe { crate::desks_win::same(w) }, |w| unsafe {
+    let keep = restore(&r, session(), |w| unsafe { crate::desks_win::same(w) }, |e| unsafe {
         asked += 1;
-        ShowWindowAsync(w.hwnd as HWND, SW_SHOWNA) != 0 || GetLastError() != 5 // ERROR_ACCESS_DENIED: UIPI, try again later
+        crate::desks_win::bring_back(e.id, e.how) || GetLastError() != 5 // ERROR_ACCESS_DENIED: UIPI, try again later
     });
     put(&keep);
     asked
@@ -248,7 +252,7 @@ mod tests {
     }
 
     fn e(session: u32, h: isize, desk: u32, owner: isize) -> Entry {
-        Entry { session, id: w(h), desk, owner }
+        Entry { session, id: w(h), desk, owner, how: 0 }
     }
 
     fn rec(wins: Vec<Entry>) -> Record {
@@ -285,7 +289,7 @@ mod tests {
         // desktops 1 (current), 2 and 3; window 10 on 2 with its dialog 11, window 12 on 3, the focus of 2 on 10
         let r = Record { wins: vec![e(1, 10, 2, 0), e(1, 11, 2, 10), e(1, 12, 3, 0)], focus: vec![(1, 2, 10), (1, 3, 99)] };
         let a = adopt(&r, 1, &[1, 2, 3], 1, |_| true);
-        assert_eq!(a.keep, vec![(w(10), 2, vec![w(11)]), (w(12), 3, vec![])]);
+        assert_eq!(a.keep, vec![(w(10), 2, vec![w(11)], 0), (w(12), 3, vec![], 0)]);
         assert!(a.show.is_empty());
         assert_eq!(a.focus, vec![(2, w(10))], "a focus on a window that is not taken back is dropped");
     }
@@ -302,7 +306,7 @@ mod tests {
         ]);
         let a = adopt(&r, 1, &[1, 2], 1, |x| x.hwnd != 14);
         assert!(a.keep.is_empty());
-        assert_eq!(a.show, vec![w(10), w(11), w(12), w(13)]);
+        assert_eq!(a.show, vec![(w(10), 0), (w(11), 0), (w(12), 0), (w(13), 0)]);
     }
 
     #[test]
@@ -311,7 +315,7 @@ mod tests {
         let mut shown = Vec::new();
         // window 3's handle now belongs to a new window (or nothing): it is left alone
         let keep = restore(&r, 1, |x| x.hwnd != 3, |x| {
-            shown.push(x.hwnd);
+            shown.push(x.id.hwnd);
             true
         });
         assert_eq!(shown, vec![1, 4]);
@@ -321,12 +325,30 @@ mod tests {
     #[test]
     fn a_window_that_refuses_stays_in_the_record_for_a_later_try() {
         let r = rec(vec![e(1, 1, 2, 0), e(1, 2, 2, 0)]);
-        let keep = restore(&r, 1, |_| true, |x| x.hwnd != 2);
+        let keep = restore(&r, 1, |_| true, |x| x.id.hwnd != 2);
         assert_eq!(keep.wins, vec![e(1, 2, 0, 0)], "and the bar that finds it shows it, it has no desktop any more");
         // and a record of handles from before a reboot shows nothing at all
         let mut asked = 0;
         assert!(restore(&r, 1, |_| false, |_| { asked += 1; true }).wins.is_empty());
         assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn a_parked_store_frame_is_kept_as_parked_and_an_older_record_reads_as_hidden() {
+        let r = Record { wins: vec![Entry { how: 1, ..e(1, 10, 2, 0) }, Entry { how: 2, ..e(1, 11, 2, 0) }], focus: vec![] };
+        let back = parse(&format(&r));
+        assert_eq!(back, r);
+        let a = adopt(&back, 1, &[1, 2], 1, |_| true);
+        assert_eq!(a.keep.iter().map(|k| k.3).collect::<Vec<_>>(), vec![1, 2], "a restarted bar takes them back parked");
+        // shown for good: each as it was taken off
+        let mut how = Vec::new();
+        restore(&back, 1, |_| true, |x| {
+            how.push(x.how);
+            true
+        });
+        assert_eq!(how, vec![1, 2]);
+        // a desktop line of the bar before parking (no sixth field) is a hidden window
+        assert_eq!(parse("1\t10\t50\t60\t7\non\t1\t10\t2\t0\n").wins[0].how, 0);
     }
 
     #[test]

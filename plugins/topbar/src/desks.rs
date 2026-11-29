@@ -20,6 +20,13 @@ pub(crate) const MAX: usize = 9;
 /// carries them out when it gets to it).
 pub(crate) const HIDE_GRACE_MS: u64 = 5000;
 
+/// How the bar took a window off the screen, as the record keeps it: hidden (`ShowWindow(SW_HIDE)`), or, for a Store app's frame,
+/// which does not come back reliably from that, minimized ("parked"): restored when the user comes back, or left minimized when it
+/// was minimized already.
+pub(crate) const HIDDEN: u8 = 0;
+pub(crate) const PARKED: u8 = 1;
+pub(crate) const PARKED_MIN: u8 = 2;
+
 /// Who a window is: its handle, and what tells a handle given out again to a new window apart from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct WinId {
@@ -57,6 +64,9 @@ pub(crate) struct Win {
     pub away: bool,
     /// When the bar last showed it again (ms).
     pub back: Option<u64>,
+    /// While it is off the screen: the bar minimized it instead of hiding it (a Store app's frame). It is still in Windows' lists
+    /// then, so the bar's buttons, Alt+Tab and Task view leave it out themselves.
+    pub parked: bool,
 }
 
 /// What Windows shows of a window now, for [`Model::seen`].
@@ -99,6 +109,15 @@ pub(crate) struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self { desks: vec![Desk { id: 1, name: String::new(), wallpaper: String::new() }], cur: 0, wins: Vec::new(), focus: Vec::new(), next: 2 }
+    }
+}
+
+/// How a window the bar took off the screen is off it: parked (minimized by the bar, or minimized already) or hidden.
+fn how(w: &Win) -> u8 {
+    match (w.parked, w.iconic) {
+        (false, _) => HIDDEN,
+        (true, false) => PARKED,
+        (true, true) => PARKED_MIN,
     }
 }
 
@@ -191,12 +210,37 @@ impl Model {
 
     /// The windows the bar has hidden now as the record keeps them: each with its desktop and no owner, followed by the windows
     /// it owns (its desktop, and it as their owner).
-    pub(crate) fn record(&self) -> Vec<(WinId, u32, isize)> {
+    pub(crate) fn record(&self) -> Vec<(WinId, u32, isize, u8)> {
         self.wins
             .iter()
             .filter(|w| w.hidden.is_some())
-            .flat_map(|w| std::iter::once((w.id, w.desk, 0)).chain(w.owned.iter().map(move |o| (*o, w.desk, w.id.hwnd))))
+            .flat_map(|w| std::iter::once((w.id, w.desk, 0, how(w))).chain(w.owned.iter().map(move |o| (*o, w.desk, w.id.hwnd, HIDDEN))))
             .collect()
+    }
+
+    /// How window `id` is off the screen now, as the record says it (`HIDDEN` for one the bar did not park).
+    pub(crate) fn record_of(&self, id: WinId) -> u8 {
+        self.wins.iter().find(|w| w.id == id).map_or(HIDDEN, how)
+    }
+
+    /// The bar minimized window `id` to take it off the screen (a Store app's frame).
+    pub(crate) fn park(&mut self, id: WinId) {
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            w.parked = true;
+        }
+    }
+
+    /// Window `id` comes back: whether the bar had parked it, and if so whether it was minimized before (then it stays so).
+    pub(crate) fn unpark(&mut self, id: WinId) -> Option<bool> {
+        let w = self.wins.iter_mut().find(|w| w.id == id && w.parked)?;
+        w.parked = false;
+        Some(w.iconic)
+    }
+
+    /// Window `h` belongs to a desktop the user is not on, and is still in Windows' lists (parked): the bar's buttons, Alt+Tab and
+    /// Task view leave it out.
+    pub(crate) fn elsewhere(&self, h: isize) -> bool {
+        self.wins.iter().any(|w| w.id.hwnd == h && w.hidden.is_some() && w.parked)
     }
 
     /// The window each desktop other than the current one had in use (desktop id, window): what a restarted bar gives the focus
@@ -208,12 +252,12 @@ impl Model {
 
     /// A window a bar before this one hid on desktop `desk` is taken back, still hidden, with the windows it owned. `now` (ms): it
     /// counts as hidden long ago, so it is the current desktop's as soon as its app shows it.
-    pub(crate) fn adopt(&mut self, id: WinId, desk: u32, frame: (i32, i32, i32, i32), iconic: bool, owned: Vec<WinId>, now: u64) {
+    pub(crate) fn adopt(&mut self, id: WinId, desk: u32, frame: (i32, i32, i32, i32), how: u8, owned: Vec<WinId>, now: u64) {
         if self.wins.iter().any(|w| w.id.hwnd == id.hwnd) || self.index_of(desk).is_none() {
             return;
         }
         let hidden = Some(now.saturating_sub(HIDE_GRACE_MS));
-        self.wins.insert(0, Win { id, desk, frame, iconic, hidden, owned, away: false, back: None });
+        self.wins.insert(0, Win { id, desk, frame, iconic: how == PARKED_MIN, hidden, owned, away: false, back: None, parked: how != HIDDEN });
     }
 
     /// Desktop `desk` had window `id` in use (a restarted bar reads it from the record).
@@ -305,6 +349,7 @@ impl Model {
         for w in self.wins.iter_mut().filter(|w| ids.contains(&w.id)) {
             w.desk = cur;
             w.hidden = None;
+            w.parked = false;
             w.owned.clear();
         }
     }
@@ -423,13 +468,14 @@ impl Model {
                     if w.hidden.take().is_some() || w.desk != cur {
                         w.desk = cur;
                         w.owned.clear();
+                        w.parked = false;
                     }
                     w.frame = s.frame;
                     w.iconic = s.iconic;
                     w.away = false;
                     front.push(w);
                 }
-                None => front.push(Win { id: s.id, desk: cur, frame: s.frame, iconic: s.iconic, hidden: None, owned: Vec::new(), away: false, back: None }),
+                None => front.push(Win { id: s.id, desk: cur, frame: s.frame, iconic: s.iconic, hidden: None, owned: Vec::new(), away: false, back: None, parked: false }),
             }
         }
         // a window of this desktop that is not on the screen and was not hidden by the bar was hidden by its app (one the bar has
@@ -458,6 +504,7 @@ impl Model {
         for w in &mut self.wins {
             w.desk = cur;
             w.hidden = None;
+            w.parked = false;
             w.owned.clear();
         }
     }
@@ -737,13 +784,13 @@ mod tests {
         m.focused(3);
         m.switch(2, 40_000); // 3 hidden on desktop 2, its focus remembered
         let (record, focus, desks) = (m.record(), m.focus_away(), m.save());
-        assert_eq!(record, vec![(id(3), 2, 0), (id(1), 1, 0), (id(11), 1, 1), (id(2), 1, 0)]);
+        assert_eq!(record, vec![(id(3), 2, 0, HIDDEN), (id(1), 1, 0, HIDDEN), (id(11), 1, 1, HIDDEN), (id(2), 1, 0, HIDDEN)]);
         assert_eq!(focus, vec![(2, 3)]);
         // the bar starts again: the desktops from their file, the windows from the record
         let mut back = Model::load(&desks);
-        for (w, d, owner) in record.iter().copied().filter(|r| r.2 == 0) {
+        for (w, d, owner, how) in record.iter().copied().filter(|r| r.2 == 0) {
             let owned = record.iter().filter(|r| r.2 == w.hwnd).map(|r| r.0).collect();
-            back.adopt(w, d, (0, 0, 9, 9), false, owned, 50_000);
+            back.adopt(w, d, (0, 0, 9, 9), how, owned, 50_000);
             assert_eq!(owner, 0);
         }
         back.remember_focus(2, id(3));
@@ -754,9 +801,36 @@ mod tests {
         assert_eq!(back.take_owned(id(1)), vec![id(11)], "the dialog comes back with its owner");
         assert_eq!(back.switch(1, 70_000).unwrap().focus, Some(id(3)));
         // a window already known, or on a desktop that is gone, is not taken twice or nowhere
-        back.adopt(id(3), 2, (0, 0, 9, 9), false, vec![], 80_000);
-        back.adopt(id(7), 99, (0, 0, 9, 9), false, vec![], 80_000);
+        back.adopt(id(3), 2, (0, 0, 9, 9), HIDDEN, vec![], 80_000);
+        back.adopt(id(7), 99, (0, 0, 9, 9), HIDDEN, vec![], 80_000);
         assert_eq!(back.wins.len(), 3);
+    }
+
+    #[test]
+    fn a_store_apps_frame_is_parked_by_minimizing_and_comes_back_as_it_was() {
+        let mut m = three();
+        m.wins.iter_mut().filter(|w| w.id.hwnd == 1).for_each(|w| w.iconic = true); // the user had minimized 1
+        m.switch(1, 30_000);
+        m.park(id(1));
+        m.park(id(2));
+        assert!(m.elsewhere(1) && m.elsewhere(2), "still in Windows' lists, but on another desktop");
+        assert!(!m.elsewhere(3));
+        assert_eq!(m.record().iter().map(|r| (r.0.hwnd, r.3)).collect::<Vec<_>>(), vec![(1, PARKED_MIN), (2, PARKED)]);
+        // back: 2 is restored, 1 stays minimized
+        m.switch(0, 40_000);
+        assert_eq!((m.unpark(id(2)), m.unpark(id(1)), m.unpark(id(3))), (Some(false), Some(true), None));
+        assert!(!m.elsewhere(1));
+        // a parked frame its app restores is on the current desktop, no longer parked
+        m.switch(2, 50_000);
+        m.park(id(2));
+        m.seen(50_000 + HIDE_GRACE_MS, &seen(&[2]), |_| true);
+        assert_eq!(m.desk_of(2), Some(2));
+        assert!(!m.elsewhere(2));
+        // a restarted bar takes a parked frame back parked
+        let mut back = Model::load(&m.save());
+        back.adopt(id(1), 1, (0, 0, 9, 9), PARKED_MIN, vec![], 60_000);
+        assert!(back.elsewhere(1));
+        assert_eq!(back.record()[0].3, PARKED_MIN);
     }
 
     #[test]
