@@ -45,6 +45,15 @@ fn dir() -> PathBuf {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == winrust_common::deskwall::msg() {
+        // the stand-in for rust-explorer's desktop window: what the bar told it to draw, one line per message
+        use std::io::Write;
+        let shown = winrust_common::deskwall::read().map_or_else(|| "main".to_string(), |p| p.display().to_string());
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir().join("wall-msgs.txt")) {
+            let _ = writeln!(f, "{shown}");
+        }
+        return 0;
+    }
     if m == HANG {
         Sleep(4000); // the thread stops answering, as a hung app does
         return 0;
@@ -113,6 +122,11 @@ fn host() {
             pump_until_gone(&m2, Duration::from_secs(90));
         });
         out.push(("hung", rx.recv().unwrap_or(0) as HWND));
+        // a stand-in for rust-explorer's desktop window ("Progman" titled "rs-desktop"), on this desktop only
+        let pm = wide("Progman");
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: pm.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), wide("rs-desktop").as_ptr(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         let text: String = out.iter().map(|(n, h)| format!("{n} {}\n", *h as isize)).collect();
         let _ = std::fs::write(d.join("host.tmp"), text);
         let _ = std::fs::rename(d.join("host.tmp"), d.join("host.txt"));
@@ -410,6 +424,42 @@ unsafe fn live(wins: &[(String, isize)]) {
     assert_eq!(visible(&managed), managed.len());
     assert_eq!(desks_win::with(|m| m.desks.len()), 1);
     println!("live: desktops file: {:?}", std::fs::read_to_string(crate::appdata_file("topbar-desktops.txt")).unwrap_or_default().lines().skip(1).collect::<Vec<_>>());
+
+    // a picture for desktop 2 (one drawn by the demo, never a file of the machine): converted ahead of time, then named to the
+    // desktop window (the stand-in) when the user goes there; desktop 1 is the main background; Explorer's return gives that back
+    use crate::desks_wall;
+    use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
+    let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());
+    inp.GdiplusVersion = 1;
+    GdiplusStartup(&mut tok, &inp, null_mut());
+    let log = dir().join("wall-msgs.txt");
+    let _ = std::fs::remove_file(&log);
+    assert!(desks_win::create_and_go());
+    let pics = crate::desks_demo::pictures();
+    let id2 = desks_win::with(|m| m.desks[1].id);
+    assert!(desks_wall::set(id2, Some(std::path::Path::new(&pics[1]))));
+    let cache = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"WinRust\desk-walls");
+    let converted = wait_until(Duration::from_secs(10), || std::fs::read_dir(&cache).map(|d| d.count() >= 2).unwrap_or(false));
+    desks_wall::ready(); // what WALL_READY does on the bar
+    settle();
+    assert!(desks_win::switch(0));
+    settle();
+    assert!(desks_win::switch(1));
+    settle();
+    desks_win::explorer(true);
+    settle();
+    let lines: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+    println!("live: picture converted in {converted:?}; the desktop window was told: {:?}", lines.iter().map(|l| if l == "main" { "main" } else { "desktop 2's BMP" }).collect::<Vec<_>>());
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(lines[0].ends_with(".bmp") && lines[0].contains("desk-walls"));
+    assert_eq!((lines[1].as_str(), lines[3].as_str()), ("main", "main"));
+    assert_eq!(lines[2], lines[0]);
+    // the photo viewer's offer: with two desktops it is the current desktop's picture; with one the viewer keeps it for itself
+    desks_win::explorer(false);
+    assert!(desks_wall::offered(std::path::Path::new(&pics[2])));
+    assert_eq!(desks_win::with(|m| m.desks[1].wallpaper.clone()), pics[2]);
+    assert!(desks_win::remove(0));
+    assert!(!desks_wall::offered(std::path::Path::new(&pics[3])), "a single desktop: the user's own wallpaper, set by the viewer"); 
 }
 
 unsafe fn run(wins: &[(String, isize)]) {

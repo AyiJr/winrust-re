@@ -44,6 +44,7 @@ mod vdesk;
 mod desks;
 mod desks_safe;
 mod desks_win;
+mod desks_wall;
 mod desks_demo;
 #[cfg(test)]
 mod desks_probe;
@@ -2531,9 +2532,20 @@ pub(crate) unsafe fn start_toggle() {
                 match p {
                     ui::start_panel::DeskPick::Go(i) => vdesk::go(cur, i),
                     ui::start_panel::DeskPick::New => vdesk::add(),
+                    ui::start_panel::DeskPick::Wallpaper(i) => {
+                        if let Some(id) = desks_win::with(|m| m.desks.get(i).map(|d| d.id)) {
+                            desks_wall::choose(id);
+                        }
+                    }
+                    ui::start_panel::DeskPick::MainWallpaper(i) => {
+                        if let Some(id) = desks_win::with(|m| m.desks.get(i).map(|d| d.id)) {
+                            desks_wall::set(id, None);
+                        }
+                    }
                 }
             }
-        });
+        })
+        .desk_walls(vdesk::own()); // the bar's own desktops take a picture each (a right click on a tile)
         Some((Box::new(panel), a))
     });
 }
@@ -3154,6 +3166,14 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         TILE_WINDOWS => run::ctrl_alt(wp),
         DESK_KEY => desks_win::key(wp),
+        desks_wall::WALL_READY => desks_wall::ready(),
+        desks_wall::WALL_PICKED => desks_wall::picked(wp, lp),
+        // the photo viewer offers a picture for the current desktop (`winrust_common::deskwall::offer_to_bar`): 1 = taken
+        WM_COPYDATA if lp != 0 && (*(lp as *const Cds)).dw == winrust_common::deskwall::OFFER => {
+            let c = &*(lp as *const Cds);
+            let data = if c.p.is_null() { &[][..] } else { std::slice::from_raw_parts(c.p as *const u16, c.cb as usize / 2) };
+            return desks_wall::offered(&winrust_common::deskwall::offered_path(data)) as LRESULT;
+        }
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {
@@ -3352,6 +3372,11 @@ fn run() {
         announce(); // apps already running re-add their icons to us
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         BAR.store(hwnd as isize, Relaxed);
+        // the photo viewer may offer a picture for the current desktop from a normal-rights process (UIPI would drop it)
+        ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
+        if find_other("Shell_TrayWnd").is_null() {
+            desks_wall::start(); // the current desktop's picture, and the conversions still to do
+        }
         bars::sync(); // the bars of the other monitors, if the setting asks for them
         hist::init(hwnd);
         SetTimer(hwnd, 3, 250, None); // fullscreen watch

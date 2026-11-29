@@ -10,8 +10,78 @@ use ui::taskview::{Desk, OwnedIcon, TaskView, WinCard};
 
 type Hi = windows::Win32::UI::WindowsAndMessaging::HICON;
 
-/// The wallpaper of every demo desktop (one Windows ships, not the machine's own choice).
-const WALL: &str = r"C:\Windows\Web\Wallpaper\Windows\img19.jpg";
+/// The demo's pictures, drawn here (nothing of the machine): the main background and the first three desktops' own.
+const PICTURES: [&str; 4] = ["main", "dusk", "sea", "hills"];
+
+/// A 24-bit BMP file of `w` × `h` whose pixel at (x, y) is `px(x, y)` (red, green, blue).
+pub(crate) fn bmp_file(w: u32, h: u32, px: impl Fn(u32, u32) -> (u8, u8, u8)) -> Vec<u8> {
+    let stride = (w * 3).div_ceil(4) * 4;
+    let size = 54 + stride * h;
+    let mut b = Vec::with_capacity(size as usize);
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&size.to_le_bytes());
+    b.extend_from_slice(&[0, 0, 0, 0]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&(w as i32).to_le_bytes());
+    b.extend_from_slice(&(h as i32).to_le_bytes()); // bottom-up rows
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    b.extend_from_slice(&[0; 24]);
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let (r, g, bl) = px(x, y);
+            b.extend_from_slice(&[bl, g, r]);
+        }
+        b.resize(b.len() + (stride - w * 3) as usize, 0);
+    }
+    b
+}
+
+/// The colour of picture `name` at a point (fractions of its width and height).
+fn picture_at(name: &str, x: f32, y: f32) -> (u8, u8, u8) {
+    let mix = |a: (f32, f32, f32), b: (f32, f32, f32), t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        ((a.0 + (b.0 - a.0) * t) as u8, (a.1 + (b.1 - a.1) * t) as u8, (a.2 + (b.2 - a.2) * t) as u8)
+    };
+    match name {
+        // a sun low over a violet evening
+        "dusk" => {
+            let d = ((x - 0.68) * 1.78).hypot(y - 0.62);
+            if d < 0.12 { (255, 196, 120) } else { mix((46.0, 22.0, 84.0), (238.0, 120.0, 82.0), y * 1.1 + 0.25 / (d * 8.0 + 1.0)) }
+        }
+        // waves on a deep sea under a pale sky
+        "sea" => {
+            let wave = 0.55 + 0.025 * (x * 18.0).sin();
+            if y < wave { mix((168.0, 214.0, 232.0), (98.0, 170.0, 210.0), y / wave) } else { mix((22.0, 112.0, 150.0), (8.0, 34.0, 70.0), (y - wave) * 2.2 + 0.08 * (x * 40.0 + y * 90.0).sin()) }
+        }
+        // green hills one behind another
+        "hills" => {
+            let back = 0.48 + 0.08 * (x * 5.0).sin();
+            let front = 0.68 + 0.06 * (x * 7.0 + 1.3).sin();
+            if y > front { mix((52.0, 120.0, 60.0), (24.0, 70.0, 34.0), (y - front) * 3.0) } else if y > back { (86, 150, 92) } else { mix((230.0, 236.0, 214.0), (150.0, 196.0, 220.0), y * 2.0) }
+        }
+        // the main background: a calm blue-grey slope
+        _ => mix((36.0, 52.0, 86.0), (12.0, 16.0, 28.0), x * 0.5 + y * 0.6),
+    }
+}
+
+/// Writes the demo's pictures into a scratch folder of the temp directory (once) and gives their files, the main one first.
+pub(crate) fn pictures() -> Vec<String> {
+    let dir = std::env::temp_dir().join("winrust-desks-demo");
+    let _ = std::fs::create_dir_all(&dir);
+    PICTURES
+        .iter()
+        .map(|name| {
+            let p = dir.join(format!("{name}.bmp"));
+            if !p.is_file() {
+                let (w, h) = (640u32, 360u32);
+                let _ = std::fs::write(&p, bmp_file(w, h, |x, y| picture_at(name, x as f32 / w as f32, y as f32 / h as f32)));
+            }
+            p.to_string_lossy().into_owned()
+        })
+        .collect()
+}
 /// The screen the demo windows are placed on, DIPs.
 const SCREEN: (i32, i32) = (1440, 900);
 
@@ -43,7 +113,9 @@ pub(crate) fn model_of(n: usize) -> Model {
         m.create();
     }
     m.rename(1, "Mail");
-    m.desks.iter_mut().for_each(|d| d.wallpaper = WALL.into());
+    // the first three desktops have pictures of their own; the others show the main background
+    let pics = pictures();
+    m.desks.iter_mut().zip(pics.iter().skip(1)).for_each(|(d, p)| d.wallpaper = p.clone());
     let mut t = 0;
     for d in [0, 1, 2] {
         if d > 0 {
@@ -81,15 +153,16 @@ pub(crate) unsafe fn tiles(icon: &dyn Fn(&str) -> Hi, n: usize) -> Vec<Desk> {
         .map(|(i, wins)| Desk {
             name: if m.desks[i].name.is_empty() { format!("Desktop {}", i + 1) } else { m.desks[i].name.clone() },
             current: i == m.cur,
-            wallpaper: m.desks[i].wallpaper.clone(),
+            wallpaper: if m.desks[i].wallpaper.is_empty() { pictures()[0].clone() } else { m.desks[i].wallpaper.clone() },
             icons: wins.iter().map(|&(h, _)| Some(app_icon(icon, app_of(h)))).collect(),
+            own_wall: !m.desks[i].wallpaper.is_empty(),
             wins: wins.into_iter().map(|(_, r)| (0, r)).collect(),
         })
         .collect()
 }
 
 /// Task view over the demo desktops: the current desktop's windows as cards, a card carried onto a tile with `drag`.
-pub(crate) unsafe fn taskview(scale: f32, screen: (i32, i32), icon: &dyn Fn(&str) -> Hi, drag: Option<(usize, usize)>, n: usize) -> Box<dyn ui::panel::Content> {
+pub(crate) unsafe fn taskview(scale: f32, screen: (i32, i32), icon: &dyn Fn(&str) -> Hi, drag: Option<(usize, usize)>, n: usize, menu: Option<usize>) -> Box<dyn ui::panel::Content> {
     let m = model_of(n);
     let s = |v: i32| (v as f32 * scale) as i32;
     let cards: Vec<WinCard> = m
@@ -103,7 +176,11 @@ pub(crate) unsafe fn taskview(scale: f32, screen: (i32, i32), icon: &dyn Fn(&str
         })
         .collect();
     let desks = tiles(icon, n);
-    let tv = TaskView::new(scale, screen, desks, vdesk::can_add(m.desks.len()), cards, false, |_| {}).movable(true);
+    let tv = TaskView::new(scale, screen, desks, vdesk::can_add(m.desks.len()), cards, false, |_| {}).movable(true).wallpapers(true);
+    let tv = match menu {
+        Some(i) => tv.menu_open(i),
+        None => tv,
+    };
     Box::new(match drag {
         Some((card, tile)) => tv.carrying(card, tile),
         None => tv,
@@ -131,5 +208,17 @@ mod tests {
         // the bar of the second desktop: Telegram and Outlook have a window there, File manager none
         assert_eq!((super::windows_of(7, 1), super::windows_of(5, 1), super::windows_of(1, 1)), (1, 1, 0));
         assert_eq!(super::windows_of(1, 0), 1);
+        // the three have pictures of their own, all different
+        let walls: Vec<&str> = m.desks.iter().map(|d| d.wallpaper.as_str()).collect();
+        assert!(walls.iter().all(|w| !w.is_empty()) && walls[0] != walls[1] && walls[1] != walls[2]);
+    }
+
+    #[test]
+    fn a_drawn_picture_is_a_bmp_of_its_size() {
+        let b = super::bmp_file(3, 2, |x, y| (x as u8, y as u8, 7));
+        assert_eq!(&b[..2], b"BM");
+        assert_eq!(b.len(), 54 + 12 * 2, "rows of 9 bytes padded to 12");
+        assert_eq!(u32::from_le_bytes([b[2], b[3], b[4], b[5]]) as usize, b.len());
+        assert_eq!(&b[54..57], &[7, 1, 0], "bottom-up: the first row is the last, blue first");
     }
 }

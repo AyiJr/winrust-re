@@ -309,6 +309,7 @@ unsafe fn go_to(to: usize) -> bool {
     let Some(plan) = with(|m| m.switch(to, now_ms())) else { return false };
     carry(plan);
     changed();
+    desks_wall::apply(); // the desktop window draws this desktop's picture
     announce_desk();
     true
 }
@@ -335,6 +336,7 @@ pub(crate) unsafe fn remove(i: usize) -> bool {
     carry(plan);
     changed();
     if was == i {
+        desks_wall::apply();
         announce_desk();
     }
     true
@@ -354,6 +356,15 @@ pub(crate) unsafe fn rename(i: usize, name: &str) -> bool {
     let name = name.trim();
     let default = vdesk::default_name(i + 1);
     let ok = with(|m| m.rename(i, if name == default { "" } else { name }));
+    if ok {
+        save();
+    }
+    ok
+}
+
+/// Gives desktop `id` its own picture ("" for the main background) and keeps it in the file.
+pub(crate) fn set_wallpaper(id: u32, path: &str) -> bool {
+    let ok = with(|m| m.set_wallpaper(id, path));
     if ok {
         save();
     }
@@ -497,6 +508,7 @@ pub(crate) unsafe fn bar_ends() {
         }
     } else {
         show_everything();
+        desks_wall::release();
     }
 }
 
@@ -525,8 +537,10 @@ pub(crate) unsafe fn explorer(up: bool) {
     let bar = BAR.load(Relaxed) as HWND;
     if up {
         SetTimer(bar, EXPLORER_TIMER, 60_000, None);
+        desks_wall::release(); // Explorer draws the user's own wallpaper; the desktop window, if it is still there, too
     } else {
         KillTimer(bar, EXPLORER_TIMER);
+        desks_wall::apply();
     }
 }
 
@@ -550,7 +564,9 @@ pub(crate) fn desktops() -> (Vec<vdesk::Desktop>, usize) {
         let list = (0..m.desks.len())
             .map(|i| {
                 let d = &m.desks[i];
-                vdesk::Desktop { id: vdesk::own_id(d.id), name: name_of(m, i), wallpaper: if d.wallpaper.is_empty() { system.clone() } else { d.wallpaper.clone() } }
+                // the tiles draw the pictures' small copies, made ahead of time
+                let picture = if d.wallpaper.is_empty() { &system } else { &d.wallpaper };
+                vdesk::Desktop { id: vdesk::own_id(d.id), name: name_of(m, i), wallpaper: desks_wall::tile_picture(picture), own_wall: !d.wallpaper.is_empty() }
             })
             .collect();
         (list, m.cur)

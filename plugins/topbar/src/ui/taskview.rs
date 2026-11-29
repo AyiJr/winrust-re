@@ -59,6 +59,10 @@ pub enum Pick {
     RemoveDesktop(usize),
     /// A desktop's tile dragged to another's place (the bar's own desktops).
     ReorderDesktop(usize, usize),
+    /// "Choose background…" in a desktop tile's menu (the bar's own desktops).
+    ChooseWallpaper(usize),
+    /// "Use the main background" in it.
+    MainWallpaper(usize),
     /// The switcher's scope button: this monitor's windows or all of them.
     Scope,
 }
@@ -75,6 +79,24 @@ pub struct Desk {
     /// The icons of those windows, in the same order (may be shorter): a window that is not shown live (one the bar hid for its
     /// own desktops has no live picture) is its rectangle with its app's icon in the middle.
     pub icons: Vec<Option<Rc<OwnedIcon>>>,
+    /// It has a picture of its own (its menu offers the main background back).
+    pub own_wall: bool,
+}
+
+/// A picture, and a picture going back to the main one: the rows of a desktop tile's menu.
+pub const PICTURE: &str = "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01";
+pub const MAIN_PICTURE: &str = "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M9 9h6";
+
+/// "Choose background…", for the menus of a desktop's tile here and in Start.
+#[must_use]
+pub fn choose_label() -> &'static str {
+    winrust_common::t!("Выбрать фон…", "Choose background…", ja: "背景を選ぶ…", pt: "Escolher plano de fundo…", zh: "选择背景…")
+}
+
+/// "Use the main background".
+#[must_use]
+pub fn main_label() -> &'static str {
+    winrust_common::t!("Основной фон", "Use the main background", ja: "メインの背景を使う", pt: "Usar o plano de fundo principal", zh: "使用主背景")
 }
 
 /// Draws a window's miniature that is not live: a dark plate with a lighter title strip, and its app's icon when it has room.
@@ -102,6 +124,10 @@ const NEW_DESK: i32 = 3000;
 const SCRIM: i32 = 4000;
 const DESK_CLOSE: i32 = 5000;
 const DESK_NAME: i32 = 6000;
+/// The rows of a desktop tile's menu, and the rest of the screen while it is open (a click there closes it).
+const MENU_ROW: i32 = 7000;
+const MENU_OFF: i32 = 7100;
+const MENU_W: f32 = 260.0;
 /// The longest name a desktop takes.
 const NAME_MAX: usize = 40;
 
@@ -280,6 +306,10 @@ pub struct TaskView {
     /// How far the row of desktops is scrolled sideways (a screen too narrow for all of them); None: as it opened, with the
     /// current desktop's tile in the middle.
     strip_scroll: Option<f32>,
+    /// A right click on a tile opens its menu of pictures (the bar's own desktops).
+    wall_menu: bool,
+    /// That menu, open: the desktop and where the pointer was.
+    menu: Option<(usize, (f32, f32))>,
 }
 
 #[derive(Clone, Copy)]
@@ -313,7 +343,44 @@ impl TaskView {
             .collect();
         let name = desks.iter().find(|d| d.current).map_or("", |d| d.name.as_str());
         let empty = winrust_common::tf!("Нет окон на {}", "No windows on {}", ja: "{} にウィンドウはありません", pt: "Nenhuma janela em {}", zh: "{} 上没有窗口", name);
-        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None, movable: false, held: None, held_tile: None, naming: None, rename: None, strip_scroll: None }
+        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None, movable: false, held: None, held_tile: None, naming: None, rename: None, strip_scroll: None, wall_menu: false, menu: None }
+    }
+
+    /// A right click on a tile offers to choose its desktop's picture (the bar's own desktops, which can have one each).
+    #[must_use]
+    pub fn wallpapers(mut self, on: bool) -> Self {
+        self.wall_menu = on;
+        self
+    }
+
+    /// A picture of desktop `i`'s tile with its menu open (the renders).
+    #[must_use]
+    pub fn menu_open(mut self, i: usize) -> Self {
+        if let Some(r) = self.strip().1.get(i).copied() {
+            (self.wall_menu, self.menu) = (true, Some((i, (r.x + 24.0, r.y + r.h - 16.0))));
+        }
+        self
+    }
+
+    /// The rows of the open menu: its icon, its label and what it picks.
+    fn menu_rows(&self) -> Vec<(&'static str, &'static str, Pick)> {
+        let Some((i, _)) = self.menu else { return Vec::new() };
+        let mut v = vec![(PICTURE, choose_label(), Pick::ChooseWallpaper(i))];
+        if self.desks.get(i).is_some_and(|d| d.own_wall) {
+            v.push((MAIN_PICTURE, main_label(), Pick::MainWallpaper(i)));
+        }
+        v
+    }
+
+    /// The open menu's box, kept on the screen.
+    fn menu_box(&self) -> Option<Rect> {
+        let (_, at) = self.menu?;
+        let h = 12.0 + self.menu_rows().len() as f32 * 38.0;
+        Some(Rect::new(at.0.min(self.screen.0 - MENU_W - 8.0).max(8.0).round(), at.1.min(self.screen.1 - h - 8.0).max(8.0).round(), MENU_W, h))
+    }
+
+    fn menu_row(&self, k: usize) -> Option<Rect> {
+        self.menu_box().map(|b| Rect::new(b.x + 6.0, b.y + 6.0 + k as f32 * 38.0, b.w - 12.0, 38.0))
     }
 
     /// The name under a tile can be clicked and typed (the bar's own desktops); `f` gets the desktop and its new name.
@@ -628,7 +695,26 @@ impl Content for TaskView {
         }
     }
 
+    fn overlay(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
+        // a desktop tile's menu, over everything
+        let Some(b) = self.menu_box() else { return };
+        c.shadow(b, 14.0, 20.0, 50.0, Rgba::css(0, 0, 0, 0.5));
+        c.ring(b.inset(-1.0), 15.0, 1.0, Rgba::css(0, 0, 0, 0.5));
+        c.fill(b, 14.0, Rgba::css(16, 17, 24, 0.96));
+        c.ring(b, 14.0, 1.0, Rgba::white(0.1));
+        for (k, (icon, label, _)) in self.menu_rows().into_iter().enumerate() {
+            let Some(r) = self.menu_row(k) else { continue };
+            let hot = f.hover(MENU_ROW + k as i32, 120, EASE);
+            c.fill(r, 9.0, Rgba::white(0.09 * hot));
+            c.icon(icon, (r.x + 10.0 + 8.0, r.cy()), 16.0, 1.9, MUTED, 0.0);
+            c.text_fit(label, Rect::new(r.x + 36.0, r.y, r.w - 46.0, r.h), Font::new(13.0, 400), INK, Align::Start);
+        }
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<i32> {
+        if self.menu.is_some() {
+            return Some((0..self.menu_rows().len()).find(|&k| self.menu_row(k).is_some_and(|r| r.contains(x, y))).map_or(MENU_OFF, |k| MENU_ROW + k as i32));
+        }
         for i in 0..self.cards.len() {
             if self.close_at(i).contains(x, y) {
                 return Some(CLOSE_BASE + i as i32);
@@ -660,6 +746,20 @@ impl Content for TaskView {
         let pick = Rc::clone(&self.pick);
         if self.naming.as_ref().is_some_and(|n| id != DESK_NAME + n.0 as i32) {
             return self.commit_name(cx); // a click away from the field keeps what was typed
+        }
+        // with a tile's menu open a click chooses from it, or only closes it
+        if self.menu.is_some() {
+            let chosen = (MENU_ROW..MENU_OFF).contains(&id).then(|| self.menu_rows().get((id - MENU_ROW) as usize).map(|r| r.2.clone())).flatten();
+            self.menu = None;
+            if let Some(p) = chosen {
+                cx.close_then(move || pick(p));
+            }
+            return;
+        }
+        if b == Button::Right && self.wall_menu && (DESK_BASE..NEW_DESK).contains(&id) {
+            let r = self.strip().1.get((id - DESK_BASE) as usize).copied().unwrap_or_default();
+            self.menu = Some(((id - DESK_BASE) as usize, cx.pointer.unwrap_or((r.cx(), r.cy()))));
+            return;
         }
         match id {
             SCRIM => cx.close(),
@@ -700,7 +800,7 @@ impl Content for TaskView {
     /// A card is not clicked when the button goes down on it while windows can move between desktops: it may be on its way to
     /// a tile.
     fn grab(&mut self, id: i32, x: f32, y: f32) -> bool {
-        if !self.movable || self.naming.is_some() {
+        if !self.movable || self.naming.is_some() || self.menu.is_some() {
             return false;
         }
         let held = Some(Held { card: 0, press: (x, y), at: (x, y), live: false });
@@ -767,9 +867,9 @@ impl Content for TaskView {
         }
     }
 
-    /// Esc leaves the name's field as it was; without one it closes Task view.
+    /// Esc leaves the name's field as it was, or closes a tile's menu; without either it closes Task view.
     fn escape(&mut self) -> bool {
-        self.naming.take().is_some()
+        self.naming.take().is_some() || self.menu.take().is_some()
     }
 
     fn enter(&mut self, hover: Option<i32>, _mods: Mods, cx: &mut Cx) {
@@ -1103,7 +1203,7 @@ mod fit_tests {
     use super::*;
 
     fn desks(n: usize, cur: usize) -> Vec<Desk> {
-        (0..n).map(|i| Desk { name: format!("Desktop {}", i + 1), current: i == cur, wallpaper: String::new(), wins: vec![(7, (0.1, 0.1, 0.5, 0.5))], icons: Vec::new() }).collect()
+        (0..n).map(|i| Desk { name: format!("Desktop {}", i + 1), current: i == cur, wallpaper: String::new(), wins: vec![(7, (0.1, 0.1, 0.5, 0.5))], icons: Vec::new(), own_wall: i == 1 }).collect()
     }
 
     #[test]
@@ -1127,6 +1227,32 @@ mod fit_tests {
         let (_, tiles, _) = tv.strip();
         assert_eq!(tiles[0].x, row.x);
         assert_eq!(tv.hit(tiles[8].cx(), tiles[8].cy()), Some(SCRIM), "beyond the row's end: the scrim");
+    }
+
+    #[test]
+    fn a_right_click_on_a_tile_offers_its_picture() {
+        let picked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let p2 = Rc::clone(&picked);
+        let mut tv = TaskView::new(1.0, (2560, 1440), desks(3, 0), true, Vec::new(), true, move |p| p2.borrow_mut().push(p)).wallpapers(true);
+        let (_, tiles, _) = tv.strip();
+        // desktop 1 has no picture of its own: one row; desktop 2 has one: the main background is offered back too
+        let mut cx = Cx::default();
+        tv.click(DESK_BASE, Button::Right, &mut cx);
+        assert_eq!(tv.menu_rows().len(), 1);
+        assert!(tv.escape() && tv.menu.is_none(), "Esc closes the menu, not Task view");
+        tv.click(DESK_BASE + 1, Button::Right, &mut cx);
+        assert_eq!(tv.menu_rows().iter().map(|r| r.2.clone()).collect::<Vec<_>>(), vec![Pick::ChooseWallpaper(1), Pick::MainWallpaper(1)]);
+        let r = tv.menu_row(1).unwrap();
+        assert_eq!(tv.hit(r.cx(), r.cy()), Some(MENU_ROW + 1));
+        assert_eq!(tv.hit(tiles[2].cx(), tiles[2].cy()), Some(MENU_OFF), "while it is open the rest only closes it");
+        let mut cx = Cx::default();
+        tv.click(MENU_ROW + 1, Button::Left, &mut cx);
+        cx.run_for_test();
+        assert_eq!(*picked.borrow(), vec![Pick::MainWallpaper(1)]);
+        // without the bar's own desktops a right click on a tile is a click
+        let mut tv = TaskView::new(1.0, (2560, 1440), desks(3, 0), true, Vec::new(), true, |_| {});
+        tv.click(DESK_BASE + 1, Button::Right, &mut Cx::default());
+        assert!(tv.menu.is_none());
     }
 
     #[test]

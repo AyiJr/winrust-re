@@ -244,6 +244,13 @@ impl Model {
         true
     }
 
+    /// Gives desktop `id` its own picture (a file; "" for the main background).
+    pub(crate) fn set_wallpaper(&mut self, id: u32, path: &str) -> bool {
+        let Some(d) = self.desks.iter_mut().find(|d| d.id == id) else { return false };
+        d.wallpaper = clean(path);
+        true
+    }
+
     /// Moves desktop `from` to the place of `to`; the others shift by one and the current one stays current.
     pub(crate) fn reorder(&mut self, from: usize, to: usize) -> bool {
         let n = self.desks.len();
@@ -675,6 +682,18 @@ mod tests {
         let mut back = back;
         let i = back.create().unwrap();
         assert!(back.desks[i].id > 3);
+    }
+
+    #[test]
+    fn a_desktops_picture_is_kept_with_it_and_can_go_back_to_the_main_background() {
+        let mut m = three();
+        assert!(m.set_wallpaper(2, r"C:\Pics\sea.jpg"));
+        assert!(!m.set_wallpaper(99, r"C:\x.jpg"), "no such desktop");
+        let back = Model::load(&m.save());
+        assert_eq!(back.desks[1].wallpaper, r"C:\Pics\sea.jpg");
+        assert_eq!((back.desks[0].wallpaper.as_str(), back.desks[2].wallpaper.as_str()), ("", ""));
+        m.set_wallpaper(2, "");
+        assert_eq!(Model::load(&m.save()).desks[1].wallpaper, "");
     }
 
     #[test]

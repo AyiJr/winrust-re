@@ -459,7 +459,7 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 /// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
 /// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show). With
 /// `own`, `taskview` and `start` show the bar's own demo desktops instead (`desks_demo`; `taskview own drag=<card>,<tile>`
-/// carries a window card onto a tile, `hover=2001` shows a tile's cross).
+/// carries a window card onto a tile, `hover=2001` shows a tile's cross, `menu=<n>` desktop n's menu of pictures, in both).
 pub(crate) unsafe fn render_panel(args: &[String]) {
     use ui::panel::{Anchor, Popup};
     ui::qs_order::headless(); // a picture is not the user's panel: the order they saved is neither read nor changed
@@ -769,7 +769,13 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 data.desks = crate::desks_demo::tiles(&icon, desks);
                 data.can_add_desk = vdesk::can_add(data.desks.len());
             }
-            Box::new(ui::start_panel::StartPanel::with_data(data, side, room).in_state(state).typed(&query))
+            let panel = ui::start_panel::StartPanel::with_data(data, side, room).in_state(state).typed(&query);
+            // `own menu=<n>`: desktop n's tile with its menu of pictures open (0 = the first)
+            let menu = args.iter().find_map(|a| a.strip_prefix("menu=")).and_then(|v| v.parse().ok()).filter(|_| args.iter().any(|a| a == "own"));
+            Box::new(match menu {
+                Some(i) => panel.desk_menu(i),
+                None => panel,
+            })
         } else if what == "start" || what == "search" {
             apps::load(); // the machine's apps, synchronously, with the icons of what is pinned
             if args.iter().any(|a| a == "builtins") {
@@ -822,7 +828,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         } else if what == "taskview" && args.iter().any(|a| a == "own") {
             // the bar's own demo desktops; `drag=<card>,<tile>`: a window card carried onto a desktop's tile
             let drag = args.iter().find_map(|a| a.strip_prefix("drag=")).and_then(|v| v.split_once(',')).and_then(|(c, t)| Some((c.parse().ok()?, t.parse().ok()?)));
-            crate::desks_demo::taskview(scale, (sw, sh), &icon, drag, n_desks)
+            let menu = args.iter().find_map(|a| a.strip_prefix("menu=")).and_then(|v| v.parse().ok());
+            crate::desks_demo::taskview(scale, (sw, sh), &icon, drag, n_desks, menu)
         } else if what == "taskview" {
             demo_taskview(scale, (sw, sh), n_wins, n_desks, &icon)
         } else if what == "switcher" {
@@ -1163,7 +1170,7 @@ pub(crate) fn demo_taskview(scale: f32, screen: (i32, i32), n_wins: usize, n_des
         .collect();
     let on_first = [(0.2, 0.13, 0.59, 0.62), (0.36, 0.22, 0.52, 0.33)];
     let desks: Vec<Desk> = (0..n_desks)
-        .map(|i| Desk { name: format!("Desktop {}", i + 1), current: i == 0, wallpaper: r"C:\Windows\Web\Wallpaper\Windows\img19.jpg".into(), wins: if i == 0 { on_first.iter().map(|&r| (0, r)).collect() } else { Vec::new() }, icons: Vec::new() })
+        .map(|i| Desk { name: format!("Desktop {}", i + 1), current: i == 0, wallpaper: r"C:\Windows\Web\Wallpaper\Windows\img19.jpg".into(), wins: if i == 0 { on_first.iter().map(|&r| (0, r)).collect() } else { Vec::new() }, icons: Vec::new(), own_wall: false })
         .collect();
     Box::new(TaskView::new(scale, screen, desks, n_desks < 4, cards, false, |_| {}))
 }

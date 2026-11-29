@@ -205,6 +205,7 @@ pub fn desks(n: usize) -> Vec<Desk> {
             wallpaper: String::new(),
             wins: WINS.get(i).map_or_else(Vec::new, |w| w.iter().map(|&(l, t, w, h)| (0, (l / 160.0, t / 90.0, w / 160.0, h / 90.0))).collect()),
             icons: Vec::new(),
+            own_wall: false,
         })
         .collect()
 }

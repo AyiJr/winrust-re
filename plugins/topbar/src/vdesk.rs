@@ -20,8 +20,10 @@ pub(crate) type Id = [u8; 16];
 pub(crate) struct Desktop {
     pub id: Id,
     pub name: String,
-    /// The wallpaper file of this desktop, "" if it has none of its own.
+    /// The picture its tile shows: its own, else the main background's.
     pub wallpaper: String,
+    /// It has a picture of its own.
+    pub own_wall: bool,
 }
 
 thread_local! {
@@ -111,7 +113,7 @@ pub(crate) unsafe fn desktops() -> (Vec<Desktop>, usize) {
     }
     let ids: Vec<Id> = reg_value(VD_KEY, "VirtualDesktopIDs").map(|b| b.as_chunks::<16>().0.to_vec()).unwrap_or_default();
     if ids.is_empty() {
-        return (vec![Desktop { id: [0; 16], name: default_name(1), wallpaper: system_wallpaper() }], 0);
+        return (vec![Desktop { id: [0; 16], name: default_name(1), wallpaper: system_wallpaper(), own_wall: false }], 0);
     }
     let cur = reg_value(VD_KEY, "CurrentVirtualDesktop").and_then(|b| <Id>::try_from(b.as_slice()).ok());
     let system = system_wallpaper();
@@ -121,8 +123,10 @@ pub(crate) unsafe fn desktops() -> (Vec<Desktop>, usize) {
         .map(|(i, id)| {
             let key = format!(r"{VD_KEY}\Desktops\{}", guid_text(id));
             let name = reg_string(&key, "Name");
-            let wallpaper = Some(reg_string(&key, "Wallpaper")).filter(|w| !w.is_empty()).unwrap_or_else(|| system.clone());
-            Desktop { id: *id, name: if name.is_empty() { default_name(i + 1) } else { name }, wallpaper }
+            let own = reg_string(&key, "Wallpaper");
+            let own_wall = !own.is_empty();
+            let wallpaper = if own_wall { own } else { system.clone() };
+            Desktop { id: *id, name: if name.is_empty() { default_name(i + 1) } else { name }, wallpaper, own_wall }
         })
         .collect();
     // the desktop the window in front is on is the current one (the registry value follows Explorer's own bookkeeping)

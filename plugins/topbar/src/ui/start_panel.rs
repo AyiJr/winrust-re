@@ -108,6 +108,8 @@ const G_UNPACK: &str = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6zM10 7h
 const G_SHIELD: &str = "M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6z";
 const G_REVEAL: &str = "M3.5 7.5V18h17V9h-9l-2-2h-6z";
 const G_PIN: &str = "M9 4h6l-1 6 3 3H7l3-3zM12 13v7";
+const G_PICTURE: &str = super::taskview::PICTURE;
+const G_MAIN_PICTURE: &str = super::taskview::MAIN_PICTURE;
 // the two-tone file pictures of the design: a back and a front shape each
 const DIR_ART: (&str, &str) = ("M2.5 6.5a2 2 0 0 1 2-2h4.2l2 2h8.8a2 2 0 0 1 2 2V10h-19z", "M2.5 9.5h19v8a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z");
 const DOC_ART: (&str, &str) = ("M14 3v4.5h4.5z", "M6 3h8l4.5 4.5V21H6z");
@@ -138,6 +140,10 @@ pub struct FileArt {
 pub enum DeskPick {
     Go(usize),
     New,
+    /// "Choose background…" on a desktop's tile (the bar's own desktops).
+    Wallpaper(usize),
+    /// "Use the main background" on it.
+    MainWallpaper(usize),
 }
 
 /// What the launcher shows.
@@ -209,6 +215,8 @@ enum Act {
     MoveTab(usize, isize),
     DeleteTab(usize),
     NewTab,
+    DeskWall(usize),
+    DeskMainWall(usize),
 }
 
 enum MenuRow {
@@ -234,6 +242,8 @@ enum MenuOf {
     Folder(usize),
     Tab(usize),
     Tabs,
+    /// A desktop's tile (the bar's own desktops): its picture.
+    Desk(usize),
 }
 
 struct Menu {
@@ -417,6 +427,8 @@ pub struct StartPanel {
     /// How far the row of desktops is scrolled sideways (a screen too narrow for all of them); None: as it opened, with the
     /// current desktop's tile in the middle of the row.
     desk_scroll: Option<f32>,
+    /// A right click on a desktop's tile offers its picture (the bar's own desktops).
+    desk_walls: bool,
     pictures: HashMap<String, Option<Picture>>,
     gen_seen: u32,
     last_hover: Option<i32>,
@@ -600,6 +612,7 @@ impl StartPanel {
             filter_rects: [Rect::new(0.0, 0.0, 0.0, 0.0); 4],
             walls: None,
             desk_scroll: None,
+            desk_walls: false,
             pictures: HashMap::new(),
             gen_seen: 0,
             last_hover: None,
@@ -804,6 +817,23 @@ impl StartPanel {
     }
 
     // ---- geometry ----
+
+    /// A picture of desktop `i`'s tile with its menu open (the renders).
+    #[must_use]
+    pub fn desk_menu(mut self, i: usize) -> Self {
+        self.desk_walls = true;
+        if let Some(r) = self.desk_rects().0.get(i).copied() {
+            self.open_menu(MenuOf::Desk(i), (r.x + 20.0, r.y + r.h - 12.0));
+        }
+        self
+    }
+
+    /// A right click on a desktop's tile offers to choose its picture (the bar's own desktops, which can have one each).
+    #[must_use]
+    pub fn desk_walls(mut self, on: bool) -> Self {
+        self.desk_walls = on;
+        self
+    }
 
     /// The width of the row of desktops with the "new desktop" tile.
     fn desks_w(&self) -> f32 {
@@ -1301,6 +1331,13 @@ impl StartPanel {
                 v
             }
             MenuOf::Tabs => vec![item(PLUS, t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova aba", zh: "新建标签页"), Act::NewTab)],
+            MenuOf::Desk(i) => {
+                let mut v = vec![item(G_PICTURE, super::taskview::choose_label(), Act::DeskWall(*i))];
+                if self.desks.get(*i).is_some_and(|d| d.own_wall) {
+                    v.push(item(G_MAIN_PICTURE, super::taskview::main_label(), Act::DeskMainWall(*i)));
+                }
+                v
+            }
         }
     }
 
@@ -1309,6 +1346,14 @@ impl StartPanel {
         // a tick in "Show in tabs" leaves the menu open, to tick another
         let menu = self.menu.take();
         match act {
+            Act::DeskWall(i) => {
+                let on = self.on_desk.clone();
+                cx.close_then(move || on(DeskPick::Wallpaper(i)));
+            }
+            Act::DeskMainWall(i) => {
+                let on = self.on_desk.clone();
+                cx.close_then(move || on(DeskPick::MainWallpaper(i)));
+            }
             Act::Open(app) => self.launch(app, cx),
             Act::Admin(app) => cx.close_then(move || apps::launch_admin(&app)),
             Act::Reveal(app) => cx.close_then(move || apps::reveal(&app)),
@@ -2814,6 +2859,7 @@ impl Content for StartPanel {
                 let on = self.on_desk.clone();
                 cx.close_then(move || on(DeskPick::New));
             }
+            n if (DESK_ID..NEW_DESK).contains(&n) && b == Button::Right && self.desk_walls => self.open_menu(MenuOf::Desk((n - DESK_ID) as usize), at),
             n if (DESK_ID..NEW_DESK).contains(&n) => self.go_desk((n - DESK_ID) as usize, cx),
             n if (FILTER..FILTER + 4).contains(&n) => (self.recent_filter, self.recent_scroll) = ((n - FILTER) as usize, 0),
             n if (DOT..PICK_DONE).contains(&n) => self.page = ((n - DOT) as usize).min(self.pages() - 1),
