@@ -16,15 +16,14 @@
 //   never the desktop), see src/fm/demo.rs and src/fm/check.rs.
 // rust-explorer --desktop  - the desktop for rs-shell: borderless bottom-most color-keyed window with the Desktop folders
 //   (user + public) as big icons over the wallpaper it paints itself (without explorer nothing else does): reads the BMP
-//   that rs-shell converts into %LOCALAPPDATA%\rs-shell\wallpaper.bmp, "fill" style, scaled once at start.
-//   shortcuts: wallpaper is loaded once (changing it needs a restart), icon labels are always white, no background menu /
-//   drag-to-position / auto-arrange, items from the public desktop can't be renamed.
+//   that rs-shell converts into %LOCALAPPDATA%\rs-shell\wallpaper.bmp, "fill" style (src/desktop.rs, src/desktop/).
+//   shortcuts: icon labels are always white, items from the public desktop can't be renamed.
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 
-mod desktop;
+mod desktop; // the desktop (`--desktop`): wallpaper, icon list, its menu and drops
 use desktop::*;
 
 mod natural; // names in natural order (file2 before file10)
