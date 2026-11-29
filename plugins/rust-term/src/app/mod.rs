@@ -64,6 +64,8 @@ mod tests_over;
 mod tests_panes;
 #[cfg(test)]
 mod tests_settings;
+#[cfg(test)]
+mod tests_ssh;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -730,7 +730,7 @@ impl Terminal {
     // the mouse on the grid
 
     /// The program asked for mouse reports and Shift is not held.
-    fn program_mouse(&self, shift: bool) -> bool {
+    pub(super) fn program_mouse(&self, shift: bool) -> bool {
         self.tab().is_some_and(|t| mouse_is_the_program_s(&t.term.lock().unwrap_or_else(|e| e.into_inner()), shift))
     }
 
@@ -849,8 +849,9 @@ impl Terminal {
         cx.invalidate();
     }
 
-    /// The wheel over the grid, `dy` notches (positive: up): a program that asked for the mouse gets it, a full-screen one gets arrows,
-    /// the scrollback moves otherwise, and Ctrl+wheel changes the text size.
+    /// The wheel over the grid, `dy` notches (positive: up): a program that asked for the mouse gets it, one on the alternate screen
+    /// gets arrows, the scrollback moves otherwise (a full-screen program on the main screen too: its history is above it), and
+    /// Ctrl+wheel changes the text size.
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32, ctrl: bool, shift: bool, cx: &mut Cx) {
         if self.tab().is_none() || dy == 0.0 {
             return;
@@ -865,7 +866,7 @@ impl Terminal {
             return;
         }
         if !self.live_now() {
-            self.flow_wheel(x, y, dy, cx);
+            self.flow_wheel(x, y, dy, shift, cx);
             return;
         }
         let notches = dy.abs().ceil().max(1.0) as u32;

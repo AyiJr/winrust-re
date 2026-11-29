@@ -275,11 +275,12 @@ impl Pane {
     }
 
     /// The pane shows the live grid, as a classic terminal does: the shell did not start (the grid says why), or a full-screen program
-    /// is up, or the shell is not one that wrote our marks (once it has had the time to), or it ended before it wrote any. A program
-    /// that is used by typing to it (a REPL, ssh) stays in its block, which shows the cursor and takes the keys.
+    /// is up (on the alternate screen, or on the main one: see `screen_now`), or the shell is not one that wrote our marks (once it has
+    /// had the time to), or it ended before it wrote any. A program that is used by typing to it line by line (a REPL, ssh) stays in its
+    /// block, which shows the cursor and takes the keys.
     #[must_use]
     pub fn live(&self, now: u64) -> bool {
-        if self.failed.is_some() {
+        if self.failed.is_some() || self.screen_now() {
             return true;
         }
         if self.term.lock().unwrap_or_else(|e| e.into_inner()).grid().is_alt() {
@@ -296,10 +297,18 @@ impl Pane {
     /// shown. A full-screen program, an ended shell and a classic terminal show the whole screen (0).
     #[must_use]
     pub fn live_floor(&self) -> u64 {
-        if self.exit.is_some() || self.failed.is_some() {
+        if self.exit.is_some() || self.failed.is_some() || self.screen_now() {
             return 0;
         }
         self.blocks.last().filter(|b| b.running()).and_then(|b| b.output).unwrap_or(0)
+    }
+
+    /// The running command draws as a full-screen program does on the main screen (it set a scroll region, or put the cursor above
+    /// where its output began: the screen it draws on is not a list of lines any more), so it is shown as the live grid until it ends,
+    /// the whole screen of it with its history above, as a program on the alternate screen is.
+    #[must_use]
+    pub fn screen_now(&self) -> bool {
+        self.exit.is_none() && self.blocks.last().is_some_and(|b| b.running() && b.screen.is_some())
     }
 
     /// The first line the live grid shows: the screen's top, scrolled back by `scroll`, and while a command runs and nothing is scrolled

@@ -265,6 +265,9 @@ impl Session {
         self.pty.write(bytes)
     }
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        // the console's repaint for the new size may be read before the terminal below is resized: told first, the terminal takes the
+        // size the repaint announces when that comes first
+        self.term.lock().unwrap_or_else(|e| e.into_inner()).asked(cols as usize, rows as usize);
         self.pty.resize(cols, rows)?;
         self.term
             .lock()
@@ -455,6 +458,81 @@ mod tests {
         let codes: Vec<Option<i32>> = ended().1.into_iter().map(|(_, c)| c).collect();
         // the cmdlet is 1, not the 3 the native program left in $LASTEXITCODE; the same native failure again is 3 again
         assert_eq!(codes, [Some(3), Some(1), Some(3)]);
+        s.write(b"exit\r").unwrap();
+        until(|| s.exited().is_some(), 10);
+    }
+    /// A question about the blocks and the terminal.
+    type Question<'a> = &'a dyn Fn(&Blocks, &Term) -> bool;
+    /// A PowerShell session with the shell integration whose blocks are taken in from its marks at each look: `look` answers a question.
+    fn integrated() -> (Session, impl FnMut(Question<'_>) -> bool) {
+        let s = session(&pwsh_cmdline("powershell.exe"));
+        let term = s.term();
+        let mut blocks = Blocks::default();
+        let look = move |f: &dyn Fn(&Blocks, &Term) -> bool| {
+            let mut t = term.lock().unwrap();
+            let marks = t.take_marks();
+            blocks.ingest(marks, &t, 0);
+            f(&blocks, &t)
+        };
+        (s, look)
+    }
+    /// Whether a line of the terminal from `from` on holds `text`.
+    fn shows(t: &Term, from: u64, text: &str) -> bool {
+        (from.max(t.first_line())..t.end_line()).any(|n| t.line_text(n).is_some_and(|x| x.contains(text)))
+    }
+    #[test]
+    #[ignore = "needs ConPTY: run with --ignored"]
+    fn a_program_that_clears_the_console_and_waits_at_its_top_is_marked_as_a_screen() {
+        let (s, mut look) = integrated();
+        until(|| look(&|b, _| b.last().is_some_and(|b| b.input.is_some())), 15);
+        // some output first, so that the program's output begins well below the top of the screen it then clears
+        s.write(b"1..8\r").unwrap();
+        until(|| look(&|b, _| b.list().iter().any(|b| b.command == "1..8" && b.end.is_some()) && b.last().is_some_and(|b| b.input.is_some())), 15);
+        s.write(b"powershell -NoProfile -Command \"Clear-Host; 'hello from the top'; Read-Host 'name'\"\r").unwrap();
+        until(|| look(&|b, t| b.last().is_some_and(|b| b.running() && b.screen.is_some()) && shows(t, 0, "name:")), 20);
+        s.write(b"me\r").unwrap();
+        until(|| look(&|b, _| b.list().iter().any(|b| b.command.starts_with("powershell -NoProfile") && b.end.is_some())), 15);
+        // the block's output is the screen the program left, not blank lines
+        assert!(look(&|b, t| {
+            let ps = b.list().iter().find(|b| b.command.starts_with("powershell -NoProfile")).unwrap();
+            let r = ps.output_lines().unwrap();
+            (r.start..r.end).any(|n| t.line_text(n).is_some_and(|x| x.contains("hello from the top")))
+        }));
+        s.write(b"exit\r").unwrap();
+        until(|| s.exited().is_some(), 10);
+    }
+    #[test]
+    #[ignore = "needs ConPTY: run with --ignored"]
+    fn a_line_by_line_program_that_waits_for_input_is_no_screen() {
+        let (s, mut look) = integrated();
+        until(|| look(&|b, _| b.last().is_some_and(|b| b.input.is_some())), 15);
+        // the backtick keeps the outer PowerShell from expanding `$_` itself
+        s.write(b"powershell -NoProfile -Command \"'before'; Read-Host 'name' | ForEach-Object { 'hi ' + `$_ }\"\r").unwrap();
+        until(|| look(&|_, t| shows(t, 0, "name:")), 20);
+        s.write(b"me\r").unwrap();
+        until(|| look(&|b, t| shows(t, 0, "hi me") && b.list().iter().any(|b| b.command.starts_with("powershell -NoProfile") && b.end.is_some())), 15);
+        assert!(look(&|b, _| b.list().iter().all(|b| b.screen.is_none() && b.wiped.is_none())), "Read-Host stays a block of lines");
+        s.write(b"exit\r").unwrap();
+        until(|| s.exited().is_some(), 10);
+    }
+    #[test]
+    #[ignore = "needs ConPTY: run with --ignored"]
+    fn resizing_the_console_keeps_the_prompt_under_the_output() {
+        let (s, mut look) = integrated();
+        until(|| look(&|b, _| b.last().is_some_and(|b| b.input.is_some())), 15);
+        s.write(b"1..40\r").unwrap();
+        until(|| look(&|b, _| b.list().iter().any(|b| b.command == "1..40" && b.end.is_some()) && b.last().is_some_and(|b| b.input.is_some())), 15);
+        // taller, shorter, taller again: each time the console repaints for its new size
+        for (cols, rows) in [(100, 45), (100, 25), (100, 45)] {
+            s.resize(cols, rows).unwrap();
+            thread::sleep(Duration::from_millis(400));
+        }
+        // the prompt is still right under the last line of output, and the cursor on it: no blank rows came between
+        assert!(look(&|b, t| {
+            let prompt = b.last().unwrap().prompt;
+            let cursor = t.end_line() - t.grid().rows() as u64 + t.grid().cursor().0 as u64;
+            t.grid().rows() == 45 && t.line_text(prompt - 1).as_deref() == Some("40") && cursor == prompt
+        }));
         s.write(b"exit\r").unwrap();
         until(|| s.exited().is_some(), 10);
     }

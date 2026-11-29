@@ -15,6 +15,11 @@ pub struct Block {
     pub cwd: Option<String>,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
+    /// The command cleared the screen while it ran: its output is shown from this line, the cleared screen's top.
+    pub wiped: Option<u64>,
+    /// The command drew as a full-screen program does on the main screen (a scroll region, the cursor above its output) from the screen
+    /// whose top was this line: it is shown as the live grid while it runs, and its last screen is its output when it ends.
+    pub screen: Option<u64>,
     screen_end: u64,
 }
 
@@ -27,8 +32,11 @@ impl Block {
         Some(self.ended_ms?.saturating_sub(self.started_ms?))
     }
 
+    /// The lines the output is shown from and to: from the last clear of the screen, or from the top of the screen a full-screen
+    /// program drew on, rather than where it began.
     pub fn output_lines(&self) -> Option<Range<u64>> {
-        Some(self.output?..self.end.unwrap_or(self.screen_end))
+        let from = self.output?.max(self.wiped.unwrap_or(0));
+        Some(self.screen.map_or(from, |s| s.min(from))..self.end.unwrap_or(self.screen_end))
     }
 }
 
@@ -56,11 +64,18 @@ impl Blocks {
                         cwd: None,
                         started_ms: None,
                         ended_ms: None,
+                        wiped: None,
+                        screen: None,
                         screen_end: term.end_line(),
                     });
                 }
-                // `clear` / `cls`: every block so far goes, the running `clear` itself included (its D is then ignored)
-                MarkKind::Cleared => self.list.clear(),
+                // `clear` / `cls`: every block so far goes, the running `clear` itself included (its D is then ignored); a command that
+                // clears its own screen as it runs (`clear` typed in an ssh session) keeps its block, which goes on from there
+                MarkKind::Cleared => {
+                    let keep = self.list.back().filter(|b| b.running() && !clears(&b.command)).cloned();
+                    self.list.clear();
+                    self.list.extend(keep);
+                }
                 kind => {
                     let Some(block) = self.list.back_mut().filter(|block| block.end.is_none())
                     else {
@@ -79,6 +94,11 @@ impl Blocks {
                             block.exit = exit;
                             block.ended_ms = Some(now_ms);
                         }
+                        MarkKind::Wiped if block.output.is_some() => block.wiped = Some(mark.line),
+                        MarkKind::Screen if block.output.is_some() => {
+                            block.screen.get_or_insert(mark.line);
+                        }
+                        MarkKind::Wiped | MarkKind::Screen => {}
                         MarkKind::Prompt | MarkKind::Cleared => unreachable!(),
                     }
                 }
@@ -113,6 +133,14 @@ impl Blocks {
     pub fn last(&self) -> Option<&Block> {
         self.list.back()
     }
+}
+
+/// Whether a command line is one that clears the screen itself (`clear`, `cls`, `Clear-Host`, `reset`, `tput clear`).
+fn clears(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let first = words.next().unwrap_or("").trim_matches('"').rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let first = first.strip_suffix(".exe").unwrap_or(&first);
+    matches!(first, "clear" | "cls" | "clear-host" | "reset") || (first == "tput" && words.next().is_some_and(|w| w == "clear" || w == "reset"))
 }
 
 fn command(term: &Term, input: Option<(u64, usize)>, end: u64) -> String {
@@ -282,6 +310,32 @@ mod tests {
         feed(&mut t, &mut b, b"\x1b]133;D;0\x07\x1b]133;A\x07$ ", 2);
         assert_eq!(b.list().len(), 1, "only the new prompt is left");
         assert_eq!(b.last().map(|b| b.prompt), Some(t.first_line()));
+    }
+    #[test]
+    fn a_command_that_clears_its_screen_as_it_runs_keeps_its_block() {
+        let mut t = Term::new(30, 6);
+        let mut b = Blocks::default();
+        feed(&mut t, &mut b, b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07a\r\n\x1b]133;D;0\x07", 0);
+        feed(&mut t, &mut b, b"\x1b]133;A\x07$ \x1b]133;B\x07ssh root@example.com\r\n\x1b]133;C\x07Welcome\r\nroot@example:~# clear\r\n", 1);
+        // what bash's `clear` sends, as the pseudo console passes it on
+        feed(&mut t, &mut b, b"\x1b[H\x1b[2J\x1b[3Jroot@example:~# ", 2);
+        assert_eq!(b.list().len(), 1, "the blocks before it went, as with `clear` at the prompt");
+        let ssh = b.last().unwrap();
+        assert!(ssh.running() && ssh.command == "ssh root@example.com");
+        assert_eq!(ssh.output_lines().map(|r| r.start), Some(t.first_line()), "its output goes on from the cleared screen");
+        assert_eq!(t.line_text(t.first_line()).as_deref(), Some("root@example:~#"));
+        assert!(clears("Clear-Host") && clears(r"C:\Windows\System32\cls") && clears("tput clear") && !clears("tput cols") && !clears("ssh clear"));
+    }
+    #[test]
+    fn a_screen_is_marked_once_and_its_output_is_the_screen_it_drew() {
+        let mut t = Term::new(30, 6);
+        let mut b = Blocks::default();
+        feed(&mut t, &mut b, b"old\r\n\x1b]133;A\x07$ \x1b]133;B\x07top\r\n\x1b]133;C\x07", 0);
+        feed(&mut t, &mut b, b"\x1b[1;1Htasks: 3\x1b[2;1Hcpu: 1%", 1);
+        feed(&mut t, &mut b, b"\x1b[1;1Htasks: 4", 2);
+        let top = b.last().unwrap();
+        assert_eq!((top.screen, top.output), (Some(0), Some(2)));
+        assert_eq!(top.output_lines().map(|r| r.start), Some(0), "from the screen's top, which it drew over");
     }
     #[test]
     fn multiline_command() {

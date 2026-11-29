@@ -349,6 +349,16 @@ impl Grid {
                 self.erase_line(1);
             }
             2 => {
+                // on the main screen the rows that have something on them go to the history first, as Windows Terminal and conhost
+                // do: a program that clears the screen (`clear` in an ssh session) must not blank the lines of the commands before it
+                if self.main.is_none() {
+                    let used = (0..self.rows).rev().find(|&r| self.active.cells[r].iter().any(|c| c.ch != ' ' || c.pen.bg != Color::Default));
+                    for _ in 0..used.map_or(0, |r| r + 1) {
+                        let line = self.active.cells.remove(0);
+                        self.scrolled.push(line);
+                        self.active.cells.push(vec![self.blank(); self.cols]);
+                    }
+                }
                 for r in 0..self.rows {
                     self.erase_range(r, 0, self.cols);
                 }
@@ -648,6 +658,21 @@ mod tests {
         let mut g = filled();
         g.erase_display(2);
         assert_eq!(text(&g), ["", "", ""]);
+    }
+    #[test]
+    fn ed_two_keeps_what_it_erases_in_the_history() {
+        let mut g = Grid::new(4, 4);
+        for ch in "abcdefgh".chars() {
+            g.print(ch);
+        }
+        g.erase_display(2);
+        let kept = g.take_scrolled_off();
+        assert_eq!(kept.iter().map(|l| l[0].ch).collect::<String>(), "ae", "the two rows with text, not the blank ones under them");
+        assert_eq!(text(&g), ["", "", "", ""]);
+        g.enter_alt_screen();
+        g.print('x');
+        g.erase_display(2);
+        assert!(g.take_scrolled_off().is_empty(), "the alternate screen has no history");
     }
     #[test]
     fn ed_three() {

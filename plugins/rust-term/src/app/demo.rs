@@ -32,7 +32,9 @@ impl Shell for FakeShell {
     }
     fn resize(&self, cols: u16, rows: u16) {
         self.rec.resizes.lock().unwrap_or_else(|e| e.into_inner()).push((cols, rows));
-        self.term.lock().unwrap_or_else(|e| e.into_inner()).resize(usize::from(cols), usize::from(rows));
+        let mut t = self.term.lock().unwrap_or_else(|e| e.into_inner());
+        t.asked(usize::from(cols), usize::from(rows));
+        t.resize(usize::from(cols), usize::from(rows));
     }
     fn exited(&self) -> Option<u32> {
         *self.rec.exit.lock().unwrap_or_else(|e| e.into_inner())

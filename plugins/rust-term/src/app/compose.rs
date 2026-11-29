@@ -466,7 +466,22 @@ impl Terminal {
         s.target() >= s.content() - s.view() - 2.0
     }
 
-    pub fn flow_wheel(&mut self, x: f32, y: f32, dy: f32, cx: &mut Cx) {
+    /// The wheel over the block view scrolls the blocks, the running one's output included; only a program that has the keys and asked
+    /// for mouse reports (Shift not held) gets it, as wheel buttons at the cell of its screen under the pointer, when the pointer is on
+    /// its output.
+    pub fn flow_wheel(&mut self, x: f32, y: f32, dy: f32, shift: bool, cx: &mut Cx) {
+        if self.program_mouse(shift)
+            && let Some((row, col)) = self.program_cell(x, y)
+        {
+            let sgr = self.tab().is_some_and(|t| t.term.lock().unwrap_or_else(|e| e.into_inner()).sgr_mouse());
+            let button = if dy > 0.0 { 64 } else { 65 };
+            if let (Some(bytes), Some(t)) = (input::mouse_report(button, true, false, input::Held { alt: cx.alt, ..input::Held::default() }, row, col, sgr), self.tab()) {
+                for _ in 0..dy.abs().ceil().max(1.0) as u32 {
+                    t.write(&bytes);
+                }
+            }
+            return;
+        }
         let (lh, now) = (self.geo.bcell.1, winrust_ui::anim::now_ms());
         if let Some(t) = self.tab_mut()
             && scroll::wheel(&mut t.flow.scroll, Some((x, y)), dy, lh, now)
@@ -474,6 +489,25 @@ impl Terminal {
             t.flow.follow = Self::at_end(&t.flow.scroll);
         }
         cx.invalidate();
+    }
+
+    /// The row and the column of the running program's screen under a point of the block view, when the point is on the output of
+    /// that program's block as the last frame drew it and the program has the keys. A line of it that went to the history is on no
+    /// row of the screen any more: `None`.
+    fn program_cell(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let t = self.tab().filter(|t| t.takeover)?;
+        let key = t.blocks.last().filter(|b| b.running())?.prompt;
+        let i = self.geo.keys.iter().position(|k| *k == key)?;
+        let area = self.geo.outs.get(i).copied().flatten()?;
+        let (cw, ch) = (self.geo.bcell.0.max(1.0), self.geo.bcell.1.max(1.0));
+        if x < area.r.x || x >= area.r.x + area.r.w || y < area.r.y || y >= area.r.y + area.lines as f32 * ch {
+            return None;
+        }
+        let line = area.first + ((y - area.r.y) / ch) as u64;
+        let term = t.term.lock().unwrap_or_else(|e| e.into_inner());
+        let (cols, rows) = (term.grid().cols(), term.grid().rows());
+        let row = line.checked_sub(term.end_line().saturating_sub(rows as u64))? as usize;
+        Some((row.min(rows - 1), (((x - area.r.x) / cw) as usize).min(cols - 1)))
     }
 
     pub fn flow_page(&mut self, d: i8, cx: &mut Cx) {

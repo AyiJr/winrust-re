@@ -21,6 +21,12 @@ pub enum MarkKind {
     Done(Option<i32>),
     /// ED 3 cleared the history here (not an OSC 133 mark).
     Cleared,
+    /// The running command cleared the screen (ED 2): what it showed before went to the history, and its output is shown from this
+    /// line, the top of the cleared screen (not an OSC 133 mark).
+    Wiped,
+    /// The running command draws as a full-screen program does without the alternate screen: it set a scroll region, or left the
+    /// cursor above the line its output began at. The line is the top of the screen then (not an OSC 133 mark).
+    Screen,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
@@ -49,6 +55,16 @@ pub struct Term {
     sgr_mouse: bool,
     focus_events: bool,
     cursor_shape: u8,
+    /// The line the running command's output began at (OSC 133 C), until the shell says it ended; and whether that output has been
+    /// marked as drawn like a screen already.
+    output_from: Option<u64>,
+    screen_sent: bool,
+    /// The sizes the pseudo console was last asked to take (the newest last): its repaint after a resize says which size it drew for.
+    asked: Vec<(usize, usize)>,
+    /// The pseudo console is repainting the screen after a resize, and whether that repaint has reached the bottom row yet: until it
+    /// has, the cursor passing above a command's output is the repaint's, not the command's.
+    repainting: bool,
+    repaint_bottom: bool,
 }
 impl Term {
     pub fn new(cols: usize, rows: usize) -> Self {
@@ -72,6 +88,11 @@ impl Term {
             sgr_mouse: false,
             focus_events: false,
             cursor_shape: 0,
+            output_from: None,
+            screen_sent: false,
+            asked: Vec::new(),
+            repainting: false,
+            repaint_bottom: false,
         }
     }
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -79,6 +100,59 @@ impl Term {
         parser.advance(self, bytes);
         self.parser = parser;
         self.drain_history();
+        self.check_screen();
+    }
+    /// The size the pseudo console is about to be given. Its repaint for that size (which begins with `CSI 8 ; rows ; cols t`) then
+    /// resizes the grid itself if it gets here first: drawn into the old size, a repaint for a taller screen scrolls blank rows into
+    /// the history and leaves the cursor under them.
+    pub fn asked(&mut self, cols: usize, rows: usize) {
+        let size = (cols.max(1), rows.max(1));
+        self.asked.retain(|s| *s != size);
+        self.asked.push(size);
+        if self.asked.len() > 8 {
+            self.asked.remove(0);
+        }
+    }
+    /// Where a chunk of output left the cursor: above the line the running command's output began at (on the main screen, outside a
+    /// repaint), the command draws as a screen does. It is looked at once a chunk is in, so that a program that only passes over those
+    /// rows (a progress bar drawn at the top, then the cursor put back) is not taken for one.
+    fn check_screen(&mut self) {
+        let Some(from) = self.output_from else { return };
+        if self.repainting {
+            if !self.repaint_bottom {
+                return;
+            }
+            self.repainting = false;
+        }
+        if self.scrolled_total + (self.grid.cursor().0 as u64) < from {
+            self.screen();
+        }
+    }
+    /// The running command draws as a screen: the blocks show it as the live grid until it ends.
+    fn screen(&mut self) {
+        if self.output_from.is_some() && !self.screen_sent && !self.grid.is_alt() {
+            self.screen_sent = true;
+            self.marks.push(Mark { kind: MarkKind::Screen, line: self.scrolled_total, col: 0 });
+        }
+    }
+    /// A repaint has reached the bottom row once the cursor has been on it.
+    fn note_row(&mut self) {
+        if self.repainting && self.grid.cursor().0 + 1 >= self.grid.rows() {
+            self.repaint_bottom = true;
+        }
+    }
+    /// `CSI 8 ; rows ; cols t` from the pseudo console: the repaint that follows is drawn for that size. A size it was asked for is taken
+    /// at once; one nobody asked for (a program asking to resize the window) is not.
+    fn repaint_for(&mut self, cols: usize, rows: usize) {
+        if !self.asked.contains(&(cols, rows)) {
+            return;
+        }
+        if (cols, rows) != (self.grid.cols(), self.grid.rows()) {
+            self.grid.resize(cols, rows);
+            self.drain_history();
+        }
+        self.repainting = true;
+        self.repaint_bottom = false;
     }
     fn drain_history(&mut self) {
         for line in self.grid.take_scrolled_off() {
@@ -179,8 +253,11 @@ impl Term {
         let parser = std::mem::replace(&mut self.parser, vte::Parser::new());
         let history = std::mem::take(&mut self.history);
         let (scrolled_total, links) = (self.scrolled_total, std::mem::take(&mut self.links));
+        // the command that sent it still runs, and the sizes the console was asked for still stand
+        let (output_from, screen_sent, asked) = (self.output_from, self.screen_sent, std::mem::take(&mut self.asked));
         *self = Self::new(cols, rows);
         (self.parser, self.history, self.scrolled_total, self.links) = (parser, history, scrolled_total, links);
+        (self.output_from, self.screen_sent, self.asked) = (output_from, screen_sent, asked);
     }
     fn modes(&mut self, params: &Params, enabled: bool) {
         for p in params {
@@ -376,7 +453,10 @@ impl Perform for Term {
             7 => self.bell = true,
             8 => self.grid.backspace(),
             9 => self.grid.tab(),
-            10..=12 => self.grid.linefeed(),
+            10..=12 => {
+                self.grid.linefeed();
+                self.note_row();
+            }
             13 => self.grid.carriage_return(),
             _ => (),
         }
@@ -439,7 +519,10 @@ impl Perform for Term {
                 self.grid.carriage_return();
             }
             'G' | '`' => self.grid.goto_col(n - 1),
-            'H' | 'f' => self.grid.goto(n - 1, number(second, 1) - 1),
+            'H' | 'f' => {
+                self.grid.goto(n - 1, number(second, 1) - 1);
+                self.note_row();
+            }
             'I' => {
                 for _ in 0..n.min(self.grid.cols()) {
                     self.grid.tab();
@@ -455,6 +538,12 @@ impl Perform for Term {
                     self.marks.push(Mark { kind: MarkKind::Cleared, line: self.scrolled_total + row as u64, col });
                 }
                 self.grid.erase_display(mode as u8);
+                if mode == 2 && !self.grid.is_alt() && self.output_from.is_some() {
+                    // what the command showed went to the history with the screen: its output goes on from the cleared screen's top
+                    self.drain_history();
+                    self.output_from = Some(self.scrolled_total);
+                    self.marks.push(Mark { kind: MarkKind::Wiped, line: self.scrolled_total, col: 0 });
+                }
             }
             'K' => self.grid.erase_line(first.map_or(0, |p| p[0]) as u8),
             'L' => self.grid.insert_lines(n),
@@ -463,7 +552,10 @@ impl Perform for Term {
             'S' => self.grid.scroll_up(n),
             'T' => self.grid.scroll_down(n),
             'X' => self.grid.erase_chars(n),
-            'd' => self.grid.goto_row(n - 1),
+            'd' => {
+                self.grid.goto_row(n - 1);
+                self.note_row();
+            }
             'g' => match first.map_or(0, |p| p[0]) {
                 0 => self.grid.clear_tab_stop(false),
                 3 => self.grid.clear_tab_stop(true),
@@ -473,6 +565,15 @@ impl Perform for Term {
                 let top = n - 1;
                 let bottom = number(second, self.grid.rows()) - 1;
                 self.grid.set_scroll_region(top, bottom);
+                // a region smaller than the screen is a screen's layout (a status line that stays while the rest scrolls)
+                if top < bottom && bottom < self.grid.rows() && (top > 0 || bottom + 1 < self.grid.rows()) {
+                    self.screen();
+                }
+            }
+            't' if first.map(|p| p[0]) == Some(8) => {
+                let rows = second.map_or(0, |p| usize::from(p[0]));
+                let cols = it.next().map_or(0, |p| usize::from(p[0]));
+                self.repaint_for(cols, rows);
             }
             's' if params.is_empty() || (params.len() == 1 && first == Some(&[0][..])) => {
                 self.grid.save_cursor()
@@ -562,11 +663,14 @@ impl Perform for Term {
                 if let Some(kind) = kind {
                     self.drain_history();
                     let (row, col) = self.grid.cursor();
-                    self.marks.push(Mark {
-                        kind,
-                        line: self.scrolled_total + row as u64,
-                        col,
-                    });
+                    let line = self.scrolled_total + row as u64;
+                    // where the command's output begins is what its drawing is measured against, until the shell says it ended
+                    match kind {
+                        MarkKind::Output => (self.output_from, self.screen_sent) = (Some(line), false),
+                        MarkKind::Prompt | MarkKind::Done(_) => self.output_from = None,
+                        _ => {}
+                    }
+                    self.marks.push(Mark { kind, line, col });
                 }
             }
             // ponytail: a program may not write the user's clipboard without a setting.
@@ -890,6 +994,76 @@ mod tests {
             2,
             "the line after the two scrolled off"
         );
+    }
+    /// The kinds of the marks a chunk of output made, in order.
+    fn kinds(t: &mut Term) -> Vec<MarkKind> {
+        t.take_marks().into_iter().map(|m| m.kind).collect()
+    }
+    #[test]
+    fn a_clear_while_a_command_runs_says_where_its_output_starts_again() {
+        let mut t = Term::new(20, 6);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ssh x\r\n\x1b]133;C\x07motd\r\nhost$ clear\r\n");
+        t.take_marks();
+        t.feed(b"\x1b[H\x1b[2Jhost$ ");
+        let m = t.take_marks();
+        assert_eq!(m.iter().map(|m| &m.kind).collect::<Vec<_>>(), [&MarkKind::Wiped]);
+        assert_eq!(m[0].line, 3, "the three rows with text went to the history; the screen starts after them");
+        assert_eq!(t.line_text(1).as_deref(), Some("motd"), "what the command showed is still there, above");
+        t.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b[H\x1b[2J");
+        assert!(!kinds(&mut t).contains(&MarkKind::Wiped), "a clear with no command running is the shell's own");
+    }
+    #[test]
+    fn the_cursor_left_above_the_output_is_a_screen_one_that_only_passes_over_it_is_not() {
+        let mut t = Term::new(20, 6);
+        t.feed(b"one\r\ntwo\r\n\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07");
+        t.take_marks();
+        // a progress line drawn at the top, then the cursor put back: one chunk
+        t.feed(b"\x1b7\x1b[1;1H[50%]\x1b8out\r\n");
+        assert!(kinds(&mut t).is_empty());
+        t.feed(b"\x1b[1;1Hmenu");
+        let m = t.take_marks();
+        assert_eq!((m[0].kind.clone(), m[0].line), (MarkKind::Screen, 0), "the screen's top, where the program draws from");
+        t.feed(b"\x1b[2;1Hmore");
+        assert!(kinds(&mut t).is_empty(), "once is enough");
+    }
+    #[test]
+    fn a_scroll_region_is_a_screen_and_the_whole_screen_is_not() {
+        let mut t = Term::new(20, 6);
+        // DECSTBM homes the cursor: a program that sets a region puts the cursor back where it writes
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07\x1b[r\x1b[1;6r\x1b[3;1H");
+        assert!(!kinds(&mut t).contains(&MarkKind::Screen), "a region as big as the screen is no layout");
+        t.feed(b"\x1b[1;5r\x1b[6;1H");
+        assert!(kinds(&mut t).contains(&MarkKind::Screen));
+        let mut t = Term::new(20, 6);
+        t.feed(b"\x1b[1;5r");
+        assert!(kinds(&mut t).is_empty(), "with no command running nothing is marked");
+    }
+    #[test]
+    fn a_repaint_for_a_size_that_was_asked_for_resizes_the_grid_before_it_is_drawn() {
+        let mut t = Term::new(10, 3);
+        t.feed(b"a\r\nb\r\nc");
+        t.asked(10, 5);
+        // the console's repaint for five rows comes before the window resized the grid
+        t.feed(b"\x1b[8;5;10t\x1b[Ha\r\nb\r\nc\r\n\r\n\x1b[3;2H");
+        assert_eq!((t.grid().rows(), t.first_line(), t.end_line()), (5, 0, 5), "nothing went to the history");
+        assert_eq!(t.grid().cursor(), (2, 1), "the cursor is after the last line, not under blank ones");
+        t.resize(10, 5);
+        assert_eq!(t.end_line(), 5, "the window's own resize after it changes nothing");
+        t.feed(b"\x1b[8;9;30t");
+        assert_eq!(t.grid().rows(), 5, "a size nobody asked for (a program's request) is not taken");
+    }
+    #[test]
+    fn a_repaint_in_pieces_is_not_taken_for_a_screen() {
+        let mut t = Term::new(10, 4);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07a\r\nb");
+        t.take_marks();
+        t.asked(10, 4);
+        t.feed(b"\x1b[8;4;10t\x1b[H$ x");
+        assert!(kinds(&mut t).is_empty(), "the repaint is on its way down: the cursor above the output is its own");
+        t.feed(b"\r\na\r\nb\r\n\x1b[3;2H");
+        assert!(kinds(&mut t).is_empty());
+        t.feed(b"\x1b[H");
+        assert_eq!(kinds(&mut t), [MarkKind::Screen], "after the repaint, the cursor above the output is the command's again");
     }
     #[test]
     #[ignore]
