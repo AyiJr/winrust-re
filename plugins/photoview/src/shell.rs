@@ -15,9 +15,7 @@ use windows_sys::Win32::{
     },
 };
 
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect()
-}
+use winrust_common::wide_os as wide;
 
 /// Makes `path` the desktop picture. While the bar's own desktops are in use (Explorer not running, more than one desktop) it is
 /// the current desktop's picture, and the user's wallpaper setting stays as it is (`winrust_common::deskwall`). Otherwise it is

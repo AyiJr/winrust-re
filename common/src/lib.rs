@@ -43,10 +43,49 @@ pub fn utf8_console() {
     }
 }
 
+/// `s` as a NUL-terminated UTF-16 string, for the W functions of Win32.
+#[must_use]
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// A path (or another OS string) as a NUL-terminated UTF-16 string.
+#[must_use]
+pub fn wide_os(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// A UTF-16 buffer up to its first NUL (all of it when there is none) as a String; what is not valid UTF-16 becomes U+FFFD.
+#[must_use]
+pub fn from_wide(w: &[u16]) -> String {
+    String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
+}
+
+/// `%ProgramData%\WinRust\<name>`: the settings every program of the machine shares. None without the variable.
+#[must_use]
+pub fn data_file(name: &str) -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join(name))
+}
+
+/// `%LOCALAPPDATA%\WinRust\<name>` (the temp folder in place of `%LOCALAPPDATA%` when there is no such variable).
+#[must_use]
+pub fn local_file(name: &str) -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("WinRust").join(name)
+}
+
+/// A file under Program Files (`rel` is its path in there, `rust-explorer\rust-explorer.exe`), if it is there: what the
+/// installer put in place.
+#[must_use]
+pub fn installed(rel: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os("ProgramFiles")?).join(rel);
+    p.is_file().then_some(p)
+}
+
 /// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
 pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
-    let rx = std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file());
+    let rx = installed(r"rust-explorer\rust-explorer.exe");
     let _ = match rx {
         Some(rx) => Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn(),
         None => Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(),
@@ -103,7 +142,7 @@ impl Lang {
 static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `Lang`
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("lang.txt"))
+    data_file("lang.txt")
 }
 
 /// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.

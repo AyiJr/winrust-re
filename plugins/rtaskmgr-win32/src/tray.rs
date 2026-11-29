@@ -34,9 +34,7 @@ pub const CALLBACK: UINT = WM_APP + 60;
 const MOD_CONTROL_ALT: UINT = 0x0002 | 0x0001; // MOD_CONTROL | MOD_ALT
 const HOTKEY_ID: i32 = 1;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide;
 
 /// What the helper window's procedure knows: the window to tell, the menu, the "taskbar was made again" message.
 struct Shared {

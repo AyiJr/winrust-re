@@ -1,7 +1,6 @@
 //! The pictures of one folder in natural order (`img2` before `img10`), the one shown, and a deletion that can still be taken
 //! back: a picture is hidden from the list first and goes to the Recycle Bin only when the viewer commits it.
 use std::{
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -39,13 +38,11 @@ unsafe extern "system" {
     fn StrCmpLogicalW(a: *const u16, b: *const u16) -> i32;
 }
 
-fn wide(p: &std::ffi::OsStr) -> Vec<u16> {
-    p.encode_wide().chain([0]).collect()
-}
+use winrust_common::wide_os as wide;
 
 /// Explorer's order: digits compare as numbers, case does not matter.
 fn natural(a: &str, b: &str) -> std::cmp::Ordering {
-    let (a, b) = (wide(a.as_ref()), wide(b.as_ref()));
+    let (a, b) = (wide(a), wide(b));
     // SAFETY: both strings are NUL-terminated and live for the call.
     unsafe { StrCmpLogicalW(a.as_ptr(), b.as_ptr()).cmp(&0) }
 }

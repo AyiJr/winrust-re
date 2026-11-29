@@ -106,7 +106,7 @@ fn autostart() -> Vec<String> {
     v
 }
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+use winrust_common::wide;
 
 fn dir() -> PathBuf { std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default() }
 

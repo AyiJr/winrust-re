@@ -14,9 +14,7 @@ use windows_sys::Win32::{
     System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
 };
 
-fn utf16(s: &[u16]) -> String {
-    String::from_utf16_lossy(&s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())])
-}
+use winrust_common::from_wide as utf16;
 
 // ---- proxy (the per-user WinINet settings every browser and the system read) ----
 

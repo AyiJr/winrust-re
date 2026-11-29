@@ -192,7 +192,7 @@ unsafe extern "system" {
 }
 
 pub(crate) fn path() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("WinRust").join("topbar-hidden-windows.txt")
+    winrust_common::local_file("topbar-hidden-windows.txt")
 }
 
 /// The session this process runs in (window handles are only meaningful there).

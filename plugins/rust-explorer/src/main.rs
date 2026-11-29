@@ -560,7 +560,7 @@ fn start_target() -> (PathBuf, Option<String>) {
 
 
 
-fn w(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+use winrust_common::wide as w;
 
 fn put(h: HWND, msg: u32, wp: usize, lp: isize) -> isize { unsafe { SendMessageW(h, msg, wp, lp) } }
 
@@ -818,7 +818,7 @@ fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
 
 /// Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 mod sh {
-    use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::PathBuf};
+    use std::{ffi::c_void, path::PathBuf};
     use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
     #[derive(Clone, Copy)]
@@ -836,7 +836,7 @@ mod sh {
 
     pub fn init() { unsafe { let _ = OleInitialize(None); } }
 
-    fn wide(p: &PathBuf) -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() }
+    use winrust_common::wide_os as wide;
 
     /// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
     pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {

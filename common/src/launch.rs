@@ -95,7 +95,7 @@ fn as_session_user(cmdline: &str) -> bool {
         },
     };
     const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    use crate::wide;
     // SAFETY: plain Win32 calls; every handle opened here is closed, the buffers outlive the calls that use them.
     unsafe {
         let mut mine = 0u32;
@@ -165,7 +165,7 @@ fn as_session_user(cmdline: &str) -> bool {
 fn shell_execute(target: &str) -> bool {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_SHOWNORMAL};
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    use crate::wide;
     let (verb, file) = (wide("open"), wide(target));
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize > 32 }
 }

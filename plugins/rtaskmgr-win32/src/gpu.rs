@@ -4,9 +4,7 @@ use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryW};
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Adapter {

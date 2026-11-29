@@ -109,7 +109,7 @@ impl Choice {
         Choice { file, cur: AtomicU8::new(u8::MAX), at: AtomicU64::new(0) }
     }
     fn path(&self) -> Option<PathBuf> {
-        std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join(self.file))
+        crate::data_file(self.file)
     }
     /// The index `parse` makes of the file's text.
     fn get(&self, parse: impl Fn(&str) -> usize) -> usize {
@@ -245,7 +245,7 @@ static CUR: AtomicU8 = AtomicU8::new(u8::MAX); // index into ALL; MAX = not read
 static READ_AT: AtomicU64 = AtomicU64::new(0); // when the file was last read, ms since the epoch
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("style.txt"))
+    crate::data_file("style.txt")
 }
 
 fn now_ms() -> u64 {
@@ -286,7 +286,7 @@ pub fn set_style(s: Style) {
 }
 
 fn autohide_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("autohide.txt"))
+    crate::data_file("autohide.txt")
 }
 
 /// The bar hides when the pointer is away and comes back at the screen edge (off unless the file says 1). Re-read once a second.
@@ -311,7 +311,7 @@ pub fn set_autohide(on: bool) {
 }
 
 fn left_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("align-left.txt"))
+    crate::data_file("align-left.txt")
 }
 
 static LEFT: AtomicU8 = AtomicU8::new(0);
@@ -336,7 +336,7 @@ pub fn set_align_left(on: bool) {
 }
 
 fn start_left_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("start-left.txt"))
+    crate::data_file("start-left.txt")
 }
 
 static START_LEFT: AtomicU8 = AtomicU8::new(0);
@@ -387,7 +387,7 @@ impl Side {
 }
 
 fn side_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("side.txt"))
+    crate::data_file("side.txt")
 }
 
 static SIDE: AtomicU8 = AtomicU8::new(0);
@@ -690,7 +690,7 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
 pub const COLOR_NAMES: [&str; 7] = ["bg", "line", "hover", "active", "accent", "text", "dim"];
 
 fn colors_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("colors.txt"))
+    crate::data_file("colors.txt")
 }
 
 static COLORS: std::sync::Mutex<[u32; 7]> = std::sync::Mutex::new([u32::MAX; 7]); // COLORREF, u32::MAX = the style's own
@@ -750,7 +750,7 @@ fn save_colors(c: [u32; 7]) {
 }
 
 fn opacity_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("bar-opacity.txt"))
+    crate::data_file("bar-opacity.txt")
 }
 
 static OPACITY: AtomicU8 = AtomicU8::new(85);
@@ -814,7 +814,7 @@ impl Theme {
 }
 
 fn themes_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("themes.txt"))
+    crate::data_file("themes.txt")
 }
 
 /// The saved templates, oldest first.
@@ -1056,7 +1056,7 @@ mod tests {
 
     #[test]
     fn the_broadcast_text_is_recognised() {
-        let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        use crate::wide as w;
         // SAFETY: NUL-terminated buffers that live for the call
         unsafe {
             assert!(is_color_change(w("ImmersiveColorSet").as_ptr() as isize));
@@ -1091,7 +1091,7 @@ mod tests {
 }
 
 fn size_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("bar-size.txt"))
+    crate::data_file("bar-size.txt")
 }
 
 static SIZE: AtomicU8 = AtomicU8::new(1);
@@ -1117,7 +1117,7 @@ pub fn set_bar_size(v: u8) {
 }
 
 fn mon_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("alttab-monitor.txt"))
+    crate::data_file("alttab-monitor.txt")
 }
 
 static MON: AtomicU8 = AtomicU8::new(0);

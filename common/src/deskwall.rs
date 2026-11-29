@@ -21,9 +21,7 @@ pub const MSG: &str = "WinRustDeskWallpaper";
 /// The `dwData` of the photo viewer's WM_COPYDATA to the bar ("WRDW"); the data is the picture's path in UTF-16.
 pub const OFFER: usize = 0x5752_4457;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use crate::wide;
 
 /// The message's number in this session.
 #[must_use]
@@ -35,7 +33,7 @@ pub fn msg() -> u32 {
 /// `%LOCALAPPDATA%\WinRust\desk-wallpaper.txt`: the BMP the desktop window draws now.
 #[must_use]
 pub fn file() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("WinRust").join("desk-wallpaper.txt")
+    crate::local_file("desk-wallpaper.txt")
 }
 
 /// The BMP named in a text of [`file`] (its first line), None for the main background.

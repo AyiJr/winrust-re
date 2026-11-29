@@ -125,9 +125,7 @@ pub(crate) fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Host) -> R) -> Option<R> {
     })
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use winrust_common::wide;
 
 fn whwnd(h: HWND) -> windows::Win32::Foundation::HWND {
     windows::Win32::Foundation::HWND(h.cast())

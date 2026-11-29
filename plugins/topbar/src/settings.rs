@@ -78,7 +78,7 @@ fn reg_dword(path: &str, name: &str) -> Option<u32> {
 /// %ProgramData%\WinRust\alt-space.txt: `0` leaves Alt+Space to the program in front (and to rs-launcher's own hotkey), anything
 /// else, or no file, lets the bar's hook open its search with it. Read again at most once a second: the hook asks on each Alt+Space.
 fn alt_space_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("alt-space.txt"))
+    winrust_common::data_file("alt-space.txt")
 }
 
 static ALT_SPACE_ON: AtomicU8 = AtomicU8::new(0); // 0 not read yet, 1 on, 2 off
@@ -193,7 +193,7 @@ unsafe fn restart_bar() {
 
 /// "Remove every plugin": the installer's own rollback, which asks for UAC.
 unsafe fn remove_plugins() {
-    let exe = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"WinRust\WinRust.exe")).filter(|p| p.is_file());
+    let exe = winrust_common::installed(r"WinRust\WinRust.exe");
     match exe {
         Some(exe) => {
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide("rollback --yes").as_ptr(), null(), SW_SHOWNORMAL);

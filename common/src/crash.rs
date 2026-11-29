@@ -63,8 +63,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// Where the log is: `%LOCALAPPDATA%\WinRust\crash.log` (the temp folder when there is no such variable).
 #[must_use]
 pub fn log_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join("WinRust").join("crash.log")
+    crate::local_file("crash.log")
 }
 
 /// Makes the panic hook of this program: call it first thing in `main`, with the program's name (`"topbar"`). The hook that was

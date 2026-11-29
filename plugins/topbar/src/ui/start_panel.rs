@@ -469,7 +469,7 @@ impl StartPanel {
     pub fn new(side: Side, bar: f32, desks: Vec<Desk>, can_add_desk: bool, on_desk: impl Fn(DeskPick) + 'static) -> Self {
         let data = Data { tabs: Tabs::load(), apps: None, recent: apps::recent(60), user: apps::user(), desks, can_add_desk, on_desk: Rc::new(on_desk) };
         let mut p = Self::with_data(data, side, bar);
-        p.term = std::env::var_os("ProgramFiles").map(|pf| std::path::PathBuf::from(pf).join(r"rs-term\rs-term.exe")).filter(|p| p.is_file());
+        p.term = winrust_common::installed(r"rs-term\rs-term.exe");
         p
     }
 

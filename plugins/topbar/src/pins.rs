@@ -281,8 +281,7 @@ pub(crate) unsafe fn load_pins() {
     }
     // once: a File Explorer button for the installed file manager (the marker keeps an unpinned one gone)
     let marker = appdata_file("topbar-explorer-pin.txt");
-    let rx = std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe"));
-    if let Some(rx) = rx.filter(|rx| rx.is_file() && !marker.exists()) {
+    if let Some(rx) = winrust_common::installed(r"rust-explorer\rust-explorer.exe").filter(|_| !marker.exists()) {
         pin_exe(&rx.to_string_lossy(), "");
         let _ = std::fs::write(marker, "1");
     }

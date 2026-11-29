@@ -135,14 +135,11 @@ pub(crate) unsafe fn open(path: &[u16]) {
     }
 }
 
-/// A UTF-16 buffer up to its first NUL, as a String.
-pub(crate) fn wstr_of(w: &[u16]) -> String {
-    String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
-}
+pub(crate) use winrust_common::from_wide as wstr_of;
 
 /// The junk remover (purge, installed on request): lists what it would delete and asks for YES in its own elevated console.
 pub(crate) fn purge_installed() -> bool {
-    std::env::var_os("ProgramFiles").is_some_and(|pf| PathBuf::from(pf).join(r"purge\purge.exe").is_file())
+    winrust_common::installed(r"purge\purge.exe").is_some()
 }
 
 pub(crate) unsafe fn open_purge() {
@@ -154,8 +151,7 @@ pub(crate) unsafe fn open_purge() {
 
 /// WinRust's terminal, once the installer has put it in Program Files: the menus offer it only then.
 pub(crate) fn terminal_exe() -> Option<PathBuf> {
-    let exe = PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"rs-term\rs-term.exe");
-    exe.is_file().then_some(exe)
+    winrust_common::installed(r"rs-term\rs-term.exe")
 }
 
 /// WinRust Disk, or the copy still installed under its old name until the next update moves it (`winrust_common::disk`).

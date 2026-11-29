@@ -32,9 +32,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-pub(crate) fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+pub(crate) use winrust_common::wide;
 
 /// A text in all languages (ru, en, ja, pt, zh) for static tables: `.get()` picks the current one.
 #[derive(Clone, Copy)]

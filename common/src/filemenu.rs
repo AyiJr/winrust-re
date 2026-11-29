@@ -854,7 +854,7 @@ mod tests {
                 self.subs.len() as u32
             }
         }
-        let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        use crate::wide as w;
         // SAFETY: Win32 calls on menus and a bitmap this test makes and destroys.
         unsafe {
             let (m, sub) = (CreatePopupMenu(), CreatePopupMenu());

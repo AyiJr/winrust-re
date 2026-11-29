@@ -21,9 +21,7 @@ fn is_kernel_network(g: &GUID) -> bool {
     (g.data1, g.data2, g.data3, g.data4) == (KERNEL_NETWORK.data1, KERNEL_NETWORK.data2, KERNEL_NETWORK.data3, KERNEL_NETWORK.data4)
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide;
 
 /// Буфер EVENT_TRACE_PROPERTIES + имя сессии сразу за структурой (так требует ETW).
 fn props_buffer(name: &[u16]) -> Vec<u64> {

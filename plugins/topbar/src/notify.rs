@@ -908,9 +908,7 @@ fn read_app_name(exe: &str) -> String {
 // ---------------------------------------------------------------------------------------------------------------------
 // what a click does
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use winrust_common::wide;
 
 fn shell(verb: &str, file: &str, args: Option<&str>) {
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};

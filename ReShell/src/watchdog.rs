@@ -10,9 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
 const MAX_RESTARTS: u32 = 3;
 const STABLE_CHECKS: u32 = 12; // ~60 s of a running bar: it was a one-off crash, the tries start over
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use winrust_common::wide;
 
 /// Broken = no bar, and a taskbar that exists but is hidden.
 fn broken(bar_up: bool, tray_present: bool, tray_visible: bool) -> bool {
