@@ -1172,6 +1172,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             InvalidateRect(h, ptr::null(), 1);
             return 0;
         }
+        if m == winrust_common::deskwall::msg() {
+            // the bar went to one of its own desktops (or changed one's picture): draw what it named, or the main background
+            use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow};
+            reload_wall();
+            RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            return 0;
+        }
         if m == winrust_common::filemenu::act_msg() { // what the bar's menu for files chose
             shellmenu::act(h, wp, lp);
             return 0;
@@ -1185,6 +1192,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let inst = GetModuleHandleW(ptr::null());
                 // the bar may run elevated, we do not: what its menu for files chose must not be dropped (UIPI)
                 ChangeWindowMessageFilterEx(h, winrust_common::filemenu::act_msg(), MSGFLT_ALLOW, ptr::null_mut());
+                ChangeWindowMessageFilterEx(h, winrust_common::deskwall::msg(), MSGFLT_ALLOW, ptr::null_mut()); // the bar's desktops' pictures
                 let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                 put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
                 let mut fi: SHFILEINFOW = std::mem::zeroed();

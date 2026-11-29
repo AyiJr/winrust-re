@@ -2,7 +2,14 @@ use super::*;
 use winrust_common::deskmenu::{self, Cmd, IconSize, Request, Sort};
 
 const CLR_NONE: isize = 0xFFFF_FFFF; // list background / text background: let the parent's wallpaper show through
-thread_local! { static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; } // (HBITMAP, w, h)
+thread_local! {
+    static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; // (HBITMAP, w, h)
+    /// The pictures laid out for the monitors lately (the file, its time and size, the layout; the bitmap), the newest last: going
+    /// back to a desktop of the bar's own draws its picture at once.
+    static WALLS: std::cell::RefCell<Vec<(String, isize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// How many laid-out pictures are kept (each is the size of every monitor together).
+const WALLS_KEPT: usize = 3;
 /// The virtual screen (every monitor): x, y, width, height. The desktop window covers it so each monitor gets its wallpaper.
 pub(crate) fn virt() -> (i32, i32, i32, i32) {
     unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) }
@@ -14,11 +21,34 @@ pub(crate) fn place_desk_list(list: HWND) {
     let (_, _, vw, vh) = virt();
     unsafe { MoveWindow(list, 0, 0, vw, vh, 1) };
 }
-/// Renders the wallpaper for the current monitor layout (at start and when monitors change), freeing the old one.
+/// Renders the wallpaper for the current monitor layout (at start, when monitors change, when the main background changes and when
+/// the bar goes to one of its own desktops): that desktop's picture if the bar named one (`winrust_common::deskwall`), else the main
+/// background. A picture laid out lately is taken from `WALLS`; the oldest one beyond `WALLS_KEPT` is freed.
 pub(crate) fn reload_wall() {
     let (vx, vy, cw, ch) = virt();
-    let old = WALL.replace((wall::load(vx, vy, cw, ch), cw, ch)).0;
-    if old != 0 { unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(old as _) }; }
+    let Some(path) = winrust_common::deskwall::read().or_else(wall::main_bmp) else {
+        WALL.set((0, cw, ch));
+        return;
+    };
+    let key = wall::key(&path, (vx, vy, cw, ch));
+    let bmp = WALLS.with_borrow_mut(|kept| {
+        if let Some(i) = kept.iter().position(|k| k.0 == key) {
+            let k = kept.remove(i);
+            kept.push(k);
+        } else {
+            let b = wall::load(&path, vx, vy, cw, ch);
+            if b == 0 {
+                return 0;
+            }
+            kept.push((key, b));
+            while kept.len() > WALLS_KEPT {
+                let (_, old) = kept.remove(0);
+                unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(old as _) };
+            }
+        }
+        kept.last().map_or(0, |k| k.1)
+    });
+    WALL.set((bmp, cw, ch));
 }
 /// The wallpaper changed (Settings, the Photo viewer): rs-shell, which owns the conversion, makes the new BMP off the UI
 /// thread (a second or two), then the window paints it (WM_WALL). Without rs-shell next to us nothing changes, as before.
@@ -246,11 +276,20 @@ mod view_tests {
 pub(crate) mod wall {
     use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::{IMAGE_BITMAP, LR_LOADFROMFILE, LoadImageW}};
 
-    /// The part of a bw x bh picture that "fill" shows on a cw x ch screen: centered, cropped to the screen's aspect.
-    /// (x, y, w, h) in the picture.
-    pub fn fill_src(bw: i32, bh: i32, cw: i32, ch: i32) -> (i32, i32, i32, i32) {
-        let (sw, sh) = if bw as i64 * ch as i64 > bh as i64 * cw as i64 { (bh * cw / ch.max(1), bh) } else { (bw, bw * ch / cw.max(1)) };
-        ((bw - sw) / 2, (bh - sh) / 2, sw, sh)
+    pub use winrust_common::deskwall::fill_src;
+
+    /// The main background as rs-shell converts it: `%LOCALAPPDATA%\rs-shell\wallpaper.bmp`, if there is one.
+    pub fn main_bmp() -> Option<std::path::PathBuf> {
+        let p = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"rs-shell\wallpaper.bmp");
+        p.is_file().then_some(p)
+    }
+
+    /// What tells one laid-out picture from another: the file, when it was written and how big it is (rs-shell writes the main
+    /// background's BMP over the old one), and the monitors' layout it was laid out for.
+    pub fn key(path: &std::path::Path, layout: (i32, i32, i32, i32)) -> String {
+        let m = std::fs::metadata(path).ok();
+        let t = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        format!("{}|{t}|{}|{layout:?}", path.display(), m.map_or(0, |m| m.len()))
     }
 
     /// Every monitor's rectangle, relative to the virtual screen's top-left (vx, vy).
@@ -264,11 +303,10 @@ pub(crate) mod wall {
         v.iter().map(|r| RECT { left: r.left - vx, top: r.top - vy, right: r.right - vx, bottom: r.bottom - vy }).collect()
     }
 
-    /// The BMP for the whole virtual screen (vx, vy, cw x ch): scaled with "fill" onto each monitor on its own, so a second
-    /// monitor of another size or aspect gets a whole picture too. 0 = no wallpaper file.
-    pub fn load(vx: i32, vy: i32, cw: i32, ch: i32) -> isize {
-        let Ok(base) = std::env::var("LOCALAPPDATA") else { return 0 };
-        let path: Vec<u16> = format!(r"{base}\rs-shell\wallpaper.bmp").encode_utf16().chain([0]).collect();
+    /// The BMP `file` for the whole virtual screen (vx, vy, cw x ch): scaled with "fill" onto each monitor on its own, so a
+    /// second monitor of another size or aspect gets a whole picture too. 0 = no such file.
+    pub fn load(file: &std::path::Path, vx: i32, vy: i32, cw: i32, ch: i32) -> isize {
+        let path: Vec<u16> = file.to_string_lossy().encode_utf16().chain([0]).collect();
         unsafe {
             let src = LoadImageW(std::ptr::null_mut(), path.as_ptr(), IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
             if src.is_null() { return 0; }
@@ -296,11 +334,15 @@ pub(crate) mod wall {
     #[cfg(test)]
     mod tests {
         #[test]
-        fn fill_crops_to_the_screen_aspect() {
-            assert_eq!(super::fill_src(1920, 1080, 1920, 1080), (0, 0, 1920, 1080));
-            assert_eq!(super::fill_src(1920, 1080, 1080, 1080), (420, 0, 1080, 1080)); // square screen: the sides go
-            assert_eq!(super::fill_src(1920, 1080, 2560, 1080), (0, 135, 1920, 810)); // ultrawide: top and bottom go
-            assert_eq!(super::fill_src(100, 100, 0, 0).2, 100); // no division by zero
+        fn a_picture_laid_out_for_other_monitors_or_rewritten_is_another_picture() {
+            let p = std::env::temp_dir().join("rx-wall-key-test.bmp");
+            let _ = std::fs::write(&p, [1u8; 10]);
+            let a = super::key(&p, (0, 0, 2560, 1440));
+            assert_eq!(a, super::key(&p, (0, 0, 2560, 1440)));
+            assert_ne!(a, super::key(&p, (-1920, 0, 4480, 1440)), "the monitors changed");
+            let _ = std::fs::write(&p, [1u8; 20]);
+            assert_ne!(a, super::key(&p, (0, 0, 2560, 1440)), "the file was written again");
+            let _ = std::fs::remove_file(&p);
         }
     }
 

@@ -8,7 +8,8 @@
 //! task meets with an elevated window). The windows and the desktop are gone when it ends.
 //!
 //! `desks_probe::switch_live` runs the bar's own switching (`desks_win`) against the same windows: switch away and back, a window
-//! moved to another desktop, a desktop deleted, and the safety record shown again as `--restore` does after a crash. It works on
+//! moved to another desktop, a desktop deleted, the bar restarting (its windows stay hidden on their desktops), a record that does
+//! not fit the desktops (shown), and everything shown as `--restore --show-hidden` and Explorer's return do. It works on
 //! a scratch `%APPDATA%` and `%LOCALAPPDATA%`, so the user's desktops file and record are never read or written, and it never
 //! gives the focus (that path may press Alt, which would reach the user's own desktop).
 use std::time::{Duration, Instant};
@@ -44,6 +45,15 @@ fn dir() -> PathBuf {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == winrust_common::deskwall::msg() {
+        // the stand-in for rust-explorer's desktop window: what the bar told it to draw, one line per message
+        use std::io::Write;
+        let shown = winrust_common::deskwall::read().map_or_else(|| "main".to_string(), |p| p.display().to_string());
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir().join("wall-msgs.txt")) {
+            let _ = writeln!(f, "{shown}");
+        }
+        return 0;
+    }
     if m == HANG {
         Sleep(4000); // the thread stops answering, as a hung app does
         return 0;
@@ -112,6 +122,18 @@ fn host() {
             pump_until_gone(&m2, Duration::from_secs(90));
         });
         out.push(("hung", rx.recv().unwrap_or(0) as HWND));
+        // a stand-in for rust-explorer's desktop window ("Progman" titled "rs-desktop"), on this desktop only
+        let pm = wide("Progman");
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: pm.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), wide("rs-desktop").as_ptr(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        // a stand-in for a Store app's frame (the class ApplicationFrameHost gives its windows), maximized: the bar parks it
+        let af = wide("ApplicationFrameWindow");
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(null()), lpszClassName: af.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        let store = CreateWindowExW(0, af.as_ptr(), wide("probe store").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 150, 500, 400, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        ShowWindow(store, SW_MAXIMIZE);
+        out.push(("store", store));
         let text: String = out.iter().map(|(n, h)| format!("{n} {}\n", *h as isize)).collect();
         let _ = std::fs::write(d.join("host.tmp"), text);
         let _ = std::fs::rename(d.join("host.tmp"), d.join("host.txt"));
@@ -301,12 +323,12 @@ unsafe fn live(wins: &[(String, isize)]) {
     let managed: Vec<HWND> = wins.iter().filter(|w| matches!(w.0.as_str(), "normal" | "maximized" | "minimized" | "more" | "hung")).map(|w| w.1 as HWND).collect();
     let visible = |v: &[HWND]| v.iter().filter(|&&w| IsWindowVisible(w) != 0).count();
     let settle = || Sleep(150);
-    let record = || desks_safe::parse(&std::fs::read_to_string(desks_safe::path()).unwrap_or_default()).len();
+    let record = || desks_safe::read().wins.len();
     crate::EXPLORER_UP.store(false, std::sync::atomic::Ordering::Relaxed);
     desks_win::sync();
     let before = z_order(&managed);
     println!("live: {} managed windows seen on desktop 1: {}", managed.len(), desks_win::with(|m| m.on(0).len()));
-    assert_eq!(desks_win::with(|m| m.on(0).len()), managed.len());
+    assert_eq!(desks_win::with(|m| m.on(0).len()), managed.len() + 1, "and the Store frame stand-in");
 
     // a new desktop: everything managed leaves, with the popup its owner owns; the topmost and the tool window stay
     assert!(desks_win::create_and_go());
@@ -314,11 +336,21 @@ unsafe fn live(wins: &[(String, isize)]) {
     let (left, owned, kept) = (visible(&managed), IsWindowVisible(h("owned")), IsWindowVisible(h("topmost")) + IsWindowVisible(h("tool")));
     println!("live: after Win+Ctrl+D: {left} managed visible, owned popup visible {owned}, topmost + tool visible {kept}; record holds {}", record());
     assert_eq!((left, owned, kept), (0, 0, 2));
-    assert_eq!(record(), managed.len() + 1, "every hidden window, the owned popup too, is in the record");
+    assert_eq!(record(), managed.len() + 2, "every hidden window, the owned popup and the parked frame too, is in the record");
+    let store = h("store");
+    let listed = |w: HWND| {
+        let mut v: Vec<HWND> = Vec::new();
+        EnumWindows(Some(crate::collect), &mut v as *mut _ as LPARAM);
+        v.contains(&w)
+    };
+    println!("live: the Store frame stand-in is parked: minimized {}, still visible to Windows {}, in the bar's lists {}", IsIconic(store), IsWindowVisible(store), listed(store));
+    assert!(IsIconic(store) != 0 && IsWindowVisible(store) != 0 && !listed(store));
 
     // back: all of them, in their z-order, minimized and maximized as they were
     assert!(desks_win::switch(0));
     settle();
+    println!("live: the Store frame back: minimized {}, maximized {}, in the bar's lists {}", IsIconic(store), IsZoomed(store), listed(store));
+    assert!(IsIconic(store) == 0 && IsZoomed(store) != 0 && listed(store));
     println!(
         "live: back on desktop 1: {} managed visible, owned popup visible {}, z-order kept {}, {} / {}, record holds {}",
         visible(&managed),
@@ -354,25 +386,101 @@ unsafe fn live(wins: &[(String, isize)]) {
     settle();
     assert_eq!(visible(&managed), 0, "desktop 2 is empty now");
 
-    // the bar dies here: what `--restore` (or the next start) does brings every hidden window back
+    // the bar is updated or crashes and starts again: the windows stay hidden and go back onto desktop 1, the owned popup with
+    // 'normal'; the current desktop is still desktop 2
+    desks_win::forget();
+    desks_win::adopt_at_start();
+    settle();
+    let (cur, on_1) = desks_win::with(|m| (m.cur, m.on(0).len()));
+    println!("live: restarted bar: {} managed visible, current desktop {}, {on_1} windows taken back onto desktop 1, record holds {}", visible(&managed), cur + 1, record());
+    assert_eq!((visible(&managed), cur, on_1), (0, 1, managed.len() + 1), "the parked frame is taken back too");
+    assert!(IsIconic(store) != 0 && desks_win::elsewhere(store), "and stays parked");
+    assert!(desks_win::switch(0));
+    settle();
+    assert!(IsIconic(store) == 0 && IsZoomed(store) != 0);
+    println!("live: back on desktop 1 after the restart: {} managed visible, owned popup visible {}", visible(&managed), IsWindowVisible(h("owned")));
+    assert_eq!(visible(&managed), managed.len());
+    assert!(IsWindowVisible(h("owned")) != 0);
+
+    // a record that does not fit the desktops (here: 'maximized' on a desktop that does not exist) is shown, never left hidden
+    assert!(desks_win::switch(1));
+    settle();
+    let mut r = desks_safe::read();
+    r.wins.iter_mut().filter(|e| e.id.hwnd == h("maximized") as isize).for_each(|e| e.desk = 99);
+    assert!(desks_safe::put(&r));
+    desks_win::forget();
+    desks_win::adopt_at_start();
+    settle();
+    println!("live: restarted with a desktop that is gone: 'maximized' visible {} (zoomed {}), the others visible {}", IsWindowVisible(h("maximized")), IsZoomed(h("maximized")), visible(&managed) - 1);
+    assert_eq!((IsWindowVisible(h("maximized")), visible(&managed)), (1, 1));
+
+    // Explorer comes back and stays, or the bar is closed from its menu: everything is shown
+    desks_win::show_everything();
+    settle();
+    println!("live: Explorer back / bar closed: {} managed visible, the Store frame minimized {}, record holds {}", visible(&managed), IsIconic(store), record());
+    assert_eq!(IsIconic(store), 0);
+    assert_eq!((visible(&managed), record()), (managed.len(), 0));
+
+    // uninstalled while windows are hidden: `--restore --show-hidden` (another process: only the record) shows them all
+    desks_win::sync();
+    assert!(desks_win::switch(0)); // everything is on desktop 2 since it was shown there: going to desktop 1 hides it all
+    settle();
+    assert_eq!(visible(&managed), 0);
     let shown = desks_safe::restore_all();
     settle();
-    println!("live: restore_all after a 'crash': asked {shown} windows, {} managed visible, record holds {}", visible(&managed), record());
+    println!("live: uninstall (--restore --show-hidden): asked {shown} windows, {} managed visible, the Store frame restored {} maximized {}, record holds {}", visible(&managed), IsIconic(store) == 0, IsZoomed(store), record());
+    assert!(IsIconic(store) == 0 && IsZoomed(store) != 0);
     assert_eq!(visible(&managed), managed.len());
     assert_eq!(record(), 0);
 
-    // a fresh model again (the bar restarted): deleting the current desktop brings its neighbour's windows
+    // deleting the current desktop brings its neighbour's windows (the model, which still counts them hidden, is told they are back)
     desks_win::with(|m| m.all_shown());
     desks_win::sync();
-    assert!(desks_win::switch(0));
+    assert!(desks_win::switch(1));
     settle();
     let hidden_now = managed.len() - visible(&managed);
-    assert!(desks_win::remove(0));
+    assert!(desks_win::remove(1));
     settle();
-    println!("live: desktop 1 deleted while current ({hidden_now} windows were on desktop 2): {} managed visible, desktops left {}", visible(&managed), desks_win::with(|m| m.desks.len()));
+    println!("live: desktop 2 deleted while current ({hidden_now} windows were on desktop 1): {} managed visible, desktops left {}", visible(&managed), desks_win::with(|m| m.desks.len()));
     assert_eq!(visible(&managed), managed.len());
     assert_eq!(desks_win::with(|m| m.desks.len()), 1);
     println!("live: desktops file: {:?}", std::fs::read_to_string(crate::appdata_file("topbar-desktops.txt")).unwrap_or_default().lines().skip(1).collect::<Vec<_>>());
+
+    // a picture for desktop 2 (one drawn by the demo, never a file of the machine): converted ahead of time, then named to the
+    // desktop window (the stand-in) when the user goes there; desktop 1 is the main background; Explorer's return gives that back
+    use crate::desks_wall;
+    use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
+    let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());
+    inp.GdiplusVersion = 1;
+    GdiplusStartup(&mut tok, &inp, null_mut());
+    let log = dir().join("wall-msgs.txt");
+    let _ = std::fs::remove_file(&log);
+    assert!(desks_win::create_and_go());
+    let pics = crate::desks_demo::pictures();
+    let id2 = desks_win::with(|m| m.desks[1].id);
+    assert!(desks_wall::set(id2, Some(std::path::Path::new(&pics[1]))));
+    let cache = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"WinRust\desk-walls");
+    let converted = wait_until(Duration::from_secs(10), || std::fs::read_dir(&cache).map(|d| d.count() >= 2).unwrap_or(false));
+    desks_wall::ready(); // what WALL_READY does on the bar
+    settle();
+    assert!(desks_win::switch(0));
+    settle();
+    assert!(desks_win::switch(1));
+    settle();
+    desks_win::explorer(true);
+    settle();
+    let lines: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+    println!("live: picture converted in {converted:?}; the desktop window was told: {:?}", lines.iter().map(|l| if l == "main" { "main" } else { "desktop 2's BMP" }).collect::<Vec<_>>());
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(lines[0].ends_with(".bmp") && lines[0].contains("desk-walls"));
+    assert_eq!((lines[1].as_str(), lines[3].as_str()), ("main", "main"));
+    assert_eq!(lines[2], lines[0]);
+    // the photo viewer's offer: with two desktops it is the current desktop's picture; with one the viewer keeps it for itself
+    desks_win::explorer(false);
+    assert!(desks_wall::offered(std::path::Path::new(&pics[2])));
+    assert_eq!(desks_win::with(|m| m.desks[1].wallpaper.clone()), pics[2]);
+    assert!(desks_win::remove(0));
+    assert!(!desks_wall::offered(std::path::Path::new(&pics[3])), "a single desktop: the user's own wallpaper, set by the viewer"); 
 }
 
 unsafe fn run(wins: &[(String, isize)]) {
@@ -474,6 +582,28 @@ unsafe fn run(wins: &[(String, isize)]) {
     let t = Instant::now();
     SetWindowPos(hung, null_mut(), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW);
     println!("hung window: ShowWindow(SW_HIDE) blocked {sync_hung} ms; ShowWindowAsync returned in {async_hung} us and took effect after {applied:?} ms (when the thread came back); SWP_ASYNCWINDOWPOS {} us", us(t.elapsed()));
+
+    // 5b. parking by minimizing (what the bar does with Store app frames, which it does not hide): minimized without being
+    // activated, then back in its state (maximized stays maximized) without being activated either
+    let (mx, nm) = (h("maximized"), h("normal"));
+    let mut before: RECT = std::mem::zeroed();
+    GetWindowRect(nm, &mut before);
+    let t = Instant::now();
+    ShowWindowAsync(mx, SW_SHOWMINNOACTIVE);
+    ShowWindowAsync(nm, SW_SHOWMINNOACTIVE);
+    let parked = wait_until(Duration::from_secs(2), || IsIconic(mx) != 0 && IsIconic(nm) != 0).map(|_| us(t.elapsed()));
+    let still_listed = IsWindowVisible(mx);
+    let t = Instant::now();
+    ShowWindowAsync(mx, SW_SHOWNOACTIVATE);
+    ShowWindowAsync(nm, SW_SHOWNOACTIVATE);
+    let back = wait_until(Duration::from_secs(2), || IsIconic(mx) == 0 && IsIconic(nm) == 0).map(|_| us(t.elapsed()));
+    let mut after: RECT = std::mem::zeroed();
+    GetWindowRect(nm, &mut after);
+    println!(
+        "minimize to park: SW_SHOWMINNOACTIVE took {parked:?} us (the window stays visible: {still_listed}, in every list); SW_SHOWNOACTIVATE back in {back:?} us: maximized one zoomed {}, normal one at its place {}",
+        IsZoomed(mx),
+        (before.left, before.top, before.right, before.bottom) == (after.left, after.top, after.right, after.bottom)
+    );
 
     // 6. lower integrity against a window of higher integrity (UIPI)
     let low = low_token();

@@ -19,11 +19,14 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect()
 }
 
-/// Makes `path` the desktop picture of the user (`SPI_SETDESKWALLPAPER`, written to the registry and broadcast with
-/// `WM_SETTINGCHANGE`). With Explorer as the shell that is all. rs-shell's desktop (rust-explorer `--desktop`) paints its own copy,
-/// `%LOCALAPPDATA%\rs-shell\wallpaper.bmp`, which rs-shell makes from the registry value once at its start and rust-explorer reads
-/// once: neither listens for this change, so there the new wallpaper shows after the next sign-in.
+/// Makes `path` the desktop picture. While the bar's own desktops are in use (Explorer not running, more than one desktop) it is
+/// the current desktop's picture, and the user's wallpaper setting stays as it is (`winrust_common::deskwall`). Otherwise it is
+/// the user's wallpaper (`SPI_SETDESKWALLPAPER`, written to the registry and broadcast with `WM_SETTINGCHANGE`), which Explorer or
+/// rust-explorer's desktop (through rs-shell's conversion) shows.
 pub fn set_wallpaper(path: &Path) -> bool {
+    if winrust_common::deskwall::offer_to_bar(path) {
+        return true;
+    }
     let w = wide(path.as_os_str());
     // SAFETY: the path is NUL-terminated and lives for the call.
     unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, w.as_ptr() as *mut _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 }

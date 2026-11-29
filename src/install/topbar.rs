@@ -79,6 +79,10 @@ pub(crate) fn bar_install() -> Result<(), String> {
     })
 }
 
+/// What the installed bar is asked when it is removed (uninstall, "Remove all", rollback): the taskbar back and every hidden window
+/// of its desktops shown.
+const UNINSTALL_RESTORE: [&str; 2] = ["--restore", "--show-hidden"];
+
 pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = run("reg", &["delete", RUN_KEY, "/v", "topbar", "/f"]);
     let _ = run("schtasks", &["/delete", "/tn", "topbar", "/f"]);
@@ -88,7 +92,9 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
     let _ = profile_uninstall();
     let bar = bar_dir().join("topbar.exe");
-    let r = if bar.is_file() { run(bar.to_str().unwrap(), &["--restore"]) } else { Ok(()) }; // a killed bar cannot restore the taskbar itself
+    // a killed bar cannot restore the taskbar itself; the bar goes for good, so the windows it hid for its own desktops are shown
+    // too (the update above runs a plain --restore: the new bar takes them back onto their desktops)
+    let r = if bar.is_file() { run(bar.to_str().unwrap(), &UNINSTALL_RESTORE) } else { Ok(()) };
     // topbar.exe is the only thing that can show the taskbar again, and its presence is what marks the plugin installed: a failed
     // restore keeps it, so the uninstall can be repeated instead of leaving the taskbar hidden with nothing to undo it
     if r.is_ok() {

@@ -223,7 +223,7 @@ pub(crate) unsafe fn desk_tiles(desks: &[vdesk::Desktop], cur: usize, mini: crat
                     })
                 })
                 .collect();
-            Desk { name: d.name.clone(), current: i == cur, wallpaper: d.wallpaper.clone(), wins, icons }
+            Desk { name: d.name.clone(), current: i == cur, wallpaper: d.wallpaper.clone(), wins, icons, own_wall: d.own_wall }
         })
         .collect();
     DESK_ICONS.with_borrow_mut(|c| c.retain(|w, _| used.contains(w))); // the windows that have come back or closed let theirs go
@@ -278,6 +278,17 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
                         relayout(0);
                     }
                 }
+                taskview::Pick::ChooseWallpaper(i) => {
+                    if let Some(id) = desks_win::with(|m| m.desks.get(i).map(|d| d.id)) {
+                        desks_wall::choose(id);
+                    }
+                }
+                taskview::Pick::MainWallpaper(i) => {
+                    if let Some(id) = desks_win::with(|m| m.desks.get(i).map(|d| d.id)) {
+                        desks_wall::set(id, None);
+                        relayout(0);
+                    }
+                }
                 taskview::Pick::ReorderDesktop(from, to) => {
                     if vdesk::reorder(from, to) {
                         relayout(0);
@@ -287,7 +298,8 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
             }
         }
     })
-    .movable(vdesk::can_move());
+    .movable(vdesk::can_move())
+    .wallpapers(vdesk::own());
     // the bar's own desktops take a name typed under their tile
     let tv = if vdesk::can_move() {
         tv.on_rename(|i, name| {

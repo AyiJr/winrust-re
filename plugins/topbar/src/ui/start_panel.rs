@@ -108,6 +108,8 @@ const G_UNPACK: &str = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6zM10 7h
 const G_SHIELD: &str = "M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6z";
 const G_REVEAL: &str = "M3.5 7.5V18h17V9h-9l-2-2h-6z";
 const G_PIN: &str = "M9 4h6l-1 6 3 3H7l3-3zM12 13v7";
+const G_PICTURE: &str = super::taskview::PICTURE;
+const G_MAIN_PICTURE: &str = super::taskview::MAIN_PICTURE;
 // the two-tone file pictures of the design: a back and a front shape each
 const DIR_ART: (&str, &str) = ("M2.5 6.5a2 2 0 0 1 2-2h4.2l2 2h8.8a2 2 0 0 1 2 2V10h-19z", "M2.5 9.5h19v8a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z");
 const DOC_ART: (&str, &str) = ("M14 3v4.5h4.5z", "M6 3h8l4.5 4.5V21H6z");
@@ -138,6 +140,10 @@ pub struct FileArt {
 pub enum DeskPick {
     Go(usize),
     New,
+    /// "Choose background…" on a desktop's tile (the bar's own desktops).
+    Wallpaper(usize),
+    /// "Use the main background" on it.
+    MainWallpaper(usize),
 }
 
 /// What the launcher shows.
@@ -209,6 +215,8 @@ enum Act {
     MoveTab(usize, isize),
     DeleteTab(usize),
     NewTab,
+    DeskWall(usize),
+    DeskMainWall(usize),
 }
 
 enum MenuRow {
@@ -234,6 +242,8 @@ enum MenuOf {
     Folder(usize),
     Tab(usize),
     Tabs,
+    /// A desktop's tile (the bar's own desktops): its picture.
+    Desk(usize),
 }
 
 struct Menu {
@@ -414,6 +424,11 @@ pub struct StartPanel {
     filter_rects: [Rect; 4],
 
     walls: Option<Vec<Option<Picture>>>,
+    /// How far the row of desktops is scrolled sideways (a screen too narrow for all of them); None: as it opened, with the
+    /// current desktop's tile in the middle of the row.
+    desk_scroll: Option<f32>,
+    /// A right click on a desktop's tile offers its picture (the bar's own desktops).
+    desk_walls: bool,
     pictures: HashMap<String, Option<Picture>>,
     gen_seen: u32,
     last_hover: Option<i32>,
@@ -596,6 +611,8 @@ impl StartPanel {
             undo_rect: None,
             filter_rects: [Rect::new(0.0, 0.0, 0.0, 0.0); 4],
             walls: None,
+            desk_scroll: None,
+            desk_walls: false,
             pictures: HashMap::new(),
             gen_seen: 0,
             last_hover: None,
@@ -801,14 +818,53 @@ impl StartPanel {
 
     // ---- geometry ----
 
-    /// The tiles of the desktops and the "new desktop" one.
+    /// A picture of desktop `i`'s tile with its menu open (the renders).
+    #[must_use]
+    pub fn desk_menu(mut self, i: usize) -> Self {
+        self.desk_walls = true;
+        if let Some(r) = self.desk_rects().0.get(i).copied() {
+            self.open_menu(MenuOf::Desk(i), (r.x + 20.0, r.y + r.h - 12.0));
+        }
+        self
+    }
+
+    /// A right click on a desktop's tile offers to choose its picture (the bar's own desktops, which can have one each).
+    #[must_use]
+    pub fn desk_walls(mut self, on: bool) -> Self {
+        self.desk_walls = on;
+        self
+    }
+
+    /// The width of the row of desktops with the "new desktop" tile.
+    fn desks_w(&self) -> f32 {
+        let n = self.desks.len() as f32;
+        n * DESK.0 + (n - 1.0).max(0.0) * 14.0 + if self.can_add_desk { 14.0 + 90.0 } else { 0.0 }
+    }
+
+    /// The part of the screen the row of desktops may take (24 from each side), with their names under the tiles.
+    fn desk_row(&self) -> Rect {
+        Rect::new(self.lay.area.x + 24.0, self.lay.top - 6.0, self.lay.area.w - 48.0, DESK.1 + 34.0)
+    }
+
+    /// How far the row is scrolled now: 0 while it fits; when it does not, as the wheel left it, or at first with the current
+    /// desktop's tile in the middle (as far as the ends allow).
+    fn desk_offset(&self) -> f32 {
+        let room = self.desk_row().w;
+        let over = (self.desks_w() - room).max(0.0);
+        if over == 0.0 {
+            return 0.0;
+        }
+        let cur = self.desks.iter().position(|d| d.current).unwrap_or(0) as f32;
+        self.desk_scroll.unwrap_or(cur * (DESK.0 + 14.0) + DESK.0 / 2.0 - room / 2.0).clamp(0.0, over).round()
+    }
+
+    /// The tiles of the desktops and the "new desktop" one: centred while they fit, scrolled sideways when they do not.
     fn desk_rects(&self) -> (Vec<Rect>, Option<Rect>) {
         if !self.lay.desks {
             return (Vec::new(), None);
         }
-        let n = self.desks.len() as f32;
-        let total = n * DESK.0 + (n - 1.0).max(0.0) * 14.0 + if self.can_add_desk { 14.0 + 90.0 } else { 0.0 };
-        let x0 = (self.lay.cx - total / 2.0).floor();
+        let (n, total, row) = (self.desks.len() as f32, self.desks_w(), self.desk_row());
+        let x0 = if total <= row.w { (self.lay.cx - total / 2.0).floor() } else { row.x - self.desk_offset() };
         let tiles = (0..self.desks.len()).map(|i| Rect::new(x0 + i as f32 * (DESK.0 + 14.0), self.lay.top, DESK.0, DESK.1)).collect();
         (tiles, self.can_add_desk.then(|| Rect::new(x0 + n * (DESK.0 + 14.0), self.lay.top, 90.0, 90.0)))
     }
@@ -1275,6 +1331,13 @@ impl StartPanel {
                 v
             }
             MenuOf::Tabs => vec![item(PLUS, t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova aba", zh: "新建标签页"), Act::NewTab)],
+            MenuOf::Desk(i) => {
+                let mut v = vec![item(G_PICTURE, super::taskview::choose_label(), Act::DeskWall(*i))];
+                if self.desks.get(*i).is_some_and(|d| d.own_wall) {
+                    v.push(item(G_MAIN_PICTURE, super::taskview::main_label(), Act::DeskMainWall(*i)));
+                }
+                v
+            }
         }
     }
 
@@ -1283,6 +1346,14 @@ impl StartPanel {
         // a tick in "Show in tabs" leaves the menu open, to tick another
         let menu = self.menu.take();
         match act {
+            Act::DeskWall(i) => {
+                let on = self.on_desk.clone();
+                cx.close_then(move || on(DeskPick::Wallpaper(i)));
+            }
+            Act::DeskMainWall(i) => {
+                let on = self.on_desk.clone();
+                cx.close_then(move || on(DeskPick::MainWallpaper(i)));
+            }
             Act::Open(app) => self.launch(app, cx),
             Act::Admin(app) => cx.close_then(move || apps::launch_admin(&app)),
             Act::Reveal(app) => cx.close_then(move || apps::reveal(&app)),
@@ -2210,7 +2281,7 @@ impl StartPanel {
         let hints: [(&[&str], &str); 4] = [
             (&["\u{2191}\u{2193}\u{2190}\u{2192}"], t!("выбор", "move", ja: "移動", pt: "mover", zh: "移动")),
             (&["Enter"], t!("открыть", "open", ja: "開く", pt: "abrir", zh: "打开")),
-            (&["Ctrl", "1\u{2013}4"], t!("рабочие столы", "desktops", ja: "デスクトップ", pt: "áreas de trabalho", zh: "桌面")),
+            (&["Ctrl", "1\u{2013}9"], t!("рабочие столы", "desktops", ja: "デスクトップ", pt: "áreas de trabalho", zh: "桌面")),
             (&["Esc"], esc),
         ];
         let (kf, hf) = (Font::new(11.0, 500), Font::new(12.0, 400));
@@ -2364,7 +2435,9 @@ impl StartPanel {
 
     fn draw_body(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, accent: Rgba) {
         if self.lay.desks {
-            self.draw_desks(c, f, accent);
+            // a row wider than the screen is cut at the row's ends (and scrolls with the wheel)
+            let row = self.desk_row();
+            c.clipped(Rect::new(row.x, row.y - 30.0, row.w, row.h + 40.0), |c| self.draw_desks(c, f, accent));
         }
         self.draw_field(c, f, accent);
         if self.searching() {
@@ -2659,10 +2732,11 @@ impl Content for StartPanel {
             return Some((0..n).find(|&k| Self::kid_rect(b, cols, k).contains(x, y)).map_or(F_BOX, |k| KID + k as i32));
         }
         let (tiles, add) = self.desk_rects();
-        if let Some(i) = tiles.iter().position(|r| r.contains(x, y)) {
+        let in_row = self.desk_row().contains(x, y);
+        if let Some(i) = tiles.iter().position(|r| r.contains(x, y)).filter(|_| in_row) {
             return Some(DESK_ID + i as i32);
         }
-        if add.is_some_and(|r| r.contains(x, y)) {
+        if add.is_some_and(|r| r.contains(x, y)) && in_row {
             return Some(NEW_DESK);
         }
         if !self.query.is_empty() && self.clear_rect().contains(x, y) {
@@ -2785,6 +2859,7 @@ impl Content for StartPanel {
                 let on = self.on_desk.clone();
                 cx.close_then(move || on(DeskPick::New));
             }
+            n if (DESK_ID..NEW_DESK).contains(&n) && b == Button::Right && self.desk_walls => self.open_menu(MenuOf::Desk((n - DESK_ID) as usize), at),
             n if (DESK_ID..NEW_DESK).contains(&n) => self.go_desk((n - DESK_ID) as usize, cx),
             n if (FILTER..FILTER + 4).contains(&n) => (self.recent_filter, self.recent_scroll) = ((n - FILTER) as usize, 0),
             n if (DOT..PICK_DONE).contains(&n) => self.page = ((n - DOT) as usize).min(self.pages() - 1),
@@ -2958,11 +3033,11 @@ impl Content for StartPanel {
         grid(n, self.lay.cols as i32, from.filter(|&h| (0..n).contains(&h)), first, (first + per).min(n) - 1)
     }
 
-    /// Page Up and Page Down turn the pages of the grid; Ctrl+1..4 go to a desktop.
+    /// Page Up and Page Down turn the pages of the grid; Ctrl+1..9 go to a desktop.
     fn key(&mut self, vk: u32, cx: &mut Cx) -> bool {
         const VK_PRIOR: u32 = 0x21;
         const VK_NEXT: u32 = 0x22;
-        if cx.mods.ctrl && (0x31..=0x34).contains(&vk) {
+        if cx.mods.ctrl && (0x31..=0x39).contains(&vk) {
             self.go_desk((vk - 0x31) as usize, cx);
             return true;
         }
@@ -3025,6 +3100,10 @@ impl Content for StartPanel {
         }
         if self.recent_view {
             self.recent_scroll = if up { self.recent_scroll.saturating_sub(1) } else { (self.recent_scroll + 1).min(self.recent_scroll_max()) };
+        } else if self.lay.desks && self.desk_row().contains(x, y) && self.desks_w() > self.desk_row().w {
+            // more desktops than the screen is wide for: the row scrolls sideways
+            let over = self.desks_w() - self.desk_row().w;
+            self.desk_scroll = Some((self.desk_offset() + if up { -120.0 } else { 120.0 }).clamp(0.0, over));
         } else if self.lay.tabs_row().contains(x, y) && self.picking.is_none() {
             // a row of more chips than fit scrolls sideways
             let room = self.lay.tabs_row().w - 16.0;
@@ -3278,6 +3357,37 @@ mod tests {
         // Ctrl+2 goes to the second desktop, were there one
         let mut cx = Cx { mods: Mods { ctrl: true, shift: false }, ..Cx::default() };
         assert!(p.key(0x32, &mut cx) && !cx.close_asked(), "one desktop: nowhere to go");
+    }
+
+    #[test]
+    fn nine_desktops_fit_a_wide_screen_and_scroll_on_a_narrow_one_with_the_current_one_in_view() {
+        let mut desks = demo::desks(9);
+        desks[0].current = false;
+        desks[7].current = true;
+        // 2560 wide: all nine in a row, centred, no "new desktop" at nine
+        let mut p = StartPanel::with_data(Data { desks: demo::desks(9), can_add_desk: false, ..demo::data("default", 9) }, Side::Bottom, 56.0);
+        p.fit((2560.0, 1440.0));
+        let (tiles, add) = p.desk_rects();
+        assert!(add.is_none());
+        assert!(tiles[0].x >= p.desk_row().x && tiles[8].x + tiles[8].w <= p.desk_row().x + p.desk_row().w);
+        assert_eq!(p.desk_offset(), 0.0);
+        // 1440 wide: the row scrolls, the current (eighth) desktop's tile stands in view
+        let mut p = StartPanel::with_data(Data { desks, can_add_desk: false, ..demo::data("default", 9) }, Side::Bottom, 56.0);
+        p.fit((1440.0, 900.0));
+        let (row, (tiles, _)) = (p.desk_row(), p.desk_rects());
+        assert!(p.desks_w() > row.w);
+        assert!(tiles[7].x >= row.x && tiles[7].x + tiles[7].w <= row.x + row.w, "the current desktop is in view");
+        assert_eq!(p.hit(tiles[7].cx(), tiles[7].cy()), Some(DESK_ID + 7));
+        // the wheel over the row scrolls it to its start; a tile cut off by the row's end is not hit
+        for _ in 0..20 {
+            p.wheel(row.cx(), row.y + 40.0, true);
+        }
+        let (tiles, _) = p.desk_rects();
+        assert_eq!(tiles[0].x, row.x);
+        assert_eq!(p.hit(tiles[8].cx(), tiles[8].cy()).filter(|h| *h == DESK_ID + 8), None);
+        // Ctrl+8 goes to the eighth desktop (it is the current one here: nothing to do), Ctrl+9 to the ninth
+        let mut cx = Cx { mods: Mods { ctrl: true, shift: false }, ..Cx::default() };
+        assert!(p.key(0x39, &mut cx) && cx.close_asked());
     }
 
     #[test]
