@@ -749,7 +749,7 @@ impl Content for TaskView {
         }
         // with a tile's menu open a click chooses from it, or only closes it
         if self.menu.is_some() {
-            let chosen = (MENU_ROW..MENU_OFF).contains(&id).then(|| self.menu_rows().get((id - MENU_ROW) as usize).map(|r| r.2.clone())).flatten();
+            let chosen = (MENU_ROW..MENU_OFF).contains(&id).then(|| self.menu_rows().get((id - MENU_ROW) as usize).map(|r| r.2)).flatten();
             self.menu = None;
             if let Some(p) = chosen {
                 cx.close_then(move || pick(p));
@@ -1241,7 +1241,7 @@ mod fit_tests {
         assert_eq!(tv.menu_rows().len(), 1);
         assert!(tv.escape() && tv.menu.is_none(), "Esc closes the menu, not Task view");
         tv.click(DESK_BASE + 1, Button::Right, &mut cx);
-        assert_eq!(tv.menu_rows().iter().map(|r| r.2.clone()).collect::<Vec<_>>(), vec![Pick::ChooseWallpaper(1), Pick::MainWallpaper(1)]);
+        assert_eq!(tv.menu_rows().iter().map(|r| r.2).collect::<Vec<_>>(), vec![Pick::ChooseWallpaper(1), Pick::MainWallpaper(1)]);
         let r = tv.menu_row(1).unwrap();
         assert_eq!(tv.hit(r.cx(), r.cy()), Some(MENU_ROW + 1));
         assert_eq!(tv.hit(tiles[2].cx(), tiles[2].cy()), Some(MENU_OFF), "while it is open the rest only closes it");
