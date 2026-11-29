@@ -1,5 +1,5 @@
 //! Модель интерфейса: страницы, колонки, строки таблиц и их построение из данных.
-use crate::{data::*, suspect, ui::*};
+use crate::{data::*, suspect, ui::*, webview};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -168,6 +168,9 @@ fn child_name(d: &Data, p: &Proc) -> String {
         && let Some(s) = svc_display(d, p.pid) {
             return tf!("Узел службы: {s}", "Service host: {s}", ja: "サービス ホスト: {s}", pt: "Host de serviço: {s}", zh: "服务主机：{s}");
         }
+    if let Some(w) = d.webview_of(p) {
+        return webview::label(w.kind).to_string();
+    }
     if let Some(t) = &p.title {
         return t.clone();
     }
@@ -250,18 +253,34 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
     let q = c.search.trim().to_lowercase();
     let mut rows: Vec<Row> = match c.page {
         Page::Processes => {
+            // a WebView2 process goes into the group of the app that hosts it; with that app not running, into a WebView2 group of its
+            // own per app; with the app unknown, into the one WebView2 group
+            let apps: HashSet<String> = d.procs.iter().filter(|p| !webview::is_webview(&p.name)).map(|p| group_key(&p.name)).collect();
+            let key_of = |p: &Proc| match d.webview_of(p).and_then(|w| w.host.as_ref()) {
+                Some(h) if apps.contains(h) => h.clone(),
+                Some(h) => format!("{}@{h}", webview::EXE),
+                None => group_key(&p.name),
+            };
             let mut groups: HashMap<String, Vec<&Proc>> = HashMap::new();
             for p in &d.procs {
-                groups.entry(group_key(&p.name)).or_default().push(p);
+                groups.entry(key_of(p)).or_default().push(p);
             }
             let mut out: Vec<(Row, Vec<Row>)> = vec![];
             for (key, mut members) in groups {
                 if !q.is_empty() && !members.iter().any(|p| matches(d, p, &q) || suspect::label(p.reasons.iter().map(|r| r.sev).max().unwrap_or(0)).to_lowercase().contains(&q)) {
                     continue;
                 }
-                members.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+                // the app's own processes first (they name the group and give its icon), the WebView2 ones it hosts after
+                let guest = |p: &Proc| group_key(&p.name) != key && !key.starts_with(webview::EXE);
+                members.sort_by(|a, b| guest(a).cmp(&guest(b)).then(b.cpu.total_cmp(&a.cpu)));
                 let multi = members.len() > 1;
-                let base = if members[0].name.eq_ignore_ascii_case("svchost.exe") { t!("Узел службы", "Service host", ja: "サービス ホスト", pt: "Host de serviço", zh: "服务主机").to_string() } else { friendly(d, members[0]) };
+                let base = if members[0].name.eq_ignore_ascii_case("svchost.exe") {
+                    t!("Узел службы", "Service host", ja: "サービス ホスト", pt: "Host de serviço", zh: "服务主机").to_string()
+                } else if let Some(host) = key.strip_prefix(webview::EXE).and_then(|k| k.strip_prefix('@')) {
+                    format!("{} \u{b7} {}", friendly(d, members[0]), host.strip_suffix(".exe").unwrap_or(host))
+                } else {
+                    friendly(d, members[0])
+                };
                 let name = if multi { format!("{base} ({})", members.len()) } else if members[0].name.eq_ignore_ascii_case("svchost.exe") { child_name(d, members[0]) } else { members[0].title.clone().filter(|_| false).unwrap_or(base) };
                 let expanded = multi && c.expanded.contains(&key);
                 let head = proc_row(d, key.clone(), 0, name, &members, multi, expanded);
@@ -494,6 +513,39 @@ mod tests {
         exp.insert(mine.key.clone());
         let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users) });
         assert!(rows2.iter().filter(|r| r.depth == 1).count() == mine.pids.len());
+    }
+
+    #[test]
+    fn webview_processes_sit_in_the_group_of_their_app() {
+        let mut d = crate::demo::data();
+        crate::demo::add_webview(&mut d);
+        let exp: HashSet<String> = ["notes.exe", "chat.exe", "msedgewebview2.exe@maps.exe"].iter().map(|s| (*s).to_string()).collect();
+        let rows = build_rows(&d, &BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: default_sort(Page::Processes) });
+        let row = |k: &str| rows.iter().find(|r| r.key == k).unwrap_or_else(|| panic!("row {k}"));
+        let kids = |k: &str| rows.iter().filter(|r| r.key.starts_with(&format!("{k}#"))).map(|r| r.cells[0].clone()).collect::<Vec<_>>();
+        // Notes: its own process and six WebView2 ones, the totals theirs together
+        let notes = row("notes.exe");
+        assert_eq!(notes.cells[0], "Notes (7)");
+        assert_eq!(notes.icon_path.as_deref(), Some("demo:notes"), "the app's own icon, not WebView2's");
+        let mem: u64 = d.procs.iter().filter(|p| notes.pids.contains(&p.pid)).map(|p| p.mem).sum();
+        assert_eq!(notes.sortv[3], mem as f64);
+        assert!(mem > 2_000 * 1_048_576);
+        let nk = kids("notes.exe");
+        assert_eq!(nk.len(), 7);
+        for k in [webview::Kind::Manager, webview::Kind::Gpu, webview::Kind::Utility, webview::Kind::Crashpad] {
+            assert_eq!(nk.iter().filter(|n| *n == webview::label(k)).count(), 1, "{k:?}");
+        }
+        assert_eq!(nk.iter().filter(|n| *n == webview::label(webview::Kind::Renderer)).count(), 2);
+        assert_eq!(row("chat.exe").pids.len(), 6);
+        // Maps has quit: its two processes have a WebView2 group of their own
+        let maps = row("msedgewebview2.exe@maps.exe");
+        assert_eq!(maps.cells[0], "Microsoft Edge WebView2 \u{b7} maps (2)");
+        assert_eq!(kids("msedgewebview2.exe@maps.exe").len(), 2);
+        // the crash reporter whose parent's pid was taken is nobody's: the old WebView2 group
+        assert_eq!(row("msedgewebview2.exe").pids, vec![52_900]);
+        // a search for the app finds its WebView2 processes with it
+        let found = build_rows(&d, &BuildCtx { page: Page::Processes, search: "notes", expanded: &HashSet::new(), sort: default_sort(Page::Processes) });
+        assert!(found.iter().any(|r| r.key == "notes.exe" && r.pids.len() == 7));
     }
 
     #[test]

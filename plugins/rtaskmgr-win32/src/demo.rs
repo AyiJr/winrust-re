@@ -24,13 +24,14 @@ use crate::{
     res::Res,
     startup, store, suspect,
     sys::Svc,
+    webview,
 };
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, and every page.
-pub const STATES: [&str; 32] = [
+pub const STATES: [&str; 33] = [
     "processes", "performance", "users", "speed", "settings", "alert", "no-alert", "process-menu", "more-menu", "end-tree", "no-results", "history-cleared", "no-rules",
     "history", "startup", "details", "services", "rules", "slow", "slow-app", "slow-drv", "slow-ok", "slow-checking", "perf-memory", "perf-disk", "perf-network", "perf-gpu", "processes-expanded", "users-collapsed", "speed-open",
-    "toast", "tray-question",
+    "toast", "tray-question", "processes-webview",
 ];
 
 /// What a state of the design needs by hand after the window is up.
@@ -151,6 +152,7 @@ pub fn tile_of(path: &str) -> Option<Tile> {
         "steam" => look::T_GAME,
         "onedrive" => look::T_CLOUD,
         "nvbroadcast" => look::T_NV,
+        "webview2" => T_EDGE,
         _ => look::T_APP,
     })
 }
@@ -260,6 +262,7 @@ pub fn data() -> Data {
                 reasons,
                 title,
                 user: "Alex".into(),
+                started: 0,
             });
             if a.id == "svchost" && (1..=4).contains(&i) {
                 let name = ["Audiosrv", "Dnscache", "WlanSvc", "BthServ"][i - 1].to_string();
@@ -363,6 +366,63 @@ pub fn data() -> Data {
     d.ticks = 5;
     LEAD_PIDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&lead_pids);
     d
+}
+
+/// Two made-up apps that show their pages in WebView2, Notes and Chat, with the WebView2 processes each starts (a browser process
+/// whose parent is the app, its GPU, renderer and utility processes, a crash reporter that names no app); two processes of an app
+/// that has quit (Maps); and a crash reporter whose browser is gone and whose parent's pid a newer process took (no app known).
+pub fn add_webview(d: &mut Data) {
+    const WV: &str = r#""C:\Program Files (x86)\Microsoft\EdgeWebView\Application\131.0.2903.70\msedgewebview2.exe""#;
+    d.res.seed("demo:webview2", Res { icon: 0, desc: "Microsoft Edge WebView2".into(), company: "Microsoft Corporation".into() });
+    let push = |d: &mut Data, pid: u32, ppid: u32, started: u64, name: &str, exe: &str, mem_mb: f64, cpu: f32, disk_mb: f64, gpu: f32, cmd: String| {
+        d.cmds.insert(pid, cmd);
+        d.procs.push(Proc {
+            pid,
+            ppid,
+            name: name.into(),
+            exe: Some(exe.into()),
+            cpu,
+            avg: cpu,
+            mem: (mem_mb * 1_048_576.0) as u64,
+            disk: disk_mb * 1_048_576.0,
+            net: 0.0,
+            gpu,
+            reasons: vec![],
+            title: None,
+            user: "Alex".into(),
+            started,
+        });
+    };
+    let wv = |ty: &str, host: Option<&str>| {
+        let mut c = format!("{WV} --type={ty}");
+        if ty == "browser" {
+            c += " --embedded-browser-webview=1";
+        }
+        if let Some(h) = host {
+            c += &format!(" --webview-exe-name={h}");
+        }
+        c
+    };
+    for (app, exe, desc, base, mem, renderers) in [("notes", "Notes.exe", "Notes", 52_000u32, 180.0, 2u32), ("chat", "Chat.exe", "Chat", 52_400, 140.0, 1)] {
+        let path = format!("demo:{app}");
+        d.res.seed(&path, Res { icon: 0, desc: desc.into(), company: format!("{desc} Labs") });
+        let host = exe.to_lowercase();
+        push(d, base, 4, 1_000, exe, &path, mem, 0.3, 0.0, 0.0, format!(r#""C:\Users\Alex\AppData\Local\{desc}\{exe}""#));
+        let browser = base + 4;
+        push(d, browser, base, 1_001, webview::EXE, "demo:webview2", 96.0, 0.1, 0.0, 0.0, wv("browser", Some(&host)));
+        push(d, base + 8, browser, 1_002, webview::EXE, "demo:webview2", 210.0, 0.4, 0.0, 1.0, wv("gpu-process", Some(&host)));
+        for i in 0..renderers {
+            push(d, base + 12 + 4 * i, browser, 1_002, webview::EXE, "demo:webview2", 640.0 + 450.0 * f64::from(i), 0.6, 0.3, 0.0, wv("renderer", Some(&host)));
+        }
+        push(d, base + 40, browser, 1_002, webview::EXE, "demo:webview2", 38.0, 0.0, 0.1, 0.0, wv("utility", Some(&host)));
+        push(d, base + 44, browser, 1_002, webview::EXE, "demo:webview2", 9.0, 0.0, 0.0, 0.0, wv("crashpad-handler", None));
+    }
+    // Maps has quit; its browser process and a renderer are still closing
+    push(d, 52_800, 61_000, 900, webview::EXE, "demo:webview2", 52.0, 0.0, 0.0, 0.0, wv("browser", Some("maps.exe")));
+    push(d, 52_804, 52_800, 901, webview::EXE, "demo:webview2", 120.0, 0.0, 0.0, 0.0, wv("renderer", Some("maps.exe")));
+    // a crash reporter older than the process that now has its parent's pid (Chat started after it): nobody's
+    push(d, 52_900, 52_400, 500, webview::EXE, "demo:webview2", 7.0, 0.0, 0.0, 0.0, wv("crashpad-handler", None));
+    d.attribute_webview();
 }
 
 static LEAD_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -490,6 +550,12 @@ pub fn build(state: &str) -> (Tm, Arc<Fake>) {
             tm.expanded.insert("rustc.exe".into());
             tm.rebuild();
         }
+        "processes-webview" => {
+            add_webview(&mut tm.d);
+            tm.expanded.extend(["notes.exe".to_string(), "chat.exe".to_string()]);
+            tm.rebuild();
+            tm.select_key("notes.exe");
+        }
         "users-collapsed" => {}
         "perf-memory" => tm.perf_sel = PerfKind::Mem,
         "perf-disk" => tm.perf_sel = PerfKind::Disk(0),
@@ -559,6 +625,7 @@ pub fn big(n: usize) -> (Tm, Arc<Fake>) {
             reasons: vec![],
             title: None,
             user: "Alex".into(),
+            started: 0,
         });
     }
     tm.rebuild();

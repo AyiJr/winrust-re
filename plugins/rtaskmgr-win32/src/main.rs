@@ -33,6 +33,7 @@ mod suspect;
 mod sys;
 mod tray;
 mod ui;
+mod webview;
 #[cfg(test)]
 mod tests;
 

@@ -1,6 +1,6 @@
 //! Данные системы: процессы, службы, автозагрузка, история, правила, показатели производительности.
 //! Не знает ничего об интерфейсе.
-use crate::{gpu, hw, perf, net, res::ResCache, startup, store, suspect, sys};
+use crate::{gpu, hw, perf, net, res::ResCache, startup, store, suspect, sys, webview};
 use std::{
     collections::{HashMap, VecDeque},
     time::Instant,
@@ -27,6 +27,7 @@ pub struct Proc {
     pub reasons: Vec<suspect::Reason>,
     pub title: Option<String>, // заголовок видимого окна (если есть)
     pub user: String,          // учётная запись; для процессов с недоступным токеном — «СИСТЕМА»
+    pub started: u64,          // when it was made (seconds since 1970): tells a parent from a process that took a dead parent's pid
 }
 
 #[derive(Default)]
@@ -121,6 +122,8 @@ pub struct Data {
     pub svc_pids: HashMap<u32, Vec<String>>,
     /// Command lines that are told, not read (the made-up processes of the demo); empty for the real thing.
     pub cmds: HashMap<u32, String>,
+    /// The WebView2 processes and the app each belongs to, by pid with the creation time (see [`webview::attribute`]).
+    pub webview: HashMap<u32, (u64, webview::Info)>,
     pub startup: Vec<startup::Item>,
     /// What Windows logged of its last startups (read with the startup entries, by an administrator; the time is the local one).
     pub boot: startup::BootLog,
@@ -205,6 +208,7 @@ impl Data {
             svcs: vec![],
             svc_pids: HashMap::new(),
             cmds: HashMap::new(),
+            webview: HashMap::new(),
             startup: vec![],
             boot: startup::BootLog::default(),
             usual: HashMap::new(),
@@ -387,10 +391,12 @@ impl Data {
                         Some(t) => t.get(&pid).cloned(),
                         None => old_titles.get(&pid).cloned(),
                     },
+                    started: p.start_time(),
                 }
             })
             .collect();
         self.procs = procs;
+        self.attribute_webview();
         self.user_cache.retain(|k, _| cur.contains_key(k));
         self.efficiency.retain(|p| cur.contains_key(p));
         self.suspended.retain(|p| cur.contains_key(p));
@@ -534,6 +540,18 @@ impl Data {
         notes
     }
 
+    /// Tells each WebView2 process the app that hosts it (the Processes page shows it in that app's group).
+    pub fn attribute_webview(&mut self) {
+        let nodes: Vec<webview::Node> = self.procs.iter().map(|p| webview::Node { pid: p.pid, ppid: p.ppid, started: p.started, name: &p.name }).collect();
+        let (cmds, sys) = (&self.cmds, &self.sys);
+        webview::attribute(&nodes, |pid| cmds.get(&pid).cloned().unwrap_or_else(|| quoted_cmd(sys, pid)), &mut self.webview);
+    }
+
+    /// The app a WebView2 process belongs to, if this is one and its host is known.
+    pub fn webview_of(&self, p: &Proc) -> Option<&webview::Info> {
+        self.webview.get(&p.pid).filter(|e| e.0 == p.started).map(|e| &e.1)
+    }
+
     /// Главный потребитель ЦП по среднему за 30 с: «имя (N%)».
     fn top_consumer(&self) -> String {
         let mut g: HashMap<String, (String, f32)> = HashMap::new();
@@ -558,6 +576,22 @@ pub fn process_cmd(d: &Data, pid: u32) -> String {
         return c.clone();
     }
     d.sys.process(Pid::from_u32(pid)).map(|p| p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+/// The command line of a process as sysinfo read it (once per process), the arguments with a space quoted again.
+fn quoted_cmd(sys: &System, pid: u32) -> String {
+    sys.process(Pid::from_u32(pid))
+        .map(|p| {
+            p.cmd()
+                .iter()
+                .map(|a| {
+                    let a = a.to_string_lossy();
+                    if a.contains([' ', '\t']) { format!("\"{a}\"") } else { a.into_owned() }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
