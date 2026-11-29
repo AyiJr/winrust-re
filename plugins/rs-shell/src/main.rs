@@ -319,6 +319,10 @@ fn hotkey_loop() {
     }
 }
 
+/// What `topbar.exe` is asked when the bar is given up for good: the taskbar back, and every window the bar hid for its own
+/// desktops shown (a plain `--restore` leaves them hidden for the next bar, which takes them back onto their desktops).
+const GIVE_BACK: [&str; 2] = ["--restore", "--show-hidden"];
+
 /// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
 fn supervise() {
     let (mut starts, mut since, mut misses) = (0, Instant::now(), 0);
@@ -329,8 +333,9 @@ fn supervise() {
             if since.elapsed() > Duration::from_secs(120) { (starts, since) = (0, Instant::now()); }
             starts += 1;
             if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
-                // topbar will not stay up: hand the session to explorer so the user is never left with nothing
-                let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
+                // topbar will not stay up: hand the session to explorer so the user is never left with nothing (and the windows
+                // the bar hid for its own desktops come back: Explorer cannot reach them)
+                let _ = quiet(find_exe("topbar.exe")).args(GIVE_BACK).creation_flags(NO_WINDOW).status();
                 // %SystemRoot%\explorer.exe, not whatever "explorer.exe" a folder earlier on PATH supplies
                 let _ = winrust_common::proc::start_shell_explorer();
                 std::process::exit(0);
@@ -501,8 +506,9 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         starts += 1;
         started_at = Instant::now();
         if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
-            // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
-            let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
+            // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop, with every
+            // window the bar hid for its own desktops shown
+            let _ = quiet(find_exe("topbar.exe")).args(GIVE_BACK).creation_flags(NO_WINDOW).status();
             if replace { start_shell_explorer(); }
             log("overlay: topbar keeps dying, system shell restored");
             return;

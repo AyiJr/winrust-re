@@ -75,8 +75,12 @@ unsafe fn alive(w: &WinId) -> bool {
 }
 
 /// The window is still the one that was hidden, also across runs of the bar and reboots (its process started at the same moment).
+/// A start that one side could not read (a process this one may not open) is no reason to leave a hidden window hidden.
 pub(crate) unsafe fn same(w: &WinId) -> bool {
-    alive(w) && born(w.pid) == w.born
+    alive(w) && {
+        let b = born(w.pid);
+        b == w.born || b == 0 || w.born == 0
+    }
 }
 
 unsafe fn class_of(h: HWND) -> String {
@@ -156,7 +160,20 @@ pub(crate) unsafe fn sync() {
     }
     let seen = on_screen_now();
     let now = now_ms();
+    let before = with(|m| m.record());
     with(|m| m.seen(now, &seen, |w| unsafe { alive(w) }));
+    // a hidden window that closed, or that its app showed again: the record follows
+    if with(|m| m.record()) != before {
+        record(&[]);
+    }
+}
+
+/// Writes the record: what the bar has hidden now, where it belongs, and the windows the other desktops had in use; `extra`
+/// (windows on their way back) are kept in it too until they are on the screen. False when it could not be written.
+unsafe fn record(extra: &[(WinId, u32, isize)]) -> bool {
+    let mut wins: Vec<desks_safe::Entry> = with(|m| m.record()).into_iter().chain(extra.iter().copied()).map(|(id, desk, owner)| desks_safe::Entry { session: 0, id, desk, owner }).collect();
+    wins.dedup_by_key(|e| e.id);
+    desks_safe::write(&wins, &with(|m| m.focus_away()))
 }
 
 /// The window in front changed: the current desktop remembers it.
@@ -200,12 +217,11 @@ unsafe fn carry(plan: Plan) {
         with(|m| m.hid_owned(w, owned.iter().map(|&o| unsafe { id_of(o) }).collect()));
         going.push((w, owned));
     }
-    let mut record = with(|m| m.hidden());
-    for w in &plan.show {
-        record.push(*w);
-        record.extend(with(|m| m.owned_of(*w)));
-    }
-    let recorded = desks_safe::write(&record);
+    // the windows coming back stay in the record until they are back (a bar that starts again shows them: their desktop is the
+    // current one)
+    let cur = with(|m| m.cur_id());
+    let coming: Vec<(WinId, u32, isize)> = plan.show.iter().flat_map(|&w| std::iter::once((w, cur, 0)).chain(with(|m| m.owned_of(w)).into_iter().map(move |o| (o, cur, w.hwnd)))).collect();
+    let recorded = record(&coming);
     for &w in &plan.show {
         let owned = with(|m| m.take_owned(w));
         if !same(&w) {
@@ -236,7 +252,7 @@ unsafe fn carry(plan: Plan) {
         }
     }
     with(|m| m.not_hidden(&stays));
-    desks_safe::write(&with(|m| m.hidden()));
+    record(&[]);
     FOCUS.set((plan.focus, 15));
     SetTimer(BAR.load(Relaxed) as HWND, FOCUS_TIMER, 20, None);
 }
@@ -430,8 +446,62 @@ pub(crate) unsafe fn key(wp: WPARAM) {
     };
 }
 
-/// Every window the bar hid comes back (the bar ends, or Explorer is back and keeps its own desktops): from the model, with the
-/// windows they own, then whatever else the record holds.
+/// The bar starts: the windows a bar before it hid go back onto their desktops, still hidden, and each desktop gets back the
+/// window it had in use (see `desks_safe::adopt`); what cannot be placed for sure is shown. With Explorer running, Windows' own
+/// desktops are in use: everything is shown.
+pub(crate) unsafe fn adopt_at_start() {
+    if !find_other("Shell_TrayWnd").is_null() {
+        desks_safe::restore_all();
+        return;
+    }
+    let r = desks_safe::read();
+    if r.wins.is_empty() {
+        return;
+    }
+    let (desks, cur) = with(|m| (m.desks.iter().map(|d| d.id).collect::<Vec<_>>(), m.cur_id()));
+    let a = desks_safe::adopt(&r, desks_safe::session(), &desks, cur, |w| unsafe { same(w) });
+    let now = now_ms();
+    for (w, desk, owned) in a.keep {
+        let h = w.hwnd as HWND;
+        // shown meanwhile (by its app, or by hand): it is on the screen, so on the current desktop, as the next look will find
+        if IsWindowVisible(h) == 0 {
+            with(|m| m.adopt(w, desk, frame(h), IsIconic(h) != 0, owned, now));
+        }
+    }
+    for w in a.show {
+        ShowWindowAsync(w.hwnd as HWND, SW_SHOWNA);
+    }
+    for (desk, w) in a.focus {
+        with(|m| m.remember_focus(desk, w));
+    }
+    record(&[]);
+}
+
+/// The bar's process ends (for the live check on the probe's desktop): what it knew of the windows is gone, the files stay.
+#[cfg(test)]
+pub(crate) fn forget() {
+    MODEL.set(None);
+    REFUSED.with_borrow_mut(Vec::clear);
+}
+
+/// The bar restarts (its settings' "Restart", or the installer's update): the windows stay hidden for the bar that comes, and
+/// the record says where they belong.
+pub(crate) static RESTARTING: AtomicBool = AtomicBool::new(false);
+
+/// The bar's window is going: for good (closed from its menu: the Windows taskbar comes back) every hidden window is shown; for a
+/// restart they stay hidden, written down for the next bar.
+pub(crate) unsafe fn bar_ends() {
+    if RESTARTING.load(Relaxed) {
+        if MODEL.with_borrow(Option::is_some) {
+            record(&[]);
+        }
+    } else {
+        show_everything();
+    }
+}
+
+/// Every window the bar hid comes back (the bar ends for good, or Explorer is back and keeps its own desktops): from the model,
+/// with the windows they own, then whatever else the record holds.
 pub(crate) unsafe fn show_everything() {
     if MODEL.with_borrow(Option::is_some) {
         let show: Vec<WinId> = with(|m| m.wins.iter().filter(|w| w.hidden.is_some()).map(|w| w.id).collect());

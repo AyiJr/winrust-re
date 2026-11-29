@@ -189,7 +189,41 @@ impl Model {
             .collect()
     }
 
-    /// Every window the bar has hidden now, with the ones that went with it: what the safety record must hold.
+    /// The windows the bar has hidden now as the record keeps them: each with its desktop and no owner, followed by the windows
+    /// it owns (its desktop, and it as their owner).
+    pub(crate) fn record(&self) -> Vec<(WinId, u32, isize)> {
+        self.wins
+            .iter()
+            .filter(|w| w.hidden.is_some())
+            .flat_map(|w| std::iter::once((w.id, w.desk, 0)).chain(w.owned.iter().map(move |o| (*o, w.desk, w.id.hwnd))))
+            .collect()
+    }
+
+    /// The window each desktop other than the current one had in use (desktop id, window): what a restarted bar gives the focus
+    /// to when the user goes there.
+    pub(crate) fn focus_away(&self) -> Vec<(u32, isize)> {
+        let cur = self.cur_id();
+        self.focus.iter().filter(|f| f.0 != cur).map(|f| (f.0, f.1.hwnd)).collect()
+    }
+
+    /// A window a bar before this one hid on desktop `desk` is taken back, still hidden, with the windows it owned. `now` (ms): it
+    /// counts as hidden long ago, so it is the current desktop's as soon as its app shows it.
+    pub(crate) fn adopt(&mut self, id: WinId, desk: u32, frame: (i32, i32, i32, i32), iconic: bool, owned: Vec<WinId>, now: u64) {
+        if self.wins.iter().any(|w| w.id.hwnd == id.hwnd) || self.index_of(desk).is_none() {
+            return;
+        }
+        let hidden = Some(now.saturating_sub(HIDE_GRACE_MS));
+        self.wins.insert(0, Win { id, desk, frame, iconic, hidden, owned, away: false, back: None });
+    }
+
+    /// Desktop `desk` had window `id` in use (a restarted bar reads it from the record).
+    pub(crate) fn remember_focus(&mut self, desk: u32, id: WinId) {
+        self.focus.retain(|f| f.0 != desk);
+        self.focus.push((desk, id));
+    }
+
+    /// Every window the bar has hidden now, with the ones that went with it.
+    #[cfg(test)]
     pub(crate) fn hidden(&self) -> Vec<WinId> {
         self.wins.iter().filter(|w| w.hidden.is_some()).flat_map(|w| std::iter::once(w.id).chain(w.owned.iter().copied())).collect()
     }
@@ -674,6 +708,36 @@ mod tests {
         assert!(t[1].is_empty() && t[2].is_empty());
         // seen from the left monitor, it is there
         assert_eq!(m.tiles((-1000, 0), (1000, 500))[1], vec![(3, (0.25, 0.0, 0.5, 0.5))]);
+    }
+
+    #[test]
+    fn a_restarted_bar_takes_the_windows_back_where_they_were() {
+        let mut m = three();
+        m.switch(1, 30_000);
+        m.hid_owned(id(1), vec![id(11)]);
+        m.focused(3);
+        m.switch(2, 40_000); // 3 hidden on desktop 2, its focus remembered
+        let (record, focus, desks) = (m.record(), m.focus_away(), m.save());
+        assert_eq!(record, vec![(id(3), 2, 0), (id(1), 1, 0), (id(11), 1, 1), (id(2), 1, 0)]);
+        assert_eq!(focus, vec![(2, 3)]);
+        // the bar starts again: the desktops from their file, the windows from the record
+        let mut back = Model::load(&desks);
+        for (w, d, owner) in record.iter().copied().filter(|r| r.2 == 0) {
+            let owned = record.iter().filter(|r| r.2 == w.hwnd).map(|r| r.0).collect();
+            back.adopt(w, d, (0, 0, 9, 9), false, owned, 50_000);
+            assert_eq!(owner, 0);
+        }
+        back.remember_focus(2, id(3));
+        assert_eq!(back.cur, 2);
+        assert_eq!(back.hidden(), vec![id(2), id(1), id(11), id(3)]);
+        let p = back.switch(0, 60_000).unwrap();
+        assert_eq!(p.show, vec![id(2), id(1)]);
+        assert_eq!(back.take_owned(id(1)), vec![id(11)], "the dialog comes back with its owner");
+        assert_eq!(back.switch(1, 70_000).unwrap().focus, Some(id(3)));
+        // a window already known, or on a desktop that is gone, is not taken twice or nowhere
+        back.adopt(id(3), 2, (0, 0, 9, 9), false, vec![], 80_000);
+        back.adopt(id(7), 99, (0, 0, 9, 9), false, vec![], 80_000);
+        assert_eq!(back.wins.len(), 3);
     }
 
     #[test]

@@ -8,7 +8,8 @@
 //! task meets with an elevated window). The windows and the desktop are gone when it ends.
 //!
 //! `desks_probe::switch_live` runs the bar's own switching (`desks_win`) against the same windows: switch away and back, a window
-//! moved to another desktop, a desktop deleted, and the safety record shown again as `--restore` does after a crash. It works on
+//! moved to another desktop, a desktop deleted, the bar restarting (its windows stay hidden on their desktops), a record that does
+//! not fit the desktops (shown), and everything shown as `--restore --show-hidden` and Explorer's return do. It works on
 //! a scratch `%APPDATA%` and `%LOCALAPPDATA%`, so the user's desktops file and record are never read or written, and it never
 //! gives the focus (that path may press Alt, which would reach the user's own desktop).
 use std::time::{Duration, Instant};
@@ -301,7 +302,7 @@ unsafe fn live(wins: &[(String, isize)]) {
     let managed: Vec<HWND> = wins.iter().filter(|w| matches!(w.0.as_str(), "normal" | "maximized" | "minimized" | "more" | "hung")).map(|w| w.1 as HWND).collect();
     let visible = |v: &[HWND]| v.iter().filter(|&&w| IsWindowVisible(w) != 0).count();
     let settle = || Sleep(150);
-    let record = || desks_safe::parse(&std::fs::read_to_string(desks_safe::path()).unwrap_or_default()).len();
+    let record = || desks_safe::read().wins.len();
     crate::EXPLORER_UP.store(false, std::sync::atomic::Ordering::Relaxed);
     desks_win::sync();
     let before = z_order(&managed);
@@ -354,22 +355,58 @@ unsafe fn live(wins: &[(String, isize)]) {
     settle();
     assert_eq!(visible(&managed), 0, "desktop 2 is empty now");
 
-    // the bar dies here: what `--restore` (or the next start) does brings every hidden window back
+    // the bar is updated or crashes and starts again: the windows stay hidden and go back onto desktop 1, the owned popup with
+    // 'normal'; the current desktop is still desktop 2
+    desks_win::forget();
+    desks_win::adopt_at_start();
+    settle();
+    let (cur, on_1) = desks_win::with(|m| (m.cur, m.on(0).len()));
+    println!("live: restarted bar: {} managed visible, current desktop {}, {on_1} windows taken back onto desktop 1, record holds {}", visible(&managed), cur + 1, record());
+    assert_eq!((visible(&managed), cur, on_1), (0, 1, managed.len()));
+    assert!(desks_win::switch(0));
+    settle();
+    println!("live: back on desktop 1 after the restart: {} managed visible, owned popup visible {}", visible(&managed), IsWindowVisible(h("owned")));
+    assert_eq!(visible(&managed), managed.len());
+    assert!(IsWindowVisible(h("owned")) != 0);
+
+    // a record that does not fit the desktops (here: 'maximized' on a desktop that does not exist) is shown, never left hidden
+    assert!(desks_win::switch(1));
+    settle();
+    let mut r = desks_safe::read();
+    r.wins.iter_mut().filter(|e| e.id.hwnd == h("maximized") as isize).for_each(|e| e.desk = 99);
+    assert!(desks_safe::put(&r));
+    desks_win::forget();
+    desks_win::adopt_at_start();
+    settle();
+    println!("live: restarted with a desktop that is gone: 'maximized' visible {} (zoomed {}), the others visible {}", IsWindowVisible(h("maximized")), IsZoomed(h("maximized")), visible(&managed) - 1);
+    assert_eq!((IsWindowVisible(h("maximized")), visible(&managed)), (1, 1));
+
+    // Explorer comes back and stays, or the bar is closed from its menu: everything is shown
+    desks_win::show_everything();
+    settle();
+    println!("live: Explorer back / bar closed: {} managed visible, record holds {}", visible(&managed), record());
+    assert_eq!((visible(&managed), record()), (managed.len(), 0));
+
+    // uninstalled while windows are hidden: `--restore --show-hidden` (another process: only the record) shows them all
+    desks_win::sync();
+    assert!(desks_win::switch(0)); // everything is on desktop 2 since it was shown there: going to desktop 1 hides it all
+    settle();
+    assert_eq!(visible(&managed), 0);
     let shown = desks_safe::restore_all();
     settle();
-    println!("live: restore_all after a 'crash': asked {shown} windows, {} managed visible, record holds {}", visible(&managed), record());
+    println!("live: uninstall (--restore --show-hidden): asked {shown} windows, {} managed visible, record holds {}", visible(&managed), record());
     assert_eq!(visible(&managed), managed.len());
     assert_eq!(record(), 0);
 
-    // a fresh model again (the bar restarted): deleting the current desktop brings its neighbour's windows
+    // deleting the current desktop brings its neighbour's windows (the model, which still counts them hidden, is told they are back)
     desks_win::with(|m| m.all_shown());
     desks_win::sync();
-    assert!(desks_win::switch(0));
+    assert!(desks_win::switch(1));
     settle();
     let hidden_now = managed.len() - visible(&managed);
-    assert!(desks_win::remove(0));
+    assert!(desks_win::remove(1));
     settle();
-    println!("live: desktop 1 deleted while current ({hidden_now} windows were on desktop 2): {} managed visible, desktops left {}", visible(&managed), desks_win::with(|m| m.desks.len()));
+    println!("live: desktop 2 deleted while current ({hidden_now} windows were on desktop 1): {} managed visible, desktops left {}", visible(&managed), desks_win::with(|m| m.desks.len()));
     assert_eq!(visible(&managed), managed.len());
     assert_eq!(desks_win::with(|m| m.desks.len()), 1);
     println!("live: desktops file: {:?}", std::fs::read_to_string(crate::appdata_file("topbar-desktops.txt")).unwrap_or_default().lines().skip(1).collect::<Vec<_>>());

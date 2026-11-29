@@ -3163,7 +3163,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_DESTROY if hwnd != BAR.load(Relaxed) as HWND => bars::destroyed(hwnd), // another bar's window went
         WM_DESTROY => {
-            desks_win::show_everything(); // the windows of the bar's other desktops come back before it goes
+            desks_win::bar_ends(); // closed for good: the other desktops' windows come back; a restart keeps them for the next bar
             pacing::set(hwnd as isize, false);
             bars::destroy_extra(); // the other bars, with their strips
             let mut ab: APPBARDATA = zeroed();
@@ -3188,12 +3188,6 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 
 fn main() {
     winrust_common::crash::install("topbar"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
-    // and then the windows the bar hid for its desktops come back: after the abort nothing of the bar could show them
-    let logged = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        logged(info);
-        desks_safe::restore_all();
-    }));
     run();
     quit(0);
 }
@@ -3212,7 +3206,11 @@ fn quit(code: u32) -> ! {
 fn run() {
     unsafe {
         if std::env::args().any(|a| a == "--restore") {
-            desks_safe::restore_all(); // the windows a killed bar had hidden for its desktops
+            // the windows a killed bar had hidden for its desktops: shown when the bar ends for good (uninstall, the give-back to
+            // Explorer); a plain --restore (an update, the watchdog's restart) leaves them to the bar that starts next
+            if desks_safe::shows_hidden(&std::env::args().collect::<Vec<_>>()) {
+                desks_safe::restore_all();
+            }
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));
             forget_taskbar_state();
             for m in bars::monitors() {
@@ -3277,8 +3275,8 @@ fn run() {
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
             return; // already running
         }
-        // windows a bar that died had hidden for its desktops come back on this one: which desktop they were on did not survive it
-        desks_safe::restore_all();
+        // windows a bar before this one hid for its desktops (an update, a crash, a restart) go back onto their desktops, hidden
+        desks_win::adopt_at_start();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // Without explorer nobody hides minimized windows: they sit as small caption stubs at the bottom left of the screen.
         // ARW_HIDE moves them off screen (this session only: fWinIni 0 does not touch the saved setting).

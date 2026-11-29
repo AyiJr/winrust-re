@@ -182,6 +182,7 @@ unsafe fn restart_bar() {
         return;
     }
     say(t!("Панель перезапущена", "The bar restarted", ja: "バーを再起動しました", pt: "A barra foi reiniciada", zh: "任务栏已重启"));
+    crate::desks_win::RESTARTING.store(true, Relaxed); // the windows of the other desktops stay hidden for the bar that comes
     let bar = BAR.load(Relaxed);
     thread::spawn(move || {
         thread::sleep(std::time::Duration::from_millis(1400));

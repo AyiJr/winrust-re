@@ -56,6 +56,13 @@ impl Guard {
     }
 }
 
+/// What `topbar.exe` is asked before the bar starts again (`Recover`): the taskbar back, and the windows the bar hid for its
+/// own desktops left hidden for the bar that comes, which puts them back on their desktops. When the bar is given up
+/// (`RestoreOnly`) they are shown too: no bar will come for them.
+fn restore_args(act: &Act) -> &'static [&'static str] {
+    if *act == Act::RestoreOnly { &["--restore", "--show-hidden"] } else { &["--restore"] }
+}
+
 pub fn run() {
     let mut g = Guard::default();
     loop {
@@ -67,7 +74,7 @@ pub fn run() {
         let act = g.step(up, broke);
         if act != Act::Nothing && let Ok(exe) = std::env::current_exe() {
             let topbar = exe.with_file_name("topbar.exe");
-            let _ = Command::new(&topbar).arg("--restore").creation_flags(0x0800_0000).status();
+            let _ = Command::new(&topbar).args(restore_args(&act)).creation_flags(0x0800_0000).status();
             if act == Act::Recover {
                 let _ = Command::new(&topbar).creation_flags(0x0800_0000).spawn(); // detached: the bar outlives this call
             }
@@ -114,6 +121,12 @@ mod tests {
         assert_eq!(acts.last(), Some(&Act::RestoreOnly), "the fourth broken spell restores without starting the bar");
         // and a taskbar that is back (no longer broken) asks for nothing more
         assert_eq!(g.step(false, false), Act::Nothing);
+    }
+
+    #[test]
+    fn the_windows_of_the_bars_desktops_are_shown_only_when_the_bar_is_given_up() {
+        assert_eq!(restore_args(&Act::Recover), ["--restore"], "the bar starts again and takes them back");
+        assert_eq!(restore_args(&Act::RestoreOnly), ["--restore", "--show-hidden"]);
     }
 
     #[test]
