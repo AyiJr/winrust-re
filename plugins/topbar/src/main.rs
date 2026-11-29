@@ -106,7 +106,7 @@ use windows_sys::Win32::{
 fn rr(v: i32) -> i32 {
     sc(v)
 }
-/// The bar stands on the left or right edge of the screen (its thickness is bar_h(), it spans the screen height).
+/// The bar stands on the left or right edge of the screen (it spans the screen height).
 fn vert() -> bool {
     i18n::style::side() != i18n::style::Side::Bottom
 }

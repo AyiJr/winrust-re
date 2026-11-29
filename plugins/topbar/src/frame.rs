@@ -2,7 +2,7 @@
 //! only when something shown changed (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
-/// Repaints (GDI+, the costly part) only when something shown changed; `tick`: every 10th tick anyway as a safety net.
+/// Repaints only when something shown changed; `tick`: every 10th tick anyway as a safety net.
 pub(crate) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
     let (last, quiet) = SIG.get();
     let s = view_sig();

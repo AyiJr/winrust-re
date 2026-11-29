@@ -1,6 +1,6 @@
 //! The bar of the Obsidian mockup: one layout table per frame (what is where), the motion state of every element, and the
 //! painter. Drawing, hit-testing and the positions of tooltips and popups all read the same `Layout`, and none of it touches
-//! the program's globals: `main.rs` hands in a `View` (what the bar shows) and a `Live` (pointer and open panels).
+//! the program's globals: `frame.rs` hands in a `View` (what the bar shows) and a `Live` (pointer and open panels).
 //!
 //! Everything is in DIPs, the mockup's CSS pixels; `Bar::frame` turns the result into device pixels for the two windows
 //! (the bar, and under it the shadow of the floating styles).
