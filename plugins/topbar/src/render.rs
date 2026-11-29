@@ -435,7 +435,7 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 /// [q=<text>] [state=<name>] [builtins] [wins=<n>] [recent] [kind=ctx|clock|winx] [desks=<n>]`
 ///
 /// `quick` shows the list of sound devices after a click on the Sound card's button: `click=23 after=800`. `switcher` takes
-/// `permon` (the list is one monitor's) and `state=desktop|desk-on` (the desktop's card chosen; opened from the desktop), `menu kind=winx` shows the sign-out submenu with `hover=23`.
+/// `permon` (the list is one monitor's) and `state=desk-on` (opened from the desktop), `menu kind=winx` shows the sign-out submenu with `hover=23`.
 ///
 /// `quick` and `wifi` also take the state of the mockup's fake machine: `on=<tiles, 0..8>` `vol=<n>` `muted` `bright=<n>`
 /// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt) or `menu=<ssid>` (the context
@@ -1183,18 +1183,14 @@ pub(crate) fn demo_taskview(scale: f32, screen: (i32, i32), n_wins: usize, n_des
 /// The card a demo switcher shows as chosen: `Switch::selected` is a plain function, so the state is handed over here.
 static DEMO_SW_SEL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
-/// `state=desktop` chooses the desktop's card (the last one); `state=desk-on` is the switcher opened from the desktop after Show
-/// desktop: every window minimized and the first one, the window that was in front, chosen. Without a state the second card is
-/// chosen, as Alt+Tab opens it: with `wins=1` that is the desktop's.
+/// `state=desk-on` is the switcher opened from the desktop after Show desktop: every window minimized and the first one, the window
+/// that was in front, chosen. Without a state the second card is chosen, as Alt+Tab opens it: with `wins=1` that is the desktop's
+/// card, which only a lone window on screen has.
 fn demo_switcher(scale: f32, screen: (i32, i32), n_wins: usize, per_monitor: bool, state: &str, icon: &dyn Fn(&str) -> Hi) -> Box<dyn ui::panel::Content> {
     use std::rc::Rc;
     use ui::taskview::{DeskCard, OwnedIcon, Switch, Switcher, WinCard};
     let desk_on = state == "desk-on";
-    let sel = match state {
-        "desktop" => n_wins,
-        _ if desk_on => 0,
-        _ => 1,
-    };
+    let sel = if desk_on { 0 } else { 1 };
     DEMO_SW_SEL.store(sel, std::sync::atomic::Ordering::Relaxed);
     let fr = |l: f32, t: f32, w: f32, h: f32| ((l * scale) as i32, (t * scale) as i32, ((l + w) * scale) as i32, ((t + h) * scale) as i32);
     let frames = [fr(300.0, 120.0, 850.0, 560.0), fr(520.0, 200.0, 760.0, 300.0), fr(80.0, 90.0, 640.0, 420.0), fr(700.0, 60.0, 600.0, 400.0)];
@@ -1206,8 +1202,9 @@ fn demo_switcher(scale: f32, screen: (i32, i32), n_wins: usize, per_monitor: boo
     if let Some(icon) = demo_snapshot() { crate::snapshots::insert(4, Rc::new(OwnedIcon(icon)), 480, 270); }
     let selected = || DEMO_SW_SEL.load(std::sync::atomic::Ordering::Relaxed);
     // the desktop's card shows one of Windows' own wallpapers, as the Task view demo's tiles do: nothing of this machine's
-    let desk = DeskCard { wallpaper: r"C:\Windows\Web\Wallpaper\Windows\img19.jpg".into() };
-    Box::new(Switcher::new(scale, (0, 0, screen.0, screen.1), cards, per_monitor, Switch { selected, point: |_| {}, pick: |_| {}, focus: || false }).desktop(desk))
+    let panel = Switcher::new(scale, (0, 0, screen.0, screen.1), cards, per_monitor, Switch { selected, point: |_| {}, pick: |_| {}, focus: || false });
+    // the live switcher's rule: the desktop's card follows a lone window on screen, never more windows nor the desktop itself
+    if n_wins == 1 && !desk_on { Box::new(panel.desktop(DeskCard { wallpaper: r"C:\Windows\Web\Wallpaper\Windows\img19.jpg".into() })) } else { Box::new(panel) }
 }
 
 fn demo_snapshot() -> Option<Hi> {
