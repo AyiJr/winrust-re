@@ -17,27 +17,8 @@ pub fn size(bytes: u64) -> String {
     if b >= 1024.0 * GB { format!("{:.2} TB", b / (1024.0 * GB)) } else { format!("{:.1} GB", b / GB) }
 }
 
-/// "73%, on battery" / "100%, plugged in" / "No battery". (The Power page draws the numbers of `status` instead; this is the line of text.)
-#[allow(dead_code)]
-pub fn battery(on_ac: u8, flag: u8, percent: u8) -> String {
-    if flag == 128 || flag == 255 || percent > 100 {
-        return t!("Нет батареи", "No battery", ja: "バッテリーなし", pt: "Sem bateria", zh: "无电池").into();
-    }
-    let src = if on_ac == 1 { t!("от сети", "plugged in", ja: "電源接続中", pt: "conectado à tomada", zh: "已接通电源") } else { t!("от батареи", "on battery", ja: "バッテリー駆動", pt: "na bateria", zh: "使用电池") };
-    format!("{percent}%, {src}")
-}
-
-#[allow(dead_code)]
-pub fn battery_text() -> String {
-    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
-        return "?".into();
-    }
-    battery(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent)
-}
-
 /// The battery as the Power page draws it: the percentage, whether the charger is in and charging, the time left on battery.
-/// None without a battery (the same test as `battery`).
+/// None without a battery.
 pub fn status() -> Option<crate::os::Battery> {
     let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     if unsafe { GetSystemPowerStatus(&mut s) } == 0 || s.BatteryFlag == 128 || s.BatteryFlag == 255 || s.BatteryLifePercent > 100 {
@@ -179,13 +160,6 @@ mod tests {
     fn sizes_read_in_gb_and_tb() {
         assert_eq!(size(500 << 30), "500.0 GB");
         assert_eq!(size(2 << 40), "2.00 TB");
-    }
-
-    #[test]
-    fn battery_text_covers_no_battery_and_both_sources() {
-        assert_eq!(battery(1, 128, 255), "Нет батареи");
-        assert_eq!(battery(0, 0, 73), "73%, от батареи");
-        assert_eq!(battery(1, 8, 100), "100%, от сети");
     }
 
     #[test]

@@ -456,7 +456,7 @@ impl Settings {
         cx.invalidate();
     }
 
-    /// What a click on a switch or a button that is not a list does (the old `display_or_mute`, and the rest of the plain ops).
+    /// What a click on a switch or a button that is not a list does.
     pub fn do_op(&mut self, op: Op, cx: &mut Cx) {
         let o = os();
         match op {
@@ -510,7 +510,7 @@ impl Settings {
         again
     }
 
-    /// What a click on a button of a line does (the old `run_cmd`).
+    /// What a click on a button of a line does.
     pub fn run_cmd(&mut self, key: &str, label: &str, cmd: Cmd, cx: &mut Cx) {
         let o = os();
         match cmd {
