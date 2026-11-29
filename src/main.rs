@@ -133,7 +133,6 @@ const PLUGINS: &[Plugin] = &[
         actions: Some((pu_install, pu_uninstall)),
         bulk: false, // destructive and permanent: only on request, never as part of "install everything"
     },
-    Plugin { name: "chrome-rs", warn: Tr("", "", "", "", ""), installed: || false, actions: None, bulk: true }, // a browser in Rust: installation is not available yet (placeholder)
 ];
 
 /// The installable plugins, in install order (topbar comes before rust-explorer, which needs it).
