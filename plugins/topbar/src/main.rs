@@ -45,9 +45,12 @@ mod desks;
 mod desks_safe;
 mod desks_win;
 mod desks_wall;
+mod desks_slide;
 mod desks_demo;
 #[cfg(test)]
 mod desks_probe;
+#[cfg(test)]
+mod desks_probe_games;
 mod wins;
 mod wmi;
 mod render;
@@ -2931,6 +2934,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == 11 => vdesk::step(hwnd),
         WM_TIMER if wp == desks_win::FOCUS_TIMER => desks_win::focus_tick(hwnd),
         WM_TIMER if wp == desks_win::EXPLORER_TIMER => desks_win::explorer_stayed(hwnd),
+        WM_TIMER if wp == desks_slide::SLIDE_TIMER => desks_slide::done(hwnd),
         WM_TIMER if wp == 6 => hide_tip(hwnd), // the volume readout after a wheel turn
         WM_TIMER if wp == 3 => fs_update(hwnd),
         WM_TIMER if wp == 7 => {

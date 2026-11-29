@@ -235,6 +235,7 @@ pub(crate) unsafe fn start() {
     if vdesk::own() {
         prepare_all();
         apply();
+        desks_slide::warm(); // the push's devices, so no switch waits for them
     }
 }
 

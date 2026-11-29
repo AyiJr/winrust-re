@@ -36,11 +36,11 @@ unsafe extern "system" {
 const DESK: &str = "winrust-desks-probe";
 const HANG: u32 = WM_APP + 1;
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     std::env::temp_dir().join("winrust-desks-probe")
 }
 
@@ -249,7 +249,7 @@ fn spread(mut v: Vec<u128>) -> String {
     format!("min {} / median {} / max {} us over {}", v[0], v[v.len() / 2], v[v.len() - 1], v.len())
 }
 
-unsafe fn wait_until(limit: Duration, done: impl Fn() -> bool) -> Option<Duration> {
+pub(crate) unsafe fn wait_until(limit: Duration, done: impl Fn() -> bool) -> Option<Duration> {
     let t = Instant::now();
     while t.elapsed() < limit {
         if done() {
@@ -266,6 +266,11 @@ unsafe fn states(name: &str, h: HWND) -> String {
 
 /// Makes the probe desktop and its host's windows, runs `f` on a thread attached to that desktop, and takes everything down.
 fn on_probe_desktop(f: fn(&[(String, isize)])) {
+    on_probe_desktop_with("desks_probe::host", f);
+}
+
+/// [`on_probe_desktop`] with another host (a test of this binary that makes the windows and writes `host.txt`).
+pub(crate) fn on_probe_desktop_with(host_test: &str, f: fn(&[(String, isize)])) {
     let d = dir();
     let _ = std::fs::create_dir_all(&d);
     let _ = std::fs::remove_file(d.join("host.txt"));
@@ -274,7 +279,7 @@ fn on_probe_desktop(f: fn(&[(String, isize)])) {
         let desk = CreateDesktopW(wide(DESK).as_ptr(), null(), null(), 0, 0x1000_0000, null()); // GENERIC_ALL
         assert!(!desk.is_null(), "CreateDesktop: {}", GetLastError());
         label_low(desk);
-        let host = spawn(null_mut(), "desks_probe::host --exact --ignored --test-threads=1").expect("host");
+        let host = spawn(null_mut(), &format!("{host_test} --exact --ignored --test-threads=1")).expect("host");
         let got = wait_until(Duration::from_secs(20), || d.join("host.txt").exists());
         assert!(got.is_some(), "the host did not report its windows");
         let text = std::fs::read_to_string(d.join("host.txt")).unwrap_or_default();
