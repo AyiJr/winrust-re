@@ -26,6 +26,7 @@ mod net;
 mod perf;
 mod perfview;
 mod res;
+mod single;
 mod slow;
 mod startup;
 mod store;
@@ -126,6 +127,17 @@ fn main() {
         sys::start_real_taskmgr(&args[1..].join(" "), false);
         return;
     }
+    let ifeo = sys::taskmgr_args(&args); // Some = started in place of taskmgr.exe
+    // One Task Manager at a time: a second start shows the window of the first (from the tray too) and ends. Before the hop to
+    // administrator rights below, so the foreground the key or the click gave us can be passed on.
+    if !args.iter().any(|a| a == single::RELAUNCHED)
+        && let Some(h) = single::running()
+    {
+        if !args.iter().any(|a| a == "--tray") {
+            single::bring(h, ifeo.as_deref().is_some_and(|a| a.to_lowercase().contains("/startup")));
+        }
+        return;
+    }
     // Without administrator rights the manager cannot end protected processes (Malwarebytes and the like): start again through the
     // scheduler's task, with rights and no UAC. "--tray" goes in a file: the task has no arguments.
     let tray_flag = store::dir().join("tray.flag");
@@ -139,7 +151,6 @@ fn main() {
         }
         let _ = std::fs::remove_file(&tray_flag);
     }
-    let ifeo = sys::taskmgr_args(&args); // Some = started in place of taskmgr.exe
     // We stand in for the system's task manager: if we fall, Ctrl+Shift+Esc must not be left without an answer.
     // (panic = "abort" calls this hook first anyway.) The shared hook (crash::install, first thing in main) has written the message
     // to %LOCALAPPDATA%\WinRust\crash.log by then; this runs after it, with the task manager's own log kept as it was.
@@ -159,6 +170,7 @@ fn main() {
     let startup_asked = ifeo.as_deref().is_some_and(|a| a.to_lowercase().contains("/startup"));
     let page = if startup_asked { Page::Startup } else { NAV.get(cfg.view).map_or(Page::Processes, |n| n.0) };
     let app = Tm::new(Arc::new(Real::new()), Data::new(cfg), None, hidden, page);
-    let code = run(Box::new(app), Options { class: "WinRustTaskMgr", size: (1280.0, 780.0), icon: 1, place_file: place_path("rtaskmgr") });
+    single::hold();
+    let code = run(Box::new(app), Options { class: single::CLASS, size: (1280.0, 780.0), icon: 1, place_file: place_path("rtaskmgr") });
     quit(code as u32);
 }

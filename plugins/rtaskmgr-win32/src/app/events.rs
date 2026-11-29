@@ -20,6 +20,7 @@ impl App for Tm {
         if !self.is_demo() {
             self.tick(); // the first numbers, so that the first frame has a table
             self.m.tray_add(hwnd);
+            crate::single::accept(hwnd); // a second start without administrator rights asks this one to show itself
         }
         self.refresh_tray_menu();
         // the timer needs a `Cx`: the first message gives it one
@@ -251,7 +252,12 @@ impl App for Tm {
                 }
                 cx.wake_in(if self.hidden_start { 5000 } else { 1000 });
             }
-            MSG_TRAY_SHOW => self.show_window(cx),
+            MSG_TRAY_SHOW => {
+                self.show_window(cx);
+                if wp == crate::single::SHOW_STARTUP {
+                    self.go_page(Page::Startup); // a second `taskmgr /0 /startup` (Settings' startup apps)
+                }
+            }
             MSG_TRAY_CMD => {
                 let act = match wp {
                     1 => Act::ShowWindow,
