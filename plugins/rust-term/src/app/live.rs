@@ -242,6 +242,24 @@ impl Backend for Real {
             let _ = writeln!(f, "{line}");
         }
     }
+
+    fn settings(&self) -> String {
+        settings_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()
+    }
+
+    fn save_settings(&self, text: &str) {
+        let Some(path) = settings_path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// `%APPDATA%\WinRust\rs-term.txt`: the settings, a `key=value` to a line (they follow the user from machine to machine, as the other
+/// apps' settings under %APPDATA% do; the history is the machine's own, under %LOCALAPPDATA%).
+fn settings_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("WinRust").join("rs-term.txt"))
 }
 
 /// `%LOCALAPPDATA%\WinRust\rs-term-history.txt`: the commands, one to a line, the oldest first.

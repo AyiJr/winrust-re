@@ -89,6 +89,11 @@ impl Terminal {
                 return true;
             }
         }
+        // Ctrl+F is the find bar's while the composer has the keys (a program that has them reads it as its own key)
+        if ctrl && !shift && !alt && vk == 0x46 && !tab.takeover {
+            self.open_find(cx);
+            return true;
+        }
         // the keys of the view, whatever the shell is doing
         if plain && (vk == input::VK_PRIOR || vk == input::VK_NEXT) {
             self.flow_page(if vk == input::VK_PRIOR { -1 } else { 1 }, cx);
@@ -154,8 +159,13 @@ impl Terminal {
             }
             Out::Tab => self.tab_complete(cx),
             Out::Esc => {
-                if let Some(t) = self.tab_mut() {
-                    t.flow.sel = None;
+                // Esc lets go of the selected block first, then closes the find bar
+                if self.tab().is_some_and(|t| t.flow.sel.is_some()) {
+                    if let Some(t) = self.tab_mut() {
+                        t.flow.sel = None;
+                    }
+                } else {
+                    self.find = None;
                 }
             }
         }
@@ -185,7 +195,7 @@ impl Terminal {
 
     /// The suggestion of the last block, when it has one ("Did you mean cargo test").
     fn last_suggestion(&self) -> Option<String> {
-        let t = self.tab()?;
+        let t = self.tab().filter(|t| t.did_you_mean)?;
         let b = t.blocks.list().iter().rev().find(|b| b.output.is_some() && b.prompt >= t.flow.hidden_before)?;
         t.flow.meta.get(&b.prompt)?.sug.clone()
     }

@@ -1,12 +1,35 @@
-//! The things the window does that a key, a button or (later) the command palette asks for, and the keys that ask for them. One list, so
-//! the palette of the next step shows exactly what the shortcuts do, with the same key hints.
+//! The things the window does that a key, a button or the command palette asks for, and the keys that ask for them. One list, so the
+//! palette shows exactly what the shortcuts do, with the same key hints.
 use super::input::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// A new tab with the profile at this index (the picker's order); `None` is the default profile.
     NewTab(Option<usize>),
+    /// The focused pane (the tab, when it is its only one).
+    ClosePane,
+    /// "Split pane right".
+    Split,
+    /// The pane this many places to the right (negative: left) takes the keys.
+    Pane(i8),
+    /// The find bar (Ctrl+F in the block view, Ctrl+Shift+F anywhere).
+    Find,
+    /// The command palette (Ctrl+Shift+P, the caption's "Commands").
+    Palette,
+    /// The blocks of the focused pane are cleared away (Ctrl+L in the composer).
+    ClearScreen,
+    /// The history popup of the composer (Ctrl+R in the composer).
+    SearchHistory,
+    /// New tabs open with the profile at this index from now on.
+    MakeDefault(usize),
+    /// The current tab with all its panes.
     CloseTab,
+    /// The shell of the focused pane, which ended, starts again (Enter does it too).
+    Restart,
+    /// The settings panel (Ctrl+,).
+    Settings,
+    /// Light or dark, or the suite's choice.
+    Theme(super::settings::Theme),
     NextTab,
     PrevTab,
     /// The tab at this place (Alt+1 ..), counted from 0.
@@ -29,8 +52,17 @@ impl Action {
         match self {
             Action::NewTab(None) => "Ctrl+Shift+T".into(),
             Action::NewTab(Some(i)) if i < 9 => format!("Ctrl+Shift+{}", i + 1),
-            Action::NewTab(Some(_)) => String::new(),
-            Action::CloseTab => "Ctrl+Shift+W".into(),
+            Action::NewTab(Some(_)) | Action::MakeDefault(_) | Action::CloseTab | Action::Theme(_) => String::new(),
+            Action::Settings => "Ctrl+,".into(),
+            Action::Restart => "Enter".into(),
+            Action::ClosePane => "Ctrl+Shift+W".into(),
+            Action::Split => "Ctrl+Shift+D".into(),
+            Action::Pane(d) if d < 0 => "Alt+\u{2190}".into(),
+            Action::Pane(_) => "Alt+\u{2192}".into(),
+            Action::Find => "Ctrl+F".into(),
+            Action::Palette => "Ctrl+Shift+P".into(),
+            Action::ClearScreen => "Ctrl+L".into(),
+            Action::SearchHistory => "Ctrl+R".into(),
             Action::NextTab => "Ctrl+Tab".into(),
             Action::PrevTab => "Ctrl+Shift+Tab".into(),
             Action::GoTab(i) => format!("Alt+{}", i + 1),
@@ -57,7 +89,10 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool, alt_screen: bool) -
     if ctrl && shift && !alt {
         return match vk {
             _ if letter('T') => Some(Action::NewTab(None)),
-            _ if letter('W') => Some(Action::CloseTab),
+            _ if letter('W') => Some(Action::ClosePane),
+            _ if letter('D') => Some(Action::Split),
+            _ if letter('F') => Some(Action::Find),
+            _ if letter('P') => Some(Action::Palette),
             _ if letter('C') => Some(Action::Copy),
             _ if letter('V') => Some(Action::Paste),
             _ if letter('A') => Some(Action::SelectAll),
@@ -75,6 +110,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool, alt_screen: bool) -
             VK_OEM_MINUS | VK_SUBTRACT => Some(Action::Zoom(-1)),
             0x30 | 0x60 => Some(Action::Zoom(0)),
             VK_INSERT => Some(Action::Copy),
+            VK_OEM_COMMA => Some(Action::Settings),
             _ => None,
         };
     }
@@ -95,6 +131,17 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool, alt_screen: bool) -
     None
 }
 
+/// The keys that move between the panes of a divided tab (Alt+Left, Alt+Right, as in Windows Terminal); with one pane they are the
+/// program's.
+#[must_use]
+pub fn pane_key(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
+    match vk {
+        VK_LEFT if alt && !ctrl && !shift => Some(Action::Pane(-1)),
+        VK_RIGHT if alt && !ctrl && !shift => Some(Action::Pane(1)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,7 +149,8 @@ mod tests {
     #[test]
     fn the_windows_own_keys_are_ctrl_shift() {
         assert_eq!(shortcut('T' as u32, true, true, false, false), Some(Action::NewTab(None)));
-        assert_eq!(shortcut('W' as u32, true, true, false, false), Some(Action::CloseTab));
+        assert_eq!(shortcut('W' as u32, true, true, false, false), Some(Action::ClosePane));
+        assert_eq!(shortcut('D' as u32, true, true, false, false), Some(Action::Split));
         assert_eq!(shortcut('C' as u32, true, true, false, false), Some(Action::Copy));
         assert_eq!(shortcut('V' as u32, true, true, false, false), Some(Action::Paste));
         assert_eq!(shortcut(0x32, true, true, false, false), Some(Action::NewTab(Some(1))));
@@ -139,5 +187,14 @@ mod tests {
         assert_eq!(Action::NewTab(Some(0)).hint(), "Ctrl+Shift+1");
         assert_eq!(Action::NewTab(Some(11)).hint(), "");
         assert_eq!(Action::Zoom(-1).hint(), "Ctrl+-");
+        assert_eq!(Action::Split.hint(), "Ctrl+Shift+D");
+    }
+
+    #[test]
+    fn alt_and_an_arrow_move_between_panes() {
+        assert_eq!(pane_key(VK_LEFT, false, false, true), Some(Action::Pane(-1)));
+        assert_eq!(pane_key(VK_RIGHT, false, false, true), Some(Action::Pane(1)));
+        assert_eq!(pane_key(VK_RIGHT, true, false, true), None, "AltGr is not Alt");
+        assert_eq!(pane_key(VK_UP, false, false, true), None);
     }
 }

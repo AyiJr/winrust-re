@@ -1,256 +1,356 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
-
-<h1 align="center">WinRust</h1>
-
-<p align="center"><b>Rust で作り直した Windows シェル。</b><br>
-タスクバー、スタート、ファイル マネージャー、設定、タスク マネージャー、検索を、GPU で描画される小さなネイティブ プログラムとして実装しました。<br>
-<sub>RE エディション · Obsidian デザイン</sub></p>
+<h1 align="center">
+  <img src="assets/logo.svg" alt="WinRust RE のロゴ" width="64" valign="middle"> WinRust RE
+</h1>
 
 <p align="center">
-  <img alt="Windows 10 と 11、x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0f172a?logo=windows&logoColor=white">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024%20edition-0f172a?logo=rust&logoColor=white">
-  <img alt="Direct2D と DirectComposition で描画" src="https://img.shields.io/badge/drawn%20with-Direct2D%20%C2%B7%20DirectComposition-0f172a">
-  <img alt="ライセンス MIT または Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-0f172a">
+  <img alt="Windows 10 / 11、x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-14b8a6?style=flat-square&logo=windows&logoColor=white&labelColor=0f172a">
+  <img alt="Rust 2024 エディション" src="https://img.shields.io/badge/Rust-2024%20edition-14b8a6?style=flat-square&logo=rust&logoColor=white&labelColor=0f172a">
+  <img alt="ライセンス: MIT または Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-14b8a6?style=flat-square&labelColor=0f172a">
+  <a href="https://github.com/limeflash/winrust-re/releases/latest"><img alt="最新リリース" src="https://img.shields.io/github/v/release/limeflash/winrust-re?style=flat-square&label=release&color=14b8a6&labelColor=0f172a"></a>
+  <a href="https://github.com/limeflash/winrust-re/releases"><img alt="全リリースのダウンロード数" src="https://img.shields.io/github/downloads/limeflash/winrust-re/total?style=flat-square&color=14b8a6&labelColor=0f172a"></a>
+  <a href="https://github.com/limeflash/winrust-re/stargazers"><img alt="GitHub のスター" src="https://img.shields.io/github/stars/limeflash/winrust-re?style=flat-square&color=14b8a6&labelColor=0f172a"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/limeflash/winrust-re/releases/latest"><b>ダウンロード</b></a> ·
-  <a href="#インストール">インストール</a> ·
-  <a href="#ツアー">ツアー</a> ·
-  <a href="#仕組み">仕組み</a> ·
-  <a href="#数値">数値</a> ·
-  <a href="#開発者向け">開発者向け</a>
+  <sub><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · 日本語 · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.zh.md">简体中文</a></sub>
 </p>
 
-<p align="center"><a href="README.md">English</a> | <a href="README.ru.md">Русский</a> | 日本語 | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a></p>
+<h2 align="center">Windows のデスクトップを、Rust で作り直す。</h2>
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.webp">
-  <img alt="Obsidian デザインで、フローティング バーの上に重なったファイル マネージャーとタスク マネージャー" src="docs/screenshots/hero.webp">
-</picture>
+<p align="center">
+  タスク バー、スタート、エクスプローラー、設定、タスク マネージャー、Windows Search を、GPU で描く小さなネイティブ プログラムとして作り直し、独自のターミナルも加えました。.NET も WebView も使いません。どのウィンドウも数十ミリ秒で開き、ライトでもダークでも同じデザインでそろい、インストーラーが変えたものはボタンひとつで元に戻ります。
+</p>
 
-<p align="center"><sub>このページのすべての画像は、プログラム自身がヘッドレスでデモ データから描画したものです（<code>--render</code>、<a href="scripts/readme-shots.py">scripts/readme-shots.py</a>）。GitHub のテーマに合わせて配色が変わります。</sub></p>
+<h3 align="center"><a href="https://github.com/limeflash/winrust-re/releases/latest"><ins>WinRust RE をダウンロード</ins></a> &nbsp;·&nbsp; <a href="#インストール"><ins>インストール</ins></a> &nbsp;·&nbsp; <a href="#機能"><ins>ツアー →</ins></a></h3>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.webp">
+    <img src="docs/screenshots/hero.webp" width="960" alt="画面全体を覆う WinRust RE のスタート。上に 3 つのデスクトップ、その下に検索欄、アプリのタブ、フォルダーを含むアプリのグリッド、最近使ったファイル、下端にバー">
+  </picture>
+</p>
+
+<p align="center"><sub>このページの画像はすべて、プログラム自身がウィンドウを出さずにデモ データから描いたものです（<a href="scripts/readme-shots.py">scripts/readme-shots.py</a>）。GitHub のテーマに合わせて切り替わります。</sub></p>
 
 > [!WARNING]
-> WinRust は Windows 検索を無効にし、タスクバーを隠し、Explorer の代わりにシェルになることもあります。exe にはコード署名がないため、SmartScreen が警告を表示します。インストール前に復元ポイントが作成され、アンインストール時にすべての変更が元に戻りますが、まずは予備のマシンか仮想マシンでお試しください。
+> WinRust RE は Windows Search を無効にし、タスク バーを隠し、エクスプローラーに代わってシェルになることもできます。exe はコード署名されていないため、SmartScreen の警告が出ます。インストール前に復元ポイントが作られ、アンインストールですべての変更が元に戻りますが、まずは予備の PC か仮想マシンで試してください。
 
-## 主な機能
-
-| | プログラム | 概要 | 置き換え対象 |
-|---|---|---|---|
-| ▣ | **topbar** | すべてのモニターに表示されるバー。スタートと検索、クイック設定、通知センター、カレンダー、タスク ビューと仮想デスクトップ、ジャンプ リスト、ウィンドウ プレビュー、Alt+Tab、Win+X、スクリーンショットと画面録画のツール | タスクバーとそのフライアウト |
-| ▤ | **rust-explorer** | タブ、プレビュー ウィンドウ、独自のコピー機能と ZIP エンジンを備えたファイル マネージャー。デスクトップも描画します | エクスプローラー（任意でシェルとして置き換え） |
-| ⚙ | **rust-settings** | ディスプレイ、サウンド、電源、ネットワーク、Bluetooth、アプリ、既定のアプリ、通知、プライバシー、キーボードとマウス、日付と時刻、個人用設定、Windows Update | それらのページの Windows 設定 |
-| ◔ | **rtaskmgr** | プロセス、パフォーマンス、アプリの履歴、スタートアップ、ユーザー、詳細、サービスに加え、スピード（ゲームと作業のプロファイル）と「何が遅い？」 | タスク マネージャー（Ctrl+Shift+Esc） |
-| ⌕ | **rust-search** | すべての NTFS ドライブを数ミリ秒で検索。Alt+Space | Windows 検索 |
-| ▦ | **WinRust Disk** | MFT から直接読み取った、ディスク使用量のマップ | — |
-| ◐ | **フォト ビューアー** | 高速なビューアー。EXIF の回転に対応し、「プログラムから開く」に表示 | — |
-| ⬇ | **インストーラー** | 1 つの exe。Express または カスタム、5 言語、署名付きアップデート、すべてを元に戻すボタンが 1 つ | — |
-
-ほかにも、**rs-shell**（Explorer 以外がシェルのときにセッションを維持）、**reshell**（デスクトップのホットキーと、バーが停止したときにタスクバーを戻すウォッチドッグ）、**rs-du**（30 日間の隔離付きディスク クリーナー）、そしてコマンド ラインのみの **debloat**（テレメトリ、Copilot、Recall、広告を無効化。元に戻せます）と **purge**（同梱の Store アプリを削除。元に戻せず、事前に一覧を表示）があります。ターミナルも開発中で、VT コアと ConPTY レイヤーは完成してテスト済みです。
-
-## ツアー
+## 機能
 
 <table>
 <tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/explorer-light.webp"><img alt="ファイル マネージャー" src="docs/screenshots/explorer.webp"></picture>
-<p><b>ファイル マネージャー。</b> タブ、プレビュー ウィンドウ、空き容量付きのドライブ、割り当てたネットワーク ドライブ。どのプログラムからでも「フォルダーで表示」を使うと、ファイルを選択して中央に表示します。更新してもスクロール位置と選択は保たれ、<code>.zip</code> はフォルダーのように開けます。</p>
+<td width="50%" valign="middle">
+
+### 画面いっぱいのスタート
+
+Win キーを押すとスタートが画面を覆います。上にはデスクトップ、アプリ・ファイル・設定の検索、自分で作るアプリのタブ。アプリを別のアプリに重ねればフォルダーになります。
+
+[ソース →](plugins/topbar/src/ui/start_panel.rs)
+
 </td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-light.webp"><img alt="タスク マネージャー" src="docs/screenshots/taskmgr.webp"></picture>
-<p><b>タスク マネージャー。</b> アプリごとにまとめたプロセスを CPU、メモリ、ディスク、ネットワーク、GPU の使用率とともに表示。効率モードに対応し、ツリー全体の終了も可能。パフォーマンス、アプリの履歴、各項目が起動を遅らせた時間付きのスタートアップ アプリ、ユーザー、詳細、サービスも備えます。</p>
-</td>
-</tr>
-<tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.webp"><img alt="設定、ディスプレイ" src="docs/screenshots/settings.webp"></picture>
-<p><b>設定。</b> 解像度、リフレッシュ レート、拡大率、HDR、複数ディスプレイの配置（ドラッグで変更）。表示モードを変更するたびに確認が入り、15 秒後には自動的に元に戻ります。</p>
-</td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-network-light.webp"><img alt="設定、ネットワーク" src="docs/screenshots/settings-network.webp"></picture>
-<p><b>ネットワーク。</b> すべてのアダプターの Wi-Fi（パスワードまたは 802.1X）、アドレス付きのイーサネット、VPN とプロキシ、機内モード。すべて文書化された Win32 API で処理し、コマンドは一切実行しません。</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/start-light.webp"><img src="docs/screenshots/start.webp" width="100%" alt="Craft というタブのアプリを選んでいるスタート。アプリのタイルのうち 8 つにチェック、上に検索欄と Done ボタン"></picture>
 </td>
 </tr>
 <tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-speed-light.webp"><img alt="タスク マネージャー、スピード" src="docs/screenshots/taskmgr-speed.webp"></picture>
-<p><b>スピード。</b> ゲームと作業のプロファイル。バックグラウンドのサービスを停止し、あとで再開します（ゲーム プロファイルの間、コアを占有し続けるバックグラウンド プログラムには効率モードを適用）。待機中のメモリの解放、バックグラウンドの作業の削減、NTFS の高速化、広告をブロックする hosts ファイル、ゲーム向けの VBS の無効化（事前に確認）。すべての切り替えはオプトインで、アンインストール時に元に戻ります。</p>
+<td width="50%" valign="middle">
+
+### 思いどおりのバー
+
+Classic、Floating、Dock の形を選び、各モニターの下・左・右に置き、ピン留めボタンはドラッグで並べ替え。全画面の動画の上でも、端にポインターを置けばバーが出てきます。
+
+[ソース →](plugins/topbar)
+
 </td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/disk-light.webp"><img alt="WinRust Disk" src="docs/screenshots/disk.webp"></picture>
-<p><b>WinRust Disk。</b> ドライブ全体のツリーマップを数秒で表示。データは MFT から読み取ります。削除時には、システム フォルダーを拒否するチェックを行います。</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/bar-light.webp"><img src="docs/screenshots/bar.webp" width="100%" alt="フローティング バーの上に開いたバーの設定。Classic・Floating・Dock の形、5 つのアクセント色、ライト・ダーク・自動、言語、バーの位置、ウィンドウの並べ替えの行"></picture>
 </td>
 </tr>
 <tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/photos-light.webp"><img alt="フォト ビューアー" src="docs/screenshots/photos.webp"></picture>
-<p><b>フォト ビューアー。</b> 約 47 ms で開き、ウィンドウの作成中に画像のデコードを進めます。フィルム ストリップ、詳細、「壁紙に設定」を備えます。</p>
+<td width="50%" valign="middle">
+
+### クイック設定
+
+Wi-Fi、Bluetooth、夜間モード、音量、再生中のメディア、バッテリーがバーからワンクリック。タイルをドラッグして好きな場所に置けば、その順番を覚えています。
+
+[ソース →](plugins/topbar/src/ui/quick_popup.rs)
+
 </td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/installer-light.webp"><img alt="インストーラー" src="docs/screenshots/installer.webp"></picture>
-<p><b>インストーラー。</b> コンポーネントを選ぶと、それぞれのライブ プレビューが表示されます。Express は安全な構成をインストールし、エクスプローラーはそのまま残します。</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/quick-light.webp"><img src="docs/screenshots/quick.webp" width="100%" alt="バーの右端の上にあるクイック設定。Dark style のタイルが持ち上げられて 2 番目の位置へ運ばれ、ほかのタイルは暗くなっている"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### ブロックで答えるターミナル
+
+コマンドはフォルダー、ブランチ、終了コード、「Did you mean」の提案付きのブロックで返ります。ウィンドウをペインに分割し、出力を検索し、どの操作もコマンド パレット（Ctrl+Shift+P）から。
+
+[ソース →](plugins/rust-term)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="2 つのペインに分割したターミナル。左は git status、警告 1 件の cargo ビルド、Did you mean cargo test の提案が出た失敗コマンドのブロック、右は自分のペインで動く htop"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### ファイル マネージャー
+
+タブとプレビュー ペインで閲覧し、.zip はフォルダーのように開けます。小さなファイル数千個のコピーはエクスプローラーのエンジンの約 7 倍の速さ。デスクトップの描画も担えます。
+
+[数値 →](#数値)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/explorer-light.webp"><img src="docs/screenshots/explorer.webp" width="100%" alt="ピクチャ フォルダーを開いたファイル マネージャー。左にドライブと空き容量、右に選んだ写真のプレビュー"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 設定
+
+解像度、拡大率、HDR、サウンド デバイスの切り替え、Wi-Fi への接続、そして接続前にコードを照合する Bluetooth のペアリング。ディスプレイの変更は、確定しなければ 15 秒で元に戻ります。
+
+[ソース →](plugins/rust-settings)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.webp"><img src="docs/screenshots/settings.webp" width="100%" alt="設定の Bluetooth ページで、スマートフォンに同じ 6 桁のコードが出ているかを尋ねるダイアログと Cancel・Codes match ボタン"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### タスク マネージャー
+
+アプリごとにまとめたプロセスと CPU・メモリ・ディスク・ネットワーク・GPU、ツリーごとの終了、そしてどのスタートアップ アプリが起動を何秒遅らせたか。Ctrl+Shift+Esc で開きます。
+
+[ソース →](plugins/rtaskmgr-win32)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-light.webp"><img src="docs/screenshots/taskmgr.webp" width="100%" alt="タスク マネージャーのプロセス ページ。アプリごとの CPU・メモリ・ディスク・ネットワーク・GPU 使用量と、一覧の上に署名のないプロセスの警告"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### スピード
+
+ゲームか仕事のプロファイルに切り替えると、不要なバックグラウンド サービスが止まり、戻せばまた起動します。どの調整もオプトインで、アンインストールで元に戻ります。
+
+[Windows への変更点 →](#windows-への変更点)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-speed-light.webp"><img src="docs/screenshots/taskmgr-speed.webp" width="100%" alt="タスク マネージャーのスピード ページ。Normal・Game・Work のプロファイル、Clear cache ボタン付きのメモリ バー、それぞれにスイッチのある調整の一覧"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### スクリーンショットと録画
+
+Win+Shift+S で領域・ウィンドウ・画面全体を切り取り、Win+Shift+R で MP4 に録画、マイクの音も入れられます。選択の枠が録画に写り込むことはありません。
+
+[ソース →](plugins/topbar/src/snip.rs)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/capture-light.webp"><img src="docs/screenshots/capture.webp" width="100%" alt="暗くしたデスクトップの上のスクリーンショット選択。選んだ領域とそのサイズ、上に Region・Window・Full screen、選択の横に Copy と Done"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### WinRust Disk
+
+ドライブを何が占めているかを四角形のマップで表示。NTFS のマスター ファイル テーブルから直接、数秒で読み取ります。不要なものは削除でき、システム フォルダーは拒否されます。
+
+[ソース →](plugins/winrust-disk)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/disk-light.webp"><img src="docs/screenshots/disk.webp" width="100%" alt="ドライブ C を種類ごとに色分けしたフォルダーのツリーマップで表示する WinRust Disk。右に合計と大きなフォルダーの一覧"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### フォト ビューアー
+
+画像は約 47 ミリ秒で開きます。ウィンドウを作っている間にデコードが進むからです。フィルム ストリップ、詳細、「壁紙に設定」も。
+
+[ソース →](plugins/photoview)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/photos-light.webp"><img src="docs/screenshots/photos.webp" width="100%" alt="光る抽象的な壁紙を表示したフォト ビューアー。下にフィルム ストリップ、右にサイズ、色、Set as wallpaper ボタン"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 元に戻せるインストーラー
+
+使いたいプログラムをオンにするだけ。それぞれのライブ プレビュー付きで、5 つの言語から選べます。Remove all で Windows は元どおり、保存した値もすべて戻ります。
+
+[インストール →](#インストール)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/installer-light.webp"><img src="docs/screenshots/installer.webp" width="100%" alt="インストーラー。左にスイッチ付きのプログラム一覧、右にファイル マネージャーのプレビュー、下に Remove all・Update・Install ボタン"></picture>
 </td>
 </tr>
 </table>
 
-## カスタマイズ
+**ほかにも入っているもの:**
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/bar-shapes-light.webp">
-  <img alt="バーの 3 つの形: Classic、Floating、Dock" src="docs/screenshots/bar-shapes.webp">
-</picture>
+- **ミリ秒の検索**: Alt+Space で、すべての NTFS ドライブをマスター ファイル テーブルから検索。変更ジャーナルで常に最新です。
+- **通知とカレンダー**: カレンダーの上に通知センター。WinRust 自身の通知とトレイ アイコンのバルーンを表示し、応答不可モードもあります。
+- **ウィンドウを手元に**: すべてのウィンドウをライブ表示するタスク ビュー、Alt+Tab、バーのボタンのジャンプ リストとプレビュー、Win+X、Win+1..9、エクスプローラーがシェルでないときは Win+V のクリップボード履歴。
+- **独自のショートカット**: Ctrl+Alt+T でターミナル（ファイル マネージャーの「ターミナルで開く」も同じ）、Ctrl+Alt+W で開いているウィンドウを並べます。
+- **自分好みの見た目**: ライト・ダーク・自動、5 つのアクセントか任意の色、バーの不透明度とサイズ、自動的に隠す、見た目をまるごと保存するテンプレート、アニメーションはフル・控えめ・オフ、5 言語をその場で切り替え。
+- **署名付きの更新**: スケジュール タスクがこのリポジトリのリリースを確認し、ed25519 で署名されたマニフェストと各ファイルの SHA-256 を検証し、古いビルドは決して入れません。
+- **エクスプローラーなしのシェル**: rs-shell がセッション（デスクトップ、スタートアップ、サインイン）を保ち、reshell が Win+D・Win+E・Win+I を動かし、バーが落ちたらタスク バーを戻します。
+- **掃除の道具**: rs-du はキャッシュを 30 日間の検疫付きで片づけます。コマンド ラインでは debloat がテレメトリ・Copilot・Recall・広告をオフに（元に戻せます）、purge が同梱の Store アプリを削除します（元に戻せません。まず一覧を表示）。
+- **次に来るもの**: 独自の仮想デスクトップを開発中です。
 
-- **3 つの形:** Classic（端から端まで）、Floating（内側に配置し、角丸と影を付ける）、Dock（ボタンの幅に合わせた中央のピル型）。
-- **ライト、ダーク、自動**（Windows に追従）、5 つのアクセント（青、ティール、ライラック、アンバー、ローズ）または任意の色、バーの不透明度、見た目一式を保存できるテンプレート。
-- **バーの位置を自由に:** 下、左、右の端。3 つのサイズ。自動的に隠す。ボタンは Windows 10 のように左端に寄せるか、スタートだけを左隅に置く。固定したボタンはドラッグで並べ替え可能。モニターごとにバーを表示でき、そのモニターのウィンドウだけ、またはすべてのウィンドウを表示できます。Ctrl+Alt+W で開いているウィンドウをタイル表示、Ctrl+Alt+T でターミナルを開きます。
-- **アニメーション** は完全、軽減、オフから選択。**言語:** English、Русский、日本語、Português (Brasil)、简体中文に、その場で切り替え可能。
+---
 
-すべての設定は、バー左端の歯車から開けます。
+## インストール
+
+1. [最新リリース](https://github.com/limeflash/winrust-re/releases/latest)から `WinRust.exe` をダウンロード（Windows 10 または 11、x64）するか、[自分でビルド](#ビルド)します。
+2. 管理者として実行します。署名のない exe なので SmartScreen が警告します: **詳細情報 → 実行**。
+3. ウィンドウは推奨プログラムがオンの状態で開きます: バー、検索、タスク マネージャー、設定、ターミナル、WinRust Disk、フォト ビューアー。エクスプローラーはそのまま残ります。rust-explorer をシェルにしたいならオンに、要らないものはオフにして **Install** を押します。コンポーネントは正しい順に入り、1 つが失敗してもほかは止まらず、最後のページにそれぞれの結果が並びます。
+
+UAC が別の管理者のパスワードを求めても、ユーザーごとの設定はサインイン中のユーザーに入ります。それが誰か判断できないときは、何も変えずに止まります。
+
+**更新。** スケジュール タスク `WinRust-update` が起動時と 1 日 1 回新しいリリースを確認します。実行中のプログラムは次回の起動時に新しいバージョンに切り替わります。止めるにはタスクを無効に、手動で更新するには新しい `WinRust.exe` を実行して **Update** を押します。ログ: `%ProgramData%\plugin-launcher\install.log`。
+
+**削除。** インストーラーの **Remove all**、または **設定 → アプリ → インストールされているアプリ → WinRust → アンインストール** で、Windows Search、タスク バー、エクスプローラー、サービスが戻ります。1 つだけなら `plugin-launcher uninstall <名前>`。タスク バーもデスクトップもなくなったら: Ctrl+Alt+Del → タスク マネージャー → 新しいタスクの実行 → `explorer.exe`、それからインストーラーを実行して Remove all を押します。
+
+### Windows への変更点
+
+| コンポーネント | 変更内容 |
+|---|---|
+| rust-search | Windows Search サービスを無効にし、SearchHost.exe をブロックし、タスク バーの検索ボックスを隠す |
+| rtaskmgr | `taskmgr.exe` をこれにリダイレクト（システム ファイルはそのまま）。rs-du を入れる。スピード ページのスイッチはオプトインで、アンインストールで戻る |
+| topbar | 標準のタスク バーを隠す。reshell、rs-du、任意の PowerShell プロファイル ブロック（`zoxide`、`rg`、`eza`、`bat`、なければ何もしない）を入れる |
+| rust-explorer | フォルダーがこれで開く。エクスプローラーはシェルでなくなる（バーが失敗すれば戻る）。新規インストールでは、値をバックアップできる場合に InventorySvc、lfsvc、DoSvc と svchost の分割しきい値を調整。topbar が必要 |
+| 設定、ターミナル、Disk、フォト ビューアー | 自分のファイルとスタートのショートカットだけ。ビューアーは「プログラムから開く」にも登録 |
+| debloat（コマンド ライン） | サービスとポリシー。元の値を保存し、アンインストールで戻す |
+| purge（コマンド ライン） | **元に戻せません。** 同梱アプリを全ユーザーとイメージから削除。`purge.exe` だけなら一覧を表示するのみ |
+
+元の値は `HKLM\SOFTWARE\plugin-launcher\<コンポーネント>` に保存されます。システム ファイルは迂回するだけで、削除はしません。
+
+---
 
 ## 仕組み
 
-WinRust の特徴を決めている設計判断と、その理由です。
-
-1. **すべてのプログラムに共通の描画レイヤー。** `ui/`（`winrust-ui`）は独自実装です。描画には Direct2D と DirectWrite、バーとそのパネルには DirectComposition、独自のウィンドウ フレーム（16 px の角丸、影、Snap レイアウトのヒットテスト）、ウィジェット（テキスト フィールド、リスト、スクロール、オーバーレイ）を備えます。ウィジェットのロジックは、ウィンドウなしでテストできるモデルに分かれています。.NET も WebView も Electron も使わず、各アプリは数十ミリ秒で起動します。
-2. **テストできる画像。** どのウィンドウもウィンドウなしで PNG に描画できます（`--render`）。すべての状態を両方のテーマと 2 つの拡大率で確認でき（`--render-all`）、ライブ経路との整合性を確認し（`--selftest`）、フレームの描画時間を計測できます（`--bench`）。インストーラーとファイル マネージャーは、偽のバックエンドに対してメッセージの流れ全体をユニット テストで実行しています。上の画像はすべてこの経路から生成したものです。
-3. **Explorer なしのシェル。** rust-explorer をシェルにすると、`rs-shell` がデスクトップ、自動起動プログラム、サインイン時の引き継ぎを担当してセッションを維持します。一部の Windows のページは、Explorer がシェルのときしか開けないストア アプリです。そうしたページの間だけ、Explorer を *貸し出し*ます。ユーザーの通常のトークンで実行し、バーがまずシェルの「taskman」ロールを引き渡します。この引き継ぎがないと、Windows はそのページのウィンドウを、見えないまま実行し続ける状態（クローク）にしてしまいます。
-4. **起動するプログラムには通常の権限。** バーは昇格して実行されることがありますが、起動するプログラムにはセッション本来のトークン（通常権限の親プロセス）が渡されるため、起動したアプリが管理者権限を継承することはありません。
-5. **ポーリングではなくイベント。** バーはタイマーでウィンドウを列挙する代わりに WinEvent フックに従います。フォルダーは監視され、フレームはモニターのリフレッシュ レートに合わせてコンポジターが刻み、何も変わらないときは描画しません。サインイン時に一時的に Explorer が現れた場合、バーは画面を奪い合うことなく、すべてのモニターのタスクバーを隠します。
-6. **必要な場所は速く。** rust-search は NTFS の Master File Table を直接読み取り、USN 変更ジャーナルで最新状態を保ちます。ファイル マネージャーは独自のコピー機能（SSD では並列、大きなファイルはバッファーなし、すべての転送が完了してから元ファイルを削除）、独自の ZIP エンジン（deflate をすべてのコアで実行）、7z の展開に対応します。
-7. **すべて元に戻せます。** 変更前に元の値をすべて保存し、アンインストール時に戻します。戻しに失敗した場合はバックアップを残して再試行できるようにし、捨てることはありません。バーが停止した場合は reshell がタスクバーを戻します。アップデートは ed25519 で署名されたマニフェストと、すべてのファイルの SHA-256 で構成され、インストール済みのものより古いバージョンは適用しません。
-8. **すべてのモニター、すべての DPI。** モニターごとに 1 つのバー、モニターごとの DPI 対応（v2）、各モニターでのデスクトップ アイコンとファイルのドロップに対応。
+1. **すべてのプログラムに共通の描画層。** `ui/`（`winrust-ui`）は自前です。Direct2D と DirectWrite、バーとパネルには DirectComposition、スナップ レイアウト対応の独自のウィンドウ枠、ウィンドウなしでテストできるロジックを持つウィジェット。
+2. **テストできる画像。** どのウィンドウもウィンドウなしで PNG に描け（`--render`）、両テーマで全状態を回り（`--render-all`）、実際の描画経路と照合し（`--selftest`）、フレームを計測します（`--bench`）。
+3. **エクスプローラーなしのシェル。** rust-explorer がシェルのときは `rs-shell` がセッションを保ちます。エクスプローラーの下でしか開かない Windows のページには、開いている間だけ通常の権限でエクスプローラーを貸し出します。
+4. **起動するものは通常の権限で。** バーが昇格して動いていても、起動するものにはセッション自身のトークンを渡すので、アプリが管理者権限を受け継ぐことはありません。
+5. **ポーリングではなくイベント。** バーはタイマーでウィンドウを数えるのではなくウィンドウのイベントを追い、フォルダーの変更は通知で受け取り、何も変わらなければ何も描きません。
+6. **すべて元に戻せる。** 元の値は変更前に保存され、アンインストールで戻ります。バーが落ちれば reshell がタスク バーを戻します。
 
 ```mermaid
 flowchart LR
-  installer["plugin-launcher.exe<br/>インストーラー · アップデーター · 取り消しジャーナル"]
+  installer["WinRust.exe<br/>インストーラー · 更新 · 元に戻す"]
   subgraph shell["シェル"]
     bar["topbar<br/>バー · スタート · パネル"]
     rsshell["rs-shell<br/>セッション維持"]
-    reshell["reshell<br/>ホットキー · ウォッチドッグ"]
-    explorer["rust-explorer<br/>ファイル マネージャー · デスクトップ"]
+    reshell["reshell<br/>ホットキー · 監視"]
+    explorer["rust-explorer<br/>ファイル · デスクトップ"]
   end
   subgraph apps["アプリ"]
+    term["rs-term<br/>ターミナル"]
     settings["rust-settings"]
     taskmgr["rtaskmgr"]
-    search["rust-search<br/>rs · rs-launcher"]
+    search["rust-search"]
     disk["WinRust Disk"]
     photos["フォト ビューアー"]
   end
   ui[("winrust-ui<br/>Direct2D · DirectComposition · ウィジェット")]
-  common[("winrust-common<br/>言語 · スタイル · レジストリ · プロセス · MFT")]
-  installer -- "インストール、元の値を保存" --> shell
+  installer -- "インストールし、元の値を保存" --> shell
   installer --> apps
-  reshell -- "タスクバーを復元" --> bar
-  rsshell -- "デスクトップを維持、Explorer を貸し出し" --> explorer
+  reshell -- "タスク バーを戻す" --> bar
+  rsshell -- "デスクトップを保ち、エクスプローラーを貸す" --> explorer
   shell --> ui
   apps --> ui
-  shell --> common
-  apps --> common
 ```
 
 ## 数値
 
-1 台のマシン（Windows 11、Ryzen ノート PC、NTFS SSD）での値です。桁の目安であり、ラボでの計測結果ではありません。
+1 台のマシン（Windows 11、Ryzen ノート、NTFS の SSD）での計測です。桁の目安であり、厳密な実験値ではありません。
 
-| 内容 | Windows | WinRust | |
+| 項目 | Windows | WinRust RE | |
 |---|---|---|---|
-| C: 上のどこからでもファイルを検索（rust-search と、1 つのフォルダーに対する `dir /s` の比較） | 8,340 ms | 45 ms | **185 倍速い** |
-| 5,000 個の小さなファイル（約 160 MB）をコピー（独自のコピー機能と、Explorer のエンジンである IFileOperation の比較） | 16.3 s | 2.3 s | **7 倍速い** |
-| 同じファイルを ZIP に圧縮（`Compress-Archive` との比較） | 48.4 s | 0.75 s | **64 倍速い** |
-| 1 GB のファイルを 1 つコピー | 0.58 s | 0.60 s | 同じ |
+| C: 全体からファイルを探す（rust-search と、1 フォルダーへの `dir /s`） | 8,340 ms | 45 ms | **185 倍速い** |
+| 小さなファイル 5,000 個、約 160 MB のコピー（独自のコピー機能と IFileOperation） | 16.3 秒 | 2.3 秒 | **7 倍速い** |
+| 同じファイルを ZIP に圧縮（`Compress-Archive` と比較） | 48.4 秒 | 0.75 秒 | **64 倍速い** |
+| 1 GB のファイル 1 個のコピー | 0.58 秒 | 0.60 秒 | 同じ |
 | ファイル マネージャーの exe | 3,280 KB（explorer.exe） | 1,870 KB | 43% 小さい |
 | タスク マネージャーの exe | 5,791 KB（Taskmgr.exe） | 1,718 KB | 70% 小さい |
-| ファイル マネージャーの実行中のプライベート メモリ | | 6 MB | |
 
-検索、コピー、ZIP の数値は、Obsidian デザインへの刷新より前に同じエンジンで計測したものです（コピー機能と ZIP は `cargo test -p rust-explorer --release bench -- --ignored`）。検索は約 50 MB のメモリを使う、事前に作成された MFT インデックスを読み取ります。一方、`dir` はディスクを走査します。exe のサイズは現在のビルドのものです。新しい GPU 描画バーのメモリとアイドル時の CPU 使用率は再計測中で、結果はここに掲載する予定です。
+検索は用意済みの MFT インデックス（メモリ約 50 MB）を読み、`dir` はディスクをたどります。コピーと ZIP の数値は `cargo test -p rust-explorer --release bench -- --ignored` によるものです。
 
-## インストール
-
-1. [最新リリース](https://github.com/limeflash/winrust-re/releases/latest) から `WinRust.exe` をダウンロード（Windows 10/11、x64）するか、[ご自分でビルド](#ビルド)します。
-2. 管理者として実行します。
-3. **Express（推奨）** を選びます。検索、タスク マネージャー、バー、設定、ディスク、フォト ビューアーをインストールし、エクスプローラーはそのまま残します。**カスタム** を選ぶと、rust-explorer をシェルにするかどうかも含めて選択できます。コンポーネントは正しい順序でインストールされます。失敗したものがあっても他は止まらず、最後のページに各コンポーネントの結果が表示されます。
-
-UAC が別の管理者のパスワードを求めた場合、ユーザーごとの設定はサインインしているユーザーに適用されます。そのユーザーを特定できない場合、インストーラーは何も変更せずに停止します。Windows 検索がない（機能を削った LTSC イメージ）場合は、エラーではなく警告になります。
-
-**アップデート。** `WinRust-update` のスケジュール タスクが、起動時と 1 日に 1 回、このリポジトリの最新リリースを確認し、署名付きマニフェストとすべてのファイルのハッシュを検証します。インストール済みのものより古いものは拒否します。実行中のプログラムは、次に起動したときに新しいバージョンに切り替わります。ログ: `%ProgramData%\plugin-launcher\install.log`。無効にするには、タスクを無効化します。**すべて削除** で削除されます。手動で更新するには、新しい `WinRust.exe` を実行して **更新** を押します。
-
-## 削除
-
-- インストーラーの **すべて削除** ですべてが元に戻ります。Windows 検索、タスクバー、Explorer、サービスが戻ります。
-- インストーラーを使わない場合: **設定 → アプリ → インストール済みのアプリ → WinRust → アンインストール** で同じことができます。
-- コンポーネントを 1 つだけ削除: `plugin-launcher uninstall <name>`。
-- **タスクバーもデスクトップもなくなった？** Ctrl+Alt+Del → タスク マネージャー → 新しいタスクの実行 → `explorer.exe` の順に実行し、インストーラーを起動して **すべて削除** を押してください。
-
-## Windows への変更点
-
-| コンポーネント | 変更内容 |
-|---|---|
-| rust-search | Windows 検索サービスを無効化し、SearchHost.exe をブロックし、タスクバーの検索ボックスを非表示にする |
-| rtaskmgr | `taskmgr.exe` をこのプログラムへリダイレクト（システム ファイルには触れない）。rs-du をインストール。スピード ページのスイッチはオプトインで、アンインストール時に元に戻る |
-| topbar | 標準のタスクバーを隠す。reshell、rs-du、任意の PowerShell プロファイル ブロック（`zoxide`、`rg`、`eza`、`bat`。未インストールなら何もしない）をインストール |
-| rust-explorer | フォルダーはこのプログラムで開く。Explorer はシェルでなくなる（バーが失敗すると戻る）。新規インストールでは、値をバックアップできる場合に InventorySvc、lfsvc、DoSvc、svchost の分割しきい値を調整。topbar が必要 |
-| rust-settings、Disk、フォト ビューアー | ファイルと、スタート メニューのショートカット。ビューアーのみ「プログラムから開く」の項目を追加 |
-| debloat（コマンド ライン） | サービスとポリシー。元の値を保存し、アンインストール時に復元 |
-| purge（コマンド ライン） | **取り消し不可。** 同梱アプリをすべてのユーザーとイメージから削除。先に `purge.exe` を実行（一覧表示のみ） |
-
-元の値は `HKLM\SOFTWARE\plugin-launcher\<component>` に保存されます。システム ファイルは迂回されるだけで、削除されることはありません。
+---
 
 ## 開発者向け
 
 ```
-src/          the installer (plugin-launcher.exe): PLUGINS table, install/ (one file per component), update/, cli.rs, ui/
-common/       winrust-common: languages (t!/tf!), styles and palettes, registry, processes, Settings lending, MFT reader
-ui/           winrust-ui: window host, Direct2D/DirectComposition renderer, widgets, --render/--selftest/--bench
-plugins/      one crate per program: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
-              rust-search (own workspace), rust-term, rs-du, debloat, purge, chrome-rs (not installable yet)
-ReShell/      reshell: desktop hotkeys and the bar's watchdog
-scripts/      build, update one plugin, release, the README pictures
+src/          インストーラー（plugin-launcher.exe、リリースでは WinRust.exe）: PLUGINS 表、install/、update/、ui/
+common/       winrust-common: 言語（t!/tf!）、スタイルとパレット、レジストリ、プロセス、MFT リーダー
+ui/           winrust-ui: ウィンドウ ホスト、Direct2D/DirectComposition レンダラー、ウィジェット、--render/--selftest/--bench
+plugins/      プログラムごとのクレート: topbar、rust-explorer、rs-shell、rust-settings、rtaskmgr-win32、winrust-disk、photoview、
+              rust-term、rust-search（独自のワークスペース）、rs-du、debloat、purge
+ReShell/      reshell: デスクトップのホットキーとバーの監視
+scripts/      ビルド、プラグイン 1 つの更新、リリース、README の画像
 ```
 
 ### ビルド
 
-Windows x64、Rust 1.100 以降（MSVC ツールチェーン）。
+Windows x64、MSVC ツールチェーンの Rust 1.100 以降。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1   # plugins -> payload\ -> target\release\plugin-launcher.exe
-cargo test --workspace --release                                   # and: cd plugins\rust-search; cargo test --release
+powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1   # プラグイン -> payload\ -> target\release\plugin-launcher.exe
+cargo test --workspace --release                                   # さらに: cd plugins\rust-search; cargo test --release
 ```
 
-| スクリプト | 役割 |
-|---|---|
-| `build-all.ps1` | すべて：プラグイン、`payload\`、それらを含むインストーラー |
-| `build-plugins.ps1` | プラグインのみ、`payload\` へ出力 |
-| `update-plugin.ps1 <plugin>` | インストール済みのプラグインを 1 つ再ビルドして再インストール（管理者権限を要求） |
-| `user-mode.ps1`、`dev-update.ps1` | `%LOCALAPPDATA%` からシェルの各部分を Explorer の上で実行。管理者不要 |
-| `readme-shots.py` | ビルド済みの exe からこのページの画像を描画 |
-| `bench.ps1` | 検索とタスク マネージャーのベンチマーク |
+`build-plugins.ps1` はプラグインだけをビルドし、`update-plugin.ps1 <プラグイン>` は 1 つを再ビルドして入れ直し、`user-mode.ps1` は管理者なしでエクスプローラーの上にシェルの部品を動かし、`readme-shots.py` はこのページの画像を描きます。
 
-### 実行せずにウィンドウを表示する
+### 実行せずにウィンドウを見る
 
 ```powershell
-target\release\rust-explorer.exe --render out.png state=images light scale=1.5
-target\release\topbar.exe --render-panel out.png calendar width=1440 height=900
-target\release\rtaskmgr-win32.exe --render-all shots\        # every state, dark and light, 1x and 1.5x
+target\release\topbar.exe --render-panel out.png start state=picker scale=1.5
+target\release\rs-term.exe --render out.png state=blocks light
+target\release\rtaskmgr-win32.exe --render-all shots\        # 全状態、ダークとライト、1x と 1.5x
 ```
 
 ### コマンド ライン（管理者）
 
 ```
 plugin-launcher list
-plugin-launcher install <plugin>... --yes     (or `all`; without --yes it only prints the warnings)
-plugin-launcher update <plugin>|all           (reinstall from payload\ next to the exe: the developer path)
-plugin-launcher uninstall <plugin>
-plugin-launcher rollback --yes                (remove everything)
-plugin-launcher autoupdate                    (one update check now)
+plugin-launcher install <プラグイン>... --yes     (または `all`。--yes がなければ警告を表示するだけ)
+plugin-launcher uninstall <プラグイン>
+plugin-launcher rollback --yes                (すべて削除)
+plugin-launcher autoupdate                    (今すぐ更新を 1 回確認)
 ```
 
-終了コード: 0 は成功、1 はコンポーネントの失敗、2 は引数の誤りです。言語の追加: `common/` の `t!`/`tf!` マクロと `Lang` 列挙型。プラグインの追加: `plugins/` にクレートを作成し、`payload.txt` に 1 行追加し、`src/install/<name>.rs` にインストール／アンインストールの組（先に元の値を保存）を作成し、`PLUGINS` にエントリを追加します。
+プラグインの追加: `plugins/` にクレート、`payload.txt` に 1 行、元の値を先に保存する install/uninstall の組を `src/install/` に、そして `PLUGINS` に項目を 1 つ。
+
+---
 
 ## クレジット
 
-WinRust:RE は [**WinRust**（作者: Lemxy）](https://github.com/Lemxy/WinRust) のフォークです。元の設計、インストーラー、rust-search、コピー機能、そしてシステム関連の作業の大部分はそこから、また [コントリビューター](CONTRIBUTORS.md) から来ています。この版では、`winrust-ui` 上の Obsidian デザインへの刷新と、上記の作業を追加しています。この版に関するバグや提案は [Issue](https://github.com/limeflash/winrust-re/issues) へお寄せください。
+WinRust RE は [Lemxy による WinRust](https://github.com/Lemxy/WinRust) のフォークです。インストーラーの土台、rust-search、ファイルのコピー機能、システム周りの作業の多くは、そのプロジェクトと[コントリビューター](CONTRIBUTORS.md)によるものです。WinRust RE へのバグ報告やアイデアは[こちらの issues](https://github.com/limeflash/winrust-re/issues) へ。
 
 ## ライセンス
 
-[MIT](LICENSE-MIT) または [Apache-2.0](LICENSE-APACHE) のいずれか、お好きな方でご利用いただけます。
+[MIT](LICENSE-MIT) または [Apache-2.0](LICENSE-APACHE) のいずれかを選べます。

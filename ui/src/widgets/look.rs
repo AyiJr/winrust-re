@@ -11,6 +11,10 @@ pub const RED: Rgba = Rgba::pair(0xff8a8f, 0xd0343b);
 /// Menus, dialogs and toasts (`--menu`, `--toast`).
 pub const MENU: Rgba = Rgba::pair(0x1e1f26, 0xfcfcfd).alpha(0.98);
 pub const TOAST: Rgba = Rgba::pair(0x1e1f26, 0xfcfcfd).alpha(0.97);
+/// What an overlay that lies over the window's content is filled with: [`MENU`] made solid. A browser lays the mockups' 98 % over a
+/// page that is mostly empty; over a terminal's text the 2 % that comes through is a ghost of every glyph under the plate (three or
+/// four levels over a dark plate, which the eye reads at the dark end), so the plates of menus, dialogs, toasts and hints are solid.
+pub const MENU_SOLID: Rgba = Rgba::pair(0x1e1f26, 0xfcfcfd);
 /// The trough of a segmented control (`--well`) and the raised card in it (`--card`).
 pub const WELL: Rgba = Rgba::pair(0x16171c, 0xebecf0);
 pub const CARD: Rgba = Rgba::pair(0x22232a, 0xffffff);

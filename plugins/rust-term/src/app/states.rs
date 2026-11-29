@@ -6,13 +6,15 @@ use std::sync::Arc;
 
 use winrust_ui::frame::Cx;
 
+use super::actions::Action;
 use super::demo::{Fake, HOME};
 use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 21] = [
-    "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help",
+pub const STATES: [&str; 30] = [
+    "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help", "split",
+    "split-live", "find", "find-none", "find-live", "palette", "palette-search", "settings", "welcome-wsl",
 ];
 
 const BEL: &str = "\x07";
@@ -161,6 +163,14 @@ pub fn build(state: &str) -> Terminal {
                 t.output_all(&mut Cx::default());
             }));
         }
+        "welcome-wsl" => {
+            // the design's second tab: a work tree without a Cargo.toml, so its chips are git's
+            t.open_tab(Some(3), Some(PathBuf::from(r"C:\Projects\atlas")), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                f.feed(0, bash_prompt(ATLAS).as_bytes());
+                t.output_all(&mut Cx::default());
+            }));
+        }
         "help" => {
             // the welcome's hint taken: `help` typed into the composer
             t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
@@ -293,6 +303,49 @@ pub fn build(state: &str) -> Terminal {
                 t.active = 3;
             }));
         }
+        "split" | "split-live" => {
+            // the design's "Two panes": the first tab split, its new pane waiting at its prompt where the first one is
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.open_tab(Some(3), Some(PathBuf::from(r"C:\Projects\atlas")), &mut cx);
+            t.active = 0;
+            t.script = Some(Box::new(move |t| {
+                history(t, &f);
+                let mut cx = Cx::default();
+                f.feed(1, bash_prompt(ATLAS).as_bytes());
+                t.split(None, &mut cx);
+                f.feed(2, prompt(REPO).as_bytes());
+                t.output_all(&mut cx);
+                if st == "split-live" {
+                    // a full-screen program in the pane with the keys, the blocks beside it
+                    t.submit("htop", &mut cx);
+                    f.feed(2, echo("htop").as_bytes());
+                    let (cols, rows) = t.tab().map_or((80, 24), |p| p.size);
+                    f.feed(2, tui(usize::from(cols), usize::from(rows)).as_bytes());
+                    t.output_all(&mut cx);
+                }
+            }));
+        }
+        "find-live" => {
+            // a shell that writes none of our marks is a classic terminal: the bar looks through its screen and its history
+            t.open_tab(Some(2), Some(PathBuf::from(REPO)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                let mut s = format!("{REPO}>cargo build\r\n");
+                for i in 0..60 {
+                    s += &format!("   {} crate-{i:02} v0.1.0\r\n", green("Compiling"));
+                    if i % 17 == 5 {
+                        s += &format!("{}: unused import: `std::fmt` in crate-{i:02}\r\n", yellow("warning"));
+                    }
+                }
+                s += &format!("    {} `release` profile [optimized] target(s) in 41.20s\r\n{REPO}>", green("Finished"));
+                f.feed(0, s.as_bytes());
+                f.tick(super::pane::INTEGRATION_WAIT_MS);
+                let mut cx = Cx::default();
+                t.output_all(&mut cx);
+                t.open_find(&mut cx);
+                t.find_text("warning", &mut cx);
+                t.find_step(1, &mut cx);
+            }));
+        }
         "failed" => {
             *fake.fail.lock().unwrap_or_else(|e| e.into_inner()) = Some("The system cannot find the file specified. (os error 2)".into());
             t.open_tab(Some(0), Some(PathBuf::from(HOME)), &mut cx);
@@ -330,6 +383,20 @@ pub fn build(state: &str) -> Terminal {
                     "selected" => {
                         t.compose_key(0x26, true, false, false, &mut cx);
                         t.compose_key(0x26, true, false, false, &mut cx);
+                    }
+                    // the settings panel, in the design's sections
+                    "settings" => t.run(Action::Settings, &mut cx),
+                    // the design's "Command palette", and the same narrowed by what is typed
+                    "palette" | "palette-search" => {
+                        t.run(Action::Palette, &mut cx);
+                        if st == "palette-search" {
+                            t.palette_text("tab", &mut cx);
+                        }
+                    }
+                    // the design's "Find in output": `main` found twice in the first block's output
+                    "find" | "find-none" => {
+                        t.open_find(&mut cx);
+                        t.find_text(if st == "find" { "main" } else { "tokio" }, &mut cx);
                     }
                     _ => {}
                 }

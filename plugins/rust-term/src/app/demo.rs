@@ -62,6 +62,8 @@ pub struct Fake {
     /// The history of earlier sessions (the newest first) and what was run in this one.
     pub history: Mutex<Vec<String>>,
     pub remembered: Mutex<Vec<String>>,
+    /// The settings file of the made-up machine.
+    pub saved: Mutex<String>,
 }
 
 fn profile(kind: Kind, name: &str, short: &str, exe: &str, distro: Option<&str>) -> Profile {
@@ -95,6 +97,7 @@ impl Fake {
             time: Mutex::new("17:21".into()),
             history: Mutex::new(["git status", "cargo build", "cargo test", "cd plugins/topbar", "git log --oneline", "z atlas", "rg style", "ls"].iter().map(|s| (*s).to_owned()).collect()),
             remembered: Mutex::new(Vec::new()),
+            saved: Mutex::new(String::new()),
         })
     }
 
@@ -191,6 +194,12 @@ impl Backend for Fake {
     }
     fn remember(&self, cmd: &str) {
         self.remembered.lock().unwrap_or_else(|e| e.into_inner()).push(cmd.to_owned());
+    }
+    fn settings(&self) -> String {
+        self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn save_settings(&self, text: &str) {
+        *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = text.to_owned();
     }
 }
 

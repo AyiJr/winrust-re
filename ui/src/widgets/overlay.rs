@@ -518,7 +518,7 @@ impl Overlays {
             c.transformed(0.0, 0.0, 1.0, 0.0, 6.0 * (1.0 - k), |c| {
                 c.shadow(r, 8.0, 8.0, 24.0, Rgba::css(0, 0, 0, 0.5));
                 c.ring(r.inset(-1.0), 9.0, 1.0, Rgba::white(0.1));
-                c.fill(r, 8.0, Rgba::css(27, 28, 34, 0.96));
+                c.fill(r, 8.0, Rgba::css(27, 28, 34, 1.0)); // solid: see `look::MENU_SOLID`
                 c.text(&text, r, font, Rgba::css(236, 238, 244, 1.0), Align::Center);
             });
         });
@@ -546,7 +546,7 @@ impl Overlays {
         c.faded(op, |c| {
             c.transformed(0.0, 0.0, 1.0, 0.0, dy, |c| {
                 c.outside(r, 20.0, |c| c.shadow(r, 20.0, 16.0, 40.0, Rgba::css(0, 0, 0, 0.35)));
-                c.fill(r, 20.0, look::TOAST);
+                c.fill(r, 20.0, look::MENU_SOLID);
                 c.ring(r.inset(-1.0), 21.0, 1.0, Rgba::css(0, 0, 0, 0.2));
                 c.ring(r, 20.0, 1.0, Rgba::white(0.1));
                 c.text(&text, Rect::new(r.x + 16.0, r.y, text_w + 2.0, r.h), BODY, look::T1, Align::Start);
@@ -603,7 +603,7 @@ impl Overlays {
             c.faded(t, |c| {
                 c.transformed(origin.0, origin.1, 0.97 + 0.03 * t, 0.0, -4.0 * (1.0 - t), |c| {
                     c.outside(r, 12.0, |c| c.shadow(r, 12.0, 18.0, 48.0, Rgba::css(0, 0, 0, 0.55)));
-                    c.fill(r, 12.0, look::MENU);
+                    c.fill(r, 12.0, look::MENU_SOLID);
                     c.ring(r.inset(-1.0), 13.0, 1.0, Rgba::css(0, 0, 0, 0.55));
                     c.ring(r, 12.0, 1.0, Rgba::white(0.09));
                     for (i, it) in items.iter().enumerate() {
@@ -665,7 +665,7 @@ impl Overlays {
         c.faded(k, |c| {
             c.transformed(r.cx(), r.cy(), 0.95 + 0.05 * k, 0.0, 0.0, |c| {
                 c.outside(r, 16.0, |c| c.shadow(r, 16.0, 30.0, 80.0, Rgba::css(0, 0, 0, 0.5)));
-                c.fill(r, 16.0, look::MENU);
+                c.fill(r, 16.0, look::MENU_SOLID);
                 c.ring(r.inset(-1.0), 17.0, 1.0, Rgba::css(0, 0, 0, 0.6));
                 c.ring(r, 16.0, 1.0, Rgba::white(0.09));
                 let mut y = r.y + 22.0;
