@@ -738,7 +738,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_SETTINGCHANGE => {
             // SAFETY: lParam is the message's own: null, or a NUL-terminated string.
             if unsafe { style::is_color_change(lp) } {
-                style::set_light(style::follow_system());
+                // follow_system applies the look itself and answers whether it changed; that answer passed on to set_light
+                // turned every window light when Windows went dark (and dark when nothing changed)
+                style::follow_system();
                 event(hwnd, |h| {
                     h.core.ask_redraw();
                     None

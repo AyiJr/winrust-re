@@ -2,11 +2,11 @@
 //! the input line with its caret and the grey suggestion) and the popup of completions or history over it. The design's `.inwrap`.
 use winrust_ui::frame::{Cursor, Frame, Id};
 use winrust_ui::gfx::{Align, Canvas, Font, Rect, Rgba};
-use winrust_ui::widgets::look::{MENU, T1, T2, T3, T4, accent};
+use winrust_ui::widgets::look::{T1, T2, T3, T4, accent};
 
 use super::backend::Kind as Shell;
 use super::composer::{Kind, PopKind, Popup};
-use super::draw::{COMPOSER_H, ID_INPUT, ID_POP};
+use super::draw::{COMPOSER_H, ID_INPUT, ID_POP, POP_EDGE, plate};
 use super::flow::short_path;
 use super::look::{self, AMBER, BLU};
 use super::model::Terminal;
@@ -40,6 +40,12 @@ struct Card {
     blocks: usize,
     /// A block is selected (Enter runs it again).
     selected: bool,
+    /// The tab is divided: the card is narrower and says less (the design's two panes: no shell name, no hint).
+    split: bool,
+    /// This is the pane that has the keys.
+    keys: bool,
+    /// The find bar or an overlay has them for now (the card is not lit and shows no caret).
+    elsewhere: bool,
     /// The running command has the keys (what is typed goes to it).
     takeover: bool,
     /// The shell ended, with this code.
@@ -47,8 +53,8 @@ struct Card {
 }
 
 impl Terminal {
-    /// The composer of the current pane, over the bottom of the window.
-    pub fn paint_composer(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect) {
+    /// The composer of the focused pane, at the bottom of its `area`; `split`: the tab is divided.
+    pub fn paint_composer(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect, split: bool) {
         let be_now = self.be.now_ms();
         let Some(tab) = self.tabs.get(self.active) else { return };
         let blocks = tab.rows(&self.home).len();
@@ -70,6 +76,9 @@ impl Terminal {
             starting: tab.starting(be_now),
             blocks,
             selected: tab.flow.sel.is_some(),
+            split,
+            keys: self.ids == 0,
+            elsewhere: self.finding() || self.over.is_some(),
             takeover: tab.takeover,
             ended: tab.exit,
         };
@@ -82,9 +91,10 @@ impl Terminal {
 
     fn paint_card(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect, k: &Card) {
         let card = Rect::new(area.x + 10.0, area.y + area.h - COMPOSER_H + 8.0, area.w - 20.0, COMPOSER_H - 8.0 - 10.0);
-        let focused = f.active() && k.ready;
+        // the design's `.inwrap:focus-within`, and the ring of the pane that has the keys when there are two
+        let focused = f.active() && k.ready && k.keys && !k.elsewhere;
         c.fill(card, 12.0, ink(if focused { 0.05 } else { 0.035 }));
-        c.ring(card, 12.0, 1.0, if focused { accent().alpha(0.55) } else { ink(0.06) });
+        c.ring(card, 12.0, 1.0, if focused { accent().alpha(0.55) } else if k.split && k.keys { accent().alpha(0.45) } else { ink(0.06) });
 
         // the top row: the shell's chip, the folder, the branch, the hint
         let chip = look::chip(k.profile.kind);
@@ -93,7 +103,7 @@ impl Terminal {
         let gw = glyph_cell.0 * k.profile.glyph().chars().count() as f32;
         let name_font = Font::new(11.0, 500);
         let nw = c.measure(&k.profile.name, name_font).ceil();
-        let wide = card.w > 560.0;
+        let wide = card.w > 560.0 && !k.split;
         let chip_w = 7.0 + gw + if wide { 6.0 + nw } else { 0.0 } + 7.0;
         let chip_r = Rect::new(row1.x, row1.y, chip_w, 20.0);
         c.fill(chip_r, 6.0, chip.soft);
@@ -102,14 +112,16 @@ impl Terminal {
         if wide {
             c.text(&k.profile.name, Rect::new(chip_r.x + 7.0 + gw + 6.0, chip_r.y, nw + 2.0, 20.0), name_font, ink_chip, Align::Start);
         }
-        f.item(-9998, chip_r);
+        f.item(-9998 + self.ids, chip_r);
         f.tip(k.profile.name.clone());
 
         let mono = c.mono_cell(11.5, 1.0);
         let mut x = chip_r.x + chip_r.w + 8.0;
         let right = row1.x + row1.w;
         let typing_to = k.waiting.as_deref().filter(|_| k.takeover).map(|cmd| format!("Typing goes to {}", cmd.split_whitespace().next().unwrap_or(cmd)));
-        let hint = if k.ended.is_some() {
+        let hint = if k.split || !self.settings.hints {
+            ""
+        } else if k.ended.is_some() {
             "Ctrl+Shift+W closes the tab"
         } else if let Some(t) = typing_to.as_deref() {
             t
@@ -157,7 +169,7 @@ impl Terminal {
         let tx = row2.x + cell.0 + 10.0;
         let input = Rect::new(tx, row2.y, (row2.x + row2.w - tx).max(cell.0), row2.h);
         self.geo.input = input;
-        f.item(ID_INPUT, input);
+        f.item(ID_INPUT + self.ids, input);
         f.cursor(Cursor::IBeam);
         let y = row2.cy() - cell.1 / 2.0;
         let vis = (input.w / cell.0).floor().max(1.0) as usize;
@@ -189,7 +201,7 @@ impl Terminal {
                 }
             }
         });
-        if k.ready {
+        if k.ready && k.keys && !k.elsewhere {
             let caret = Rect::new(x0 + caret_col as f32 * cell.0, y, 1.5, cell.1);
             f.mo.hits.caret = Some(caret);
             if f.active() {
@@ -197,7 +209,7 @@ impl Terminal {
                 let idle = f.now.saturating_sub(self.active_at);
                 const HALF: u64 = 530;
                 const FOR: u64 = 10_000;
-                let on = if idle < FOR {
+                let on = if self.settings.blink && idle < FOR {
                     f.due(f.now + HALF - idle % HALF);
                     (idle / HALF).is_multiple_of(2)
                 } else {
@@ -209,7 +221,7 @@ impl Terminal {
             }
         }
 
-        if let Some(p) = &k.pop {
+        if let Some(p) = k.pop.as_ref().filter(|_| k.keys) {
             self.paint_popup(c, f, area, card, p, &k.text);
         } else {
             self.geo.pop.clear();
@@ -223,10 +235,7 @@ impl Terminal {
         let w = 420.0f32.min(area.w - 20.0);
         let h = 6.0 + 22.0 + n * 30.0 + (n - 1.0).max(0.0) + 6.0;
         let r = Rect::new(area.x + 10.0, card.y - 6.0 - h, w, h);
-        c.outside(r, 12.0, |c| c.shadow(r, 12.0, 18.0, 48.0, Rgba::css(0, 0, 0, 0.55)));
-        c.fill(r, 12.0, MENU);
-        c.ring(r.inset(-1.0), 13.0, 1.0, Rgba::css(0, 0, 0, 0.55));
-        c.ring(r, 12.0, 1.0, ink(0.09));
+        plate(c, r, 12.0, &POP_EDGE);
         f.item(ID_POP - 1, r);
         let (title, hint) = match p.kind {
             PopKind::History => ("History", "\u{2191}\u{2193} \u{b7} Enter to run"),

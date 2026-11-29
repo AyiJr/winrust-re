@@ -1,6 +1,6 @@
 //! A pane: one shell session and everything the window keeps for it: the terminal the shell writes to, the blocks its marks make
 //! (`flow` keeps the rest of what the block view shows), the composer where the next command is written, how the live grid is scrolled
-//! and selected. A tab holds panes (one for now: splitting is the next step).
+//! and selected. A tab holds one pane, or two side by side.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use super::backend::{Backend, Profile, Shell, Wake};
 use super::composer::Composer;
 use super::flow::{self, Changes, Ctx, Flow, Row, State};
+use super::model::Geo;
 use super::select::Selection;
 use crate::vt::blocks::Blocks;
 use crate::vt::term::Term;
@@ -82,6 +83,16 @@ pub struct Pane {
     pub awake: Arc<AtomicBool>,
     /// The reason the shell did not start.
     pub failed: Option<String>,
+    /// Where its things were drawn while it was not the focused pane (the window's `geo` is the focused one's).
+    pub geo: Geo,
+    /// It was just split off: it slides in the first time it is drawn.
+    pub fresh: bool,
+    /// How many times output was taken in: what was found in it is looked for again when this changes.
+    pub fed: u64,
+    /// A mistyped command shows what it was probably meant to be (the setting "Did you mean").
+    pub did_you_mean: bool,
+    /// The starter chips of the welcome, for the folder the shell is in (`starters`): found when the folder changes, not each frame.
+    pub starters: Vec<String>,
 }
 
 /// What a sync found out.
@@ -135,6 +146,11 @@ impl Pane {
             folder,
             awake,
             failed: None,
+            geo: Geo::default(),
+            fresh: false,
+            fed: 0,
+            did_you_mean: true,
+            starters: Vec::new(),
         }
     }
 
@@ -146,6 +162,7 @@ impl Pane {
     /// Takes in what the session did since the last time: the marks become blocks, the folder is remembered, the view stays on its text.
     /// `now` is the clock the blocks time their commands with.
     pub fn sync(&mut self, now: u64, be: &dyn Backend) -> Synced {
+        self.fed += 1;
         let term = Arc::clone(&self.term);
         let mut t = term.lock().unwrap_or_else(|e| e.into_inner());
         let marks = t.take_marks();
@@ -199,6 +216,14 @@ impl Pane {
         );
     }
 
+    /// The starter chips for where the shell is (the folder it was started in until it says).
+    pub fn find_starters(&mut self, be: &dyn Backend) {
+        let dir = self.cwd.as_deref().map(flow::disk_path).map(PathBuf::from).or_else(|| self.folder.clone());
+        let entries = dir.as_deref().map(|d| be.list_dir(d)).unwrap_or_default();
+        let git = self.branch.is_some() || dir.as_deref().is_some_and(|d| be.branch(d).is_some());
+        self.starters = super::starters::starters(self.profile.kind, &entries, git, &self.composer.hist);
+    }
+
     /// The changed files of the work tree, when there are any to show.
     #[must_use]
     pub fn dirty_count(&self) -> Option<u32> {
@@ -217,6 +242,11 @@ impl Pane {
             for r in rows.iter_mut().filter(|r| r.state == State::Running) {
                 r.state = if code == 0 { State::Ok } else { State::Failed(i32::try_from(code).unwrap_or(i32::MAX)) };
                 r.cursor = None;
+            }
+        }
+        if !self.did_you_mean {
+            for r in &mut rows {
+                r.sug = None;
             }
         }
         rows

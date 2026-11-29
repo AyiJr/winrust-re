@@ -3,19 +3,21 @@
 //! (the shell's own prompt and echo are never shown). A full-screen program, a shell without our integration, and one that did not start
 //! show the live grid instead.
 //!
-//! * `model`: the state and what a key, a click or a message does to it, with no window; `tab`: a tab's panes; `pane`: one session and
-//!   what the window keeps for it; `select`: the mouse selection of the live grid; `input`: keys and the mouse as a program reads them;
-//!   `actions`: what the shortcuts ask for;
+//! * `model`: the state and what a key, a click or a message does to it, with no window; `tab`: a tab's panes (one, or two side by
+//!   side); `pane`: one session and what the window keeps for it; `select`: the mouse selection of the live grid; `input`: keys and the
+//!   mouse as a program reads them; `actions`: what the shortcuts and the palette ask for;
+//! * over the panes: `find` (the find bar and its matches), `over` (the overlay that has the keys), `palette` (the command palette),
+//!   `picker` (the shell picker), `settings` (what is set, and its file);
 //! * the block view: `flow` (the blocks as they are shown), `layout` (where they go), `compose` (what the keys and clicks do to it),
 //!   `pick` (selecting the text of the output),
-//!   `composer` (the input line, its history and popup), `complete` (Tab), `suggest` ("Did you mean"), `help` (the terminal's own);
-//! * painting: `draw` (the frame and the caption), `paint_flow`, `paint_composer`, `paint_text`, `grid` (the live grid and the cells of
-//!   the output), `boxes`; `look`: the colours; `events`: the window's side (`winrust-ui`'s `App`);
+//!   `composer` (the input line, its history and popup), `complete` (Tab), `suggest` ("Did you mean"), `help` (the terminal's own),
+//!   `starters` (the welcome's chips for the folder);
+//! * painting: `draw` (the frame, the panes and the caption), `paint_flow`, `paint_composer`, `paint_text`, `paint_find`,
+//!   `paint_palette`, `paint_settings`, `grid` (the live grid and the cells of the output), `boxes`; `look`: the colours; `events`: the
+//!   window's side (`winrust-ui`'s `App`);
 //! * `backend`: what touches the machine; `live`: the real one, `shells`: finding the shells; `demo`: the made-up machine of the design,
 //!   `states`: the design's states that `--render` shows, driven through the composer.
-//!
-//! Next steps have their places: the command palette and the find bar are `Action`s and overlays painted after the flow; split panes are
-//! more `Pane`s in a `Tab`; the settings are the fields of `Terminal` that the keys already change (`px`, `default`).
+
 pub mod actions;
 pub mod backend;
 pub mod boxes;
@@ -25,6 +27,7 @@ pub mod composer;
 pub mod demo;
 pub mod draw;
 pub mod events;
+pub mod find;
 pub mod flow;
 pub mod grid;
 pub mod help;
@@ -33,18 +36,34 @@ pub mod live;
 pub mod layout;
 pub mod look;
 pub mod model;
+pub mod over;
 pub mod paint_composer;
+pub mod paint_find;
 pub mod paint_flow;
+pub mod paint_palette;
+pub mod paint_settings;
 pub mod paint_text;
+pub mod palette;
 pub mod pane;
 pub mod pick;
+pub mod picker;
 pub mod select;
+pub mod settings;
 pub mod shells;
+pub mod starters;
 pub mod states;
 pub mod suggest;
 pub mod tab;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_find;
+#[cfg(test)]
+mod tests_over;
+#[cfg(test)]
+mod tests_panes;
+#[cfg(test)]
+mod tests_settings;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -93,6 +112,8 @@ pub fn open(l: Launch) -> i32 {
     winrust_ui::gfx::fast_start();
     let be = live::Real::new();
     let mut t = Terminal::new(Arc::clone(&be) as Arc<dyn backend::Backend>, (1160.0, 740.0));
+    // the settings come first: the default shell and the text size are theirs
+    t.load_settings();
     let by_name = |t: &Terminal, w: &str| t.profiles.iter().position(|p| p.matches(w) || (w.eq_ignore_ascii_case("wsl") && p.kind == backend::Kind::Wsl));
     let mut profile = None;
     if let Some(w) = l.profile.as_deref() {

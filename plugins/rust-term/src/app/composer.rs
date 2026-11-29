@@ -111,12 +111,14 @@ pub struct Composer {
     /// What was being written when Up was first pressed, for Down to bring back.
     draft: String,
     pub pop: Option<Popup>,
+    /// The grey rest of a command from the history is offered (the setting "Suggestions from history").
+    pub suggest: bool,
 }
 
 impl Composer {
     #[must_use]
     pub fn new(hist: Vec<String>) -> Self {
-        Self { hist, ..Self::default() }
+        Self { hist, suggest: true, ..Self::default() }
     }
 
     #[must_use]
@@ -133,7 +135,7 @@ impl Composer {
     #[must_use]
     pub fn ghost(&self) -> Option<&str> {
         let t = self.text();
-        if t.is_empty() || self.pop.is_some() || self.tf.caret != t.len() || self.tf.anchor != t.len() {
+        if !self.suggest || t.is_empty() || self.pop.is_some() || self.tf.caret != t.len() || self.tf.anchor != t.len() {
             return None;
         }
         self.hist.iter().find(|h| h.len() > t.len() && h.starts_with(t)).map(|h| &h[t.len()..])

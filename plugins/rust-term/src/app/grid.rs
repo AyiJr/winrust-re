@@ -82,8 +82,8 @@ struct Run {
 }
 
 impl Terminal {
-    /// The grid of the current tab into `view` (whose size is a whole number of cells).
-    pub fn paint_grid(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, view: Rect) {
+    /// The grid of the focused pane into `view` (whose size is a whole number of cells), in the pane `pane`.
+    pub fn paint_grid(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, view: Rect, pane: Rect) {
         let cell = self.geo.cell;
         let Some(tab) = self.tabs.get(self.active) else { return };
         let (cols, rows) = (usize::from(self.geo.cols), usize::from(self.geo.rows));
@@ -108,18 +108,20 @@ impl Terminal {
             let cursor = (tab.scroll == 0 && tab.exit.is_none() && t.cursor_visible() && cr_view < rows && cc < cols).then_some((cr_view, cc));
             Shot { lines, top, cursor, shape: t.cursor_shape(), mouse: t.mouse() != Mouse::Off, span: tab.sel.filter(|s| !s.is_empty()).map(|s| s.span(&t)) }
         };
-        let item = Rect::new(0.0, view.y - 8.0, f.size.0, view.h + 8.0);
-        f.item(ID_VIEW, item);
+        let item = Rect::new(pane.x, view.y - 8.0, pane.w, view.h + 8.0);
+        f.item(ID_VIEW + self.ids, item);
         f.cursor(if shot.mouse { Cursor::Arrow } else { Cursor::IBeam });
         let sel_fill = accent().alpha(look::SELECTION_ALPHA);
 
-        c.clipped(Rect::new(0.0, view.y, f.size.0, view.h), |c| {
+        c.clipped(Rect::new(pane.x, view.y, pane.w, view.h), |c| {
             for (r, cells) in shot.lines.iter().enumerate() {
                 let y = view.y + r as f32 * cell.1;
                 let abs = shot.top + r as u64;
                 paint_backgrounds(c, cells, view.x, y, cell);
                 paint_selection(c, shot.span, abs, cols, (view.x, y), cell, sel_fill);
+                self.paint_found(c, 0, abs, cells, view.x, y, cell, false);
                 self.paint_row(c, cells, view.x, y, cell);
+                self.paint_found(c, 0, abs, cells, view.x, y, cell, true);
             }
         });
 
@@ -213,7 +215,7 @@ impl Terminal {
         let idle = f.now.saturating_sub(self.active_at);
         const HALF: u64 = 530;
         const FOR: u64 = 10_000;
-        let on = if blinks && idle < FOR {
+        let on = if blinks && self.settings.blink && idle < FOR {
             let next = f.now + HALF - idle % HALF;
             f.due(next);
             (idle / HALF).is_multiple_of(2)
@@ -252,8 +254,8 @@ impl Terminal {
             return;
         }
         let strip = Rect::new(view.x + view.w + 4.0, view.y, 14.0, view.h);
-        let hot = f.item(ID_BAR, strip);
-        let wide = hot.hover.max(f.tween(ID_BAR, 4, f32::from(held), 160, EASE));
+        let hot = f.item(ID_BAR + self.ids, strip);
+        let wide = hot.hover.max(f.tween(ID_BAR + self.ids, 4, f32::from(held), 160, EASE));
         let th = (strip.h * rows / total).clamp(20.0_f32.min(strip.h), strip.h);
         let ty = (strip.h - th) * (1.0 - tab.scroll as f32 / max);
         self.geo.bar = strip;
