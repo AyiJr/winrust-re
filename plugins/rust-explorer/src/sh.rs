@@ -45,7 +45,7 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<
 pub fn clip_set(h: *mut c_void, paths: &[PathBuf], cut: bool) -> Result<()> {
     unsafe {
         let data: IDataObject = ui(HWND(h), paths)?;
-        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let hg = GlobalAlloc(GMEM_MOVEABLE, 4)?;
         let effect = GlobalLock(hg) as *mut u32;
         if effect.is_null() { // a failed lock must not be written through
@@ -65,7 +65,7 @@ pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
     unsafe {
         let o = OleGetClipboard().ok()?;
         let paths = hdrop_paths(&o).ok().filter(|p| !p.is_empty())?;
-        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let cut = o.GetData(&fmt).ok().is_some_and(|mut m| {
             let p = GlobalLock(m.u.hGlobal) as *const u32;
             let v = if p.is_null() { 0 } else { *p };
@@ -176,7 +176,7 @@ pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<()> {
 
 pub(crate) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
     unsafe {
-        let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let mut med = o.GetData(&fmt)?;
         let hd = HDROP(med.u.hGlobal.0);
         let mut out = vec![];

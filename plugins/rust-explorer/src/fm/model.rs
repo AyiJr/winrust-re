@@ -370,7 +370,7 @@ impl Fm {
         if let Some(d) = self.places.drives.iter().find(|d| d.root == dir) {
             return d.label.clone();
         }
-        crate::label(&dir.to_path_buf())
+        crate::label(dir)
     }
 
     #[must_use]

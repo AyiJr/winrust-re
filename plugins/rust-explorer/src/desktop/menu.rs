@@ -18,6 +18,7 @@ struct Entry {
 }
 
 thread_local! {
+    #[allow(clippy::vec_box)] // boxed: the menu holds each entry's address (its item data), which must not move as the list grows
     static ITEMS: RefCell<Vec<Box<Entry>>> = const { RefCell::new(Vec::new()) }; // alive while the menu is open
 }
 

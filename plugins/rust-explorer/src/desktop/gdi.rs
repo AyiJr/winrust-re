@@ -31,8 +31,8 @@ pub fn dark_mode() {
     unsafe {
         let m = LoadLibraryW(w("uxtheme.dll").as_ptr());
         if m.is_null() { return; }
-        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(2); } // SetPreferredAppMode(ForceDark)
-        if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<_, extern "system" fn()>(f)(); } // FlushMenuThemes
+        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn(i32) -> i32>(f)(2); } // SetPreferredAppMode(ForceDark)
+        if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<unsafe extern "system" fn() -> isize, extern "system" fn()>(f)(); } // FlushMenuThemes
     }
 }
 

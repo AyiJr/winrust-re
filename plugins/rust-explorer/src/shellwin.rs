@@ -108,10 +108,8 @@ fn add(hwnd: isize, dir: &Path, resident: bool) -> Result<()> {
         // registration; an entry gets its folder only after its own registration, so the last form would never be seen
         // (Telegram, a subfolder of Downloads: 20 s, then the folder without the file). One more registration, gone at
         // once, makes it look when every form is in place.
-        if !resident {
-            if let Ok(c) = sw.Register(&disp, hwnd as i32, SWC_BROWSER) {
-                let _ = sw.Revoke(c);
-            }
+        if !resident && let Ok(c) = sw.Register(&disp, hwnd as i32, SWC_BROWSER) {
+            let _ = sw.Revoke(c);
         }
         free_forms(forms);
     }

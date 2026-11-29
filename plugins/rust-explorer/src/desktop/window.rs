@@ -7,7 +7,7 @@ pub(crate) static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic:
 /// The desktop's list: the folder it shows and its rows.
 pub(crate) struct State { pub(crate) list: HWND, pub(crate) dir: PathBuf, pub(crate) rows: Vec<Row> }
 thread_local! {
-    pub(crate) static ST: RefCell<State> = RefCell::new(State { list: 0 as _, dir: PathBuf::new(), rows: vec![] });
+    pub(crate) static ST: RefCell<State> = const { RefCell::new(State { list: 0 as _, dir: PathBuf::new(), rows: vec![] }) };
 }
 
 pub(crate) const WM_WALL: u32 = WM_APP + 8; // desktop: rs-shell made the new wallpaper BMP, paint it
@@ -29,8 +29,7 @@ pub(crate) fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
 /// Enter / double click on a row.
 pub(crate) unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
     if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
-    else if is_dir { load(h, p) }
-    else if look_zip(&p) && p.is_file() { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
+    else if is_dir || (look_zip(&p) && p.is_file()) { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
     else { open_file(h, p) }
 }
 
@@ -53,7 +52,7 @@ pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
     extra.push((MENU_COPY_PATH, t!("Копировать как путь", "Copy as path", ja: "パスのコピー", pt: "Copiar como caminho", zh: "复制文件地址")));
     // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same edit box as F2
     if one { extra.push((MENU_RENAME, t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"))); }
-    if let [p] = paths { if p.is_dir() { extra.push((MENU_PIN, if pins::pins().contains(p) { t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定") } else { t!("Закрепить в быстром доступе", "Pin to Quick access", ja: "クイック アクセスにピン留め", pt: "Fixar no Acesso rápido", zh: "固定到快速访问") })); } }
+    if let [p] = paths && p.is_dir() { extra.push((MENU_PIN, if pins::pins().contains(p) { t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定") } else { t!("Закрепить в быстром доступе", "Pin to Quick access", ja: "クイック アクセスにピン留め", pt: "Fixar no Acesso rápido", zh: "固定到快速访问") })); }
     if !in_zip() { extra.push((MENU_DELETE, t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除"))); }
     if one { extra.push((MENU_PROPS, t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"))); }
     match sh::own_menu(h, &extra) {
@@ -136,7 +135,7 @@ pub(crate) unsafe fn bg_menu(h: HWND) {
 pub fn cur_dir() -> PathBuf { ST.with_borrow(|st| st.dir.clone()) }
 
 /// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
-pub(crate) fn icon_of(p: &PathBuf, dir: bool) -> i32 {
+pub(crate) fn icon_of(p: &Path, dir: bool) -> i32 {
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };

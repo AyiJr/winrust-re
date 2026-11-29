@@ -152,22 +152,20 @@ pub(crate) fn date_text(ft: u64) -> String {
     }
 }
 
-pub(crate) fn label(dir: &PathBuf) -> String {
+pub(crate) fn label(dir: &Path) -> String {
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Rows of `dir`, folders first. Desktop mode merges the public desktop (absolute names) and hides hidden files.
 /// None = `dir` itself is unreadable.
-pub(crate) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
-    if !desk() {
-        if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
-            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), icon: -1, hdr: false }).collect();
-            sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
-            add_headers(&mut rows);
-            return Some(rows);
-        }
+pub(crate) fn rows_of(dir: &Path) -> Option<Vec<Row>> {
+    if !desk() && let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
+        let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), icon: -1, hdr: false }).collect();
+        sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+        add_headers(&mut rows);
+        return Some(rows);
     }
-    let mut dirs = vec![dir.clone()];
+    let mut dirs = vec![dir.to_path_buf()];
     if desk() { dirs.extend(desktop::desktop_dirs().into_iter().skip(1)); }
     let mut rows = vec![];
     for (n, d) in dirs.iter().enumerate() {

@@ -55,6 +55,16 @@ pub fn load(file: &std::path::Path, vx: i32, vy: i32, cw: i32, ch: i32) -> isize
     }
 }
 
+pub fn paint(dc: HDC, bmp: isize, cw: i32, ch: i32) {
+    unsafe {
+        let m = CreateCompatibleDC(dc);
+        let old = SelectObject(m, bmp as _);
+        BitBlt(dc, 0, 0, cw, ch, m, 0, 0, SRCCOPY);
+        SelectObject(m, old);
+        DeleteDC(m);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -67,15 +77,5 @@ mod tests {
         let _ = std::fs::write(&p, [1u8; 20]);
         assert_ne!(a, super::key(&p, (0, 0, 2560, 1440)), "the file was written again");
         let _ = std::fs::remove_file(&p);
-    }
-}
-
-pub fn paint(dc: HDC, bmp: isize, cw: i32, ch: i32) {
-    unsafe {
-        let m = CreateCompatibleDC(dc);
-        let old = SelectObject(m, bmp as _);
-        BitBlt(dc, 0, 0, cw, ch, m, 0, 0, SRCCOPY);
-        SelectObject(m, old);
-        DeleteDC(m);
     }
 }

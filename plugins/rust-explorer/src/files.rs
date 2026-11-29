@@ -21,7 +21,7 @@ pub(crate) fn is_pic(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
-pub(crate) fn properties(path: &PathBuf) {
+pub(crate) fn properties(path: &Path) {
     let (f, v) = (w(&path.to_string_lossy()), w("properties"));
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -31,7 +31,7 @@ pub(crate) fn properties(path: &PathBuf) {
 }
 
 /// New folder / new empty file with a free name ("New folder", "New folder (2)", ...).
-pub(crate) fn new_entry(dir: &PathBuf, base: &str, folder: bool) {
+pub(crate) fn new_entry(dir: &Path, base: &str, folder: bool) {
     let _ = new_entry_named(dir, base, folder);
 }
 
