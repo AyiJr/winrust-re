@@ -113,9 +113,7 @@ mod locale {
         String::from_utf16_lossy(&b[..(n.max(1) as usize - 1).min(b.len())])
     }
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain([0]).collect()
-    }
+    use winrust_common::wide;
 
     fn st((y, m, d): Date) -> SYSTEMTIME {
         SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDayOfWeek: 0, wDay: d as u16, wHour: 0, wMinute: 0, wSecond: 0, wMilliseconds: 0 }

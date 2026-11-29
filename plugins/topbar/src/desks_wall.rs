@@ -18,7 +18,7 @@ pub(crate) const WALL_PICKED: u32 = WM_APP + 26;
 const THUMB: (i32, i32) = (384, 216);
 
 fn cache_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("WinRust").join("desk-walls")
+    winrust_common::local_file("desk-walls")
 }
 
 /// What a picture is called in the cache: from its path, when it was written and its size, so a picture replaced under the same

@@ -3,9 +3,7 @@
 use std::{collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::System::Performance::*;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide;
 
 struct Counter(PDH_HCOUNTER);
 

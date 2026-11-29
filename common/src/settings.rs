@@ -15,9 +15,7 @@ use windows_sys::Win32::{
 const SETTINGS: &str = "SystemSettings.exe";
 const ENROLL: &str = "CredentialEnrollmentManager.exe"; // the PIN / Windows Hello setup dialog
 
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use crate::wide as w;
 
 fn pid_of(h: HWND) -> u32 {
     let mut p = 0;
@@ -328,8 +326,7 @@ fn own_page(uri: &str) -> Option<&'static str> {
 /// rust-settings.exe where the installer puts it: Program Files is writable by administrators only (a user-writable
 /// folder would let any program swap the exe that Win+I starts).
 fn own_exe() -> Option<std::path::PathBuf> {
-    let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join("rust-settings").join("rust-settings.exe");
-    exe.is_file().then_some(exe)
+    crate::installed(r"rust-settings\rust-settings.exe")
 }
 
 /// A second call while the first still waits is harmless.

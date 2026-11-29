@@ -125,9 +125,7 @@ pub(crate) fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Host) -> R) -> Option<R> {
     })
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use winrust_common::wide;
 
 fn whwnd(h: HWND) -> windows::Win32::Foundation::HWND {
     windows::Win32::Foundation::HWND(h.cast())
@@ -1108,12 +1106,4 @@ pub fn set_clipboard_text(hwnd: isize, text: &str) {
         }
         CloseClipboard();
     }
-}
-
-/// Bench and self-test helper: asks `hwnd` for a repaint of itself.
-pub(crate) fn invalidate(hwnd: HWND) {
-    event(hwnd, |h| {
-        h.core.ask_redraw();
-        None
-    });
 }

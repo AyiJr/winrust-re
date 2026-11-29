@@ -58,13 +58,9 @@ pub trait Backend: Send + Sync {
     fn spawn(&self, job: Box<dyn FnOnce() + Send>);
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use winrust_common::wide;
 
-fn from_wide(b: &[u16]) -> String {
-    String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
-}
+use winrust_common::from_wide;
 
 /// The token's elevation type: 3 is the split token Explorer gives, which a UAC request raises. Anything else without admin
 /// rights cannot be raised from here: a standard user (1), or the "basic user" token `runas /trustlevel` derives from an

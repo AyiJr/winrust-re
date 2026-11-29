@@ -361,9 +361,7 @@ fn noop_debugger() -> String {
     format!(r"{}\System32\systray.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
 }
 
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide as w;
 
 fn debugger(exe: &str) -> Option<String> {
     let mut k: HKEY = null_mut();

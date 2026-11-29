@@ -24,9 +24,7 @@ pub struct ResCache {
     pub generic_icon: isize,
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide;
 
 unsafe fn version_string(buf: &[u8], lang: &str, key: &str) -> Option<String> {
     let q = wide(&format!(r"\StringFileInfo\{lang}\{key}"));

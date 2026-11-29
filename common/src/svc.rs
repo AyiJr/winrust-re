@@ -1,9 +1,7 @@
 //! Services through the Service Control Manager, no sc.exe process. Start modes are spelled as `sc config` spells them.
 use windows_sys::Win32::System::Services::*;
 
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use crate::wide as w;
 
 /// Opens `name` with `access`, runs `f` and closes both handles. None when the SCM or the service cannot be opened.
 fn with<T>(name: &str, access: u32, f: impl FnOnce(SC_HANDLE) -> T) -> Option<T> {

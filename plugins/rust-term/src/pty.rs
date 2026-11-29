@@ -19,9 +19,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 pub const PWSH_INIT: &str = include_str!("term-init.ps1");
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    s.encode_wide().chain(Some(0)).collect()
-}
+use winrust_common::wide_os as wide;
 /// The environment block for CreateProcessW: `base` (ours) with `extra` set over it, sorted by name, as UTF-16 `NAME=value\0` ending in
 /// an empty entry. Taken as OS strings: Windows lets a name or value hold an unpaired surrogate, and `std::env::vars()` panics on one.
 fn environment_block(mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)>, extra: &[(String, String)]) -> Vec<u16> {

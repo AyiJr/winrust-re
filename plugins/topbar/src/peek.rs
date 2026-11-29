@@ -52,9 +52,7 @@ impl Peek {
 
 type Activate = unsafe extern "system" fn(i32, HWND, HWND, u32, *mut c_void) -> i32;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use winrust_common::wide;
 
 /// `DwmpActivateLivePreview`, by ordinal; `None` where dwmapi does not have it.
 fn activate_fn() -> Option<Activate> {

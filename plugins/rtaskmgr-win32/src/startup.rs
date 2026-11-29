@@ -61,9 +61,7 @@ impl Item {
     }
 }
 
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide as w;
 
 fn root(hklm: bool) -> HKEY {
     if hklm { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }

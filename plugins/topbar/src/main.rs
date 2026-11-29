@@ -259,9 +259,7 @@ thread_local! {
     static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use winrust_common::wide;
 fn sc(v: i32) -> i32 {
     (v as f32 * SCALE.get()) as i32
 }

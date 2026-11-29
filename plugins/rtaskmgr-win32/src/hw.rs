@@ -8,9 +8,7 @@ use winapi::um::{
     winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE},
 };
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use winrust_common::wide;
 
 // ======================= память: SMBIOS =======================
 #[derive(Clone, Default, Debug, PartialEq)]

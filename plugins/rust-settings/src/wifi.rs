@@ -121,13 +121,9 @@ fn open_all() -> Option<(Client, Vec<GUID>)> {
     (!guids.is_empty()).then_some((c, guids))
 }
 
-fn utf16(s: &[u16]) -> String {
-    String::from_utf16_lossy(&s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())])
-}
+use winrust_common::from_wide as utf16;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+use winrust_common::wide;
 
 /// One entry per SSID: Windows lists a saved network twice (with and without its profile), so the entries are merged
 /// (strongest signal, the profile, the connected flag); the connected one first, then by signal.

@@ -36,9 +36,7 @@ unsafe extern "system" {
 const DESK: &str = "winrust-desks-probe";
 const HANG: u32 = WM_APP + 1;
 
-pub(crate) fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
+pub(crate) use winrust_common::wide;
 
 pub(crate) fn dir() -> PathBuf {
     std::env::temp_dir().join("winrust-desks-probe")

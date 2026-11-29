@@ -54,7 +54,7 @@ fn nope<T>() -> Result<T> { Err(E_NOTIMPL.into()) }
 fn url(dir: &str) -> String { format!("file:///{}", cur(dir).replace('\\', "/")) }
 /// The folder an entry stands for: its own, or (empty) the one the live window shows now.
 fn cur(dir: &str) -> String { if dir.is_empty() { DIR.lock().unwrap().clone() } else { dir.to_string() } }
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> { s.encode_wide().chain([0]).collect() }
+use winrust_common::wide_os as wide;
 
 /// The folder's ID lists the way callers build them. `SHParseDisplayName` gives a known folder (Downloads, Pictures...) as the
 /// known folder; `ILCreateFromPath`, and so Chromium (Brave, Chrome, Edge) and Telegram, as This PC > D: > Downloads. The shell's
