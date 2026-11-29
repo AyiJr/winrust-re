@@ -36,9 +36,14 @@ pub(crate) unsafe fn item_icon(path: &str, px: i32) -> HICON {
     let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
     let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
     let color = bmp.0 as HBITMAP;
-    if !bitmap_has_alpha(color) {
-        DeleteObject(color);
-        return sysimage_icon(path);
+    // an old icon (transparent only through its mask) or one framed as a tile: the system image list has it clean
+    let (alpha, framed) = bitmap_pixels(color).map_or((true, false), |(p, w, h)| (has_alpha(&p), shell_framed(&p, w, h)));
+    if !alpha || framed {
+        let ic = sysimage_icon(path);
+        if !alpha || !ic.is_null() {
+            DeleteObject(color);
+            return ic;
+        }
     }
     let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
     let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
@@ -72,13 +77,11 @@ pub(crate) unsafe fn item_thumb(path: &str, px: i32) -> HICON {
     ic
 }
 
-/// Whether a 32-bit bitmap from `IShellItemImageFactory` carries any alpha. Old icons keep their transparency only in the AND
-/// mask, which the factory drops: every alpha byte is 0, and an icon built from such a bitmap would be opaque with a black
-/// background. (A bitmap that cannot be read counts as having alpha: nothing better to do with it.)
-unsafe fn bitmap_has_alpha(bmp: HBITMAP) -> bool {
+/// The pixels of a bitmap as 32-bit BGRA, top row first, with its width and height. None if it cannot be read.
+unsafe fn bitmap_pixels(bmp: HBITMAP) -> Option<(Vec<u32>, usize, usize)> {
     let mut bm: BITMAP = zeroed();
     if GetObjectW(bmp, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
-        return true;
+        return None;
     }
     let (w, h) = (bm.bmWidth, bm.bmHeight);
     let mut px = vec![0u32; (w * h) as usize];
@@ -87,7 +90,27 @@ unsafe fn bitmap_has_alpha(bmp: HBITMAP) -> bool {
     let dc = GetDC(null_mut());
     let rows = GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
     ReleaseDC(null_mut(), dc);
-    rows == 0 || px.iter().any(|p| p >> 24 != 0)
+    (rows != 0).then_some((px, w as usize, h as usize))
+}
+
+/// Whether a bitmap from `IShellItemImageFactory` carries any alpha. Old icons keep their transparency only in the AND
+/// mask, which the factory drops: every alpha byte is 0, and an icon built from such a bitmap would be opaque with a black
+/// background.
+fn has_alpha(px: &[u32]) -> bool {
+    px.iter().any(|p| p >> 24 != 0)
+}
+
+/// Whether the factory framed the icon as a tile: asked for more pixels than the icon has (an old app with 48 px at most),
+/// it centres the icon at its own size and outlines the whole square with two faint lines, as Explorer shows such icons
+/// in its biggest views. Drawn in the bar that outline is a light square around the icon. The tile is told by its two
+/// outer rings being faint and not clear, and the ring inside them clear.
+fn shell_framed(px: &[u32], w: usize, h: usize) -> bool {
+    if w < 8 || h < 8 || px.len() < w * h {
+        return false;
+    }
+    let ring = |k: usize| (k..w - k).flat_map(move |x| [(x, k), (x, h - 1 - k)]).chain((k..h - k).flat_map(move |y| [(k, y), (w - 1 - k, y)]));
+    let alpha = |(x, y): (usize, usize)| px[y * w + x] >> 24;
+    ring(0).chain(ring(1)).all(|p| (1..=0x40).contains(&alpha(p))) && ring(2).all(|p| alpha(p) == 0)
 }
 
 /// The icon of `path` from the system image list (48 px, `SHIL_EXTRALARGE`), where the mask of an old icon is kept and
@@ -260,10 +283,50 @@ mod tests {
         // SAFETY: bitmaps made and freed here.
         unsafe {
             let (clear, lit) = (make([0x0012_3456; 4]), make([0x0012_3456, 0, 0, 0x8012_3456]));
-            assert!(!super::bitmap_has_alpha(clear), "an old icon: all alpha bytes are 0");
-            assert!(super::bitmap_has_alpha(lit));
+            let alpha = |b| super::has_alpha(&super::bitmap_pixels(b).unwrap().0);
+            assert!(!alpha(clear), "an old icon: all alpha bytes are 0");
+            assert!(alpha(lit));
             super::DeleteObject(clear);
             super::DeleteObject(lit);
         }
+    }
+
+    /// A 64 px tile as the shell makes it of an icon that has 48 px at most (the values it really writes): two faint
+    /// outer rings around a clear square with the icon in it.
+    fn tile() -> Vec<u32> {
+        let n = 64;
+        let mut px = vec![0u32; n * n];
+        for y in 0..n {
+            for x in 0..n {
+                let edge = x.min(y).min(n - 1 - x).min(n - 1 - y);
+                px[y * n + x] = match edge {
+                    0 => 0x33a0_a0a0,
+                    1 => 0x0cff_ffff,
+                    _ if (8..56).contains(&x) && (8..56).contains(&y) => 0xff44_8e3a,
+                    _ => 0,
+                };
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn the_frame_the_shell_puts_around_a_small_icon_is_seen() {
+        assert!(super::shell_framed(&tile(), 64, 64));
+        // an icon that fills its square, opaque or soft at the edge, is no tile
+        assert!(!super::shell_framed(&vec![0xff44_8e3a; 64 * 64], 64, 64));
+        let mut soft = tile();
+        for y in 8..56 {
+            for x in 2..62 {
+                soft[y * 64 + x] = 0x2044_8e3a; // a faint glow reaching into the third ring
+            }
+        }
+        assert!(!super::shell_framed(&soft, 64, 64));
+        // a modern icon: clear all round
+        let mut clear = tile();
+        for p in clear.iter_mut().filter(|p| **p >> 24 < 0x40) {
+            *p = 0;
+        }
+        assert!(!super::shell_framed(&clear, 64, 64));
     }
 }
