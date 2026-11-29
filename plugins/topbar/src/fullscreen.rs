@@ -1,0 +1,246 @@
+//! topbar: what hides a bar and brings it back: a fullscreen window on its monitor, the desktop in front (Show desktop and
+//! its peek), the dock in the way of a window (split out of main.rs; shares its items through `super::*`).
+use super::*;
+
+/// True when the foreground window covers the whole monitor of `bar` (game, F11 video, presentation).
+/// A maximized window does not: the bar's reserved strip keeps it below the bar.
+unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || bars::of(fg).is_some() || IsWindowVisible(fg) == 0 {
+        return false;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
+    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "topbar_panel") {
+        return false; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
+    }
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(hm, &mut mi);
+    if hm as isize != bar.mon.get().id {
+        return false;
+    }
+    // A fullscreen game brought back with Alt+Tab gets the foreground while still minimized and only then switches the screen
+    // over: if the bar stayed on top then, the game lost fullscreen again. The window that was fullscreen counts as such
+    // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen (#197).
+    let mut quns = 0;
+    if SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
+        return true;
+    }
+    if IsIconic(fg) != 0 {
+        return fg as isize == FS_WND.get();
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(fg, &mut r);
+    let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+    let fs = covers_monitor(r, mi.rcMonitor, caption, IsZoomed(fg) != 0);
+    if fs {
+        FS_WND.set(fg as isize);
+    }
+    fs
+}
+
+/// A framed maximized window overhangs the monitor by its border and is not fullscreen (#88); but a game in "borderless
+/// window" mode that keeps its caption style while sized to the monitor (SDL, GLFW, Dota 2 and others) is. Such a window
+/// can sit a pixel past the monitor edge (Minecraft: 1921 wide on a 1920 monitor), so it has to "cover", not "equal".
+/// A framed window can also have the size of a maximized one without being maximized (a browser seen that way after leaving
+/// fullscreen: -8,-8,2568,1448 on a 2560x1440 monitor). It keeps its invisible resize borders, which hang several pixels past the
+/// left, right and bottom edges; a borderless game has none, so it is not taken for one and the bar stays.
+pub(crate) fn covers_monitor(r: RECT, m: RECT, caption: bool, zoomed: bool) -> bool {
+    if caption && zoomed {
+        return false; // a framed maximized window: not a game (#88)
+    }
+    const BORDER: i32 = 3; // the resize border is 7-8 px at 100 % and more above: past 2 px it is no game's rounding
+    if caption && m.left - r.left >= BORDER && r.right - m.right >= BORDER && r.bottom - m.bottom >= BORDER {
+        return false;
+    }
+    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
+
+/// True when no app window is on screen of `bar` (none open there, or all minimized: Win+D): the user is looking at the desktop.
+unsafe fn desktop_now(bar: &bars::BarCx) -> bool {
+    bar.btns.borrow().iter().flat_map(|b| &b.wins).all(|&w| IsIconic(w) != 0)
+}
+
+/// The windows are away because of "Show desktop" and nothing has been opened since: the button is "on", the next press brings
+/// them back (a window opened since means it minimizes again, like Win+D).
+pub(crate) unsafe fn desk_on_for(_bar: &bars::BarCx) -> bool {
+    winrust_common::desktop::away() && bars::all().iter().all(|b| desktop_now(b))
+}
+
+pub(crate) unsafe fn desk_on() -> bool {
+    bars::main_bar().is_some_and(|b| desk_on_for(&b))
+}
+
+thread_local! {
+    static PEEK: RefCell<peek::Peek> = RefCell::new(peek::Peek::default());
+}
+
+/// The pointer is on / came off the show-desktop button of `bar`: the peek is due in 550 ms, or ends.
+pub(crate) unsafe fn peek_hover(bar: HWND, over: bool) {
+    if over {
+        PEEK.with_borrow_mut(|p| p.enter(now_ms(), desk_on()));
+        SetTimer(bar, 12, peek::DELAY_MS as u32, None);
+    } else {
+        KillTimer(bar, 12);
+        peek_end();
+    }
+}
+
+pub(crate) unsafe fn peek_end() {
+    if PEEK.with_borrow_mut(|p| p.stop()) {
+        peek::end();
+    }
+}
+
+/// The timer of the peek: the pointer rested on the button.
+pub(crate) unsafe fn peek_tick(bar: HWND) {
+    KillTimer(bar, 12);
+    // the Alt+Tab switcher shows the windows as cards: a peek starting under it would turn them see-through
+    let still = bars::of(bar).is_some_and(|b| b.hot.get() == SHOWDESK) && !SWITCHING.load(Relaxed) && !ui::panel::is_open(ui::panel::Id::Switch);
+    if still && PEEK.with_borrow_mut(|p| p.tick(now_ms(), desk_on())) && !peek::begin(bar) {
+        PEEK.with_borrow_mut(|p| p.stop()); // DWM cannot do it here: the hover look stays, nothing fades
+    }
+}
+
+/// The click: the peek ends first (the windows are back), then Win+D: minimize what is open, or bring back exactly those.
+pub(crate) unsafe fn show_desktop() {
+    peek_end();
+    winrust_common::desktop::toggle();
+}
+
+/// Looks at every bar's monitor: a fullscreen window hides that bar (and only that one), the desktop in front lets it slide away
+/// and the pointer at its edge brings it back.
+pub(crate) unsafe fn fs_update(_hwnd: HWND) {
+    let main = BAR.load(Relaxed) as HWND;
+    // the pointer decides about the hot zone at the bar's edge: a fullscreen game keeps the screen, the pointer at the edge
+    // does not bring the bar (games park it at the edges all the time); Win opens Start, which brings the bar with it. Over a
+    // fullscreen window that is no game (F11, a video) the pointer resting at the edge for half a second does (fs_peek)
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    let now = now_ms();
+    let (mut any_fs, mut poll) = (false, i18n::style::autohide() || dock());
+    let mut no_game = None; // asked once per look, and only when some bar is over a fullscreen window
+    for bar in bars::all() {
+        let fs = fs_settled(&bar, fullscreen_now(&bar));
+        // desktop in front: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
+        let (m, shown) = (bar.rect(), bar.visible());
+        // the hot zone is a 6 dip strip at the edge; while the bar is out, the pointer over it keeps it there
+        let (edge, outer) = (bar.dp(6.0), bar.outer());
+        let over = bars::pointer_at_edge(m, i18n::style::side(), (pt.x, pt.y), if shown { outer } else { edge });
+        let mut peek = bar.fs_peek.get();
+        let was_out = peek.out();
+        if fs {
+            let ok = *no_game.get_or_insert_with(|| fs_peek::allowed());
+            peek.step(now, ok, over, popup_open());
+            // the dwell needs the pointer looked at while it lasts; over a game nothing is watched, as before
+            poll |= ok;
+        } else {
+            peek.reset();
+        }
+        bar.fs_peek.set(peek);
+        if peek.out() != was_out {
+            redraw(bar.hwnd);
+        }
+        if fs || !(i18n::style::autohide() || desktop_now(&bar) || dock_covered(&bar)) || popup_open() || over {
+            bar.desk_t.set(now);
+        }
+        let desk = !fs && now.saturating_sub(bar.desk_t.get()) >= 2000;
+        if bar.desk_hide.replace(desk) != desk {
+            redraw(bar.hwnd);
+        }
+        if bar.fs.replace(fs) != fs {
+            if fs {
+                // what is open on this monitor's bar goes; what belongs to another bar stays
+                if bars::opener().is_none_or(|h| h == bar.hwnd) {
+                    fly::close_now();
+                    ui::panel::close_now();
+                }
+                hide_tip(bar.hwnd);
+                hide_preview();
+            }
+            redraw(bar.hwnd);
+        }
+        any_fs |= fs;
+        // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, desktop, bar away); otherwise
+        // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
+        poll |= desktop_now(&bar) || bar.desk_hide.get() || FS_OFF.with_borrow(|off| off.contains_key(&(bar.hwnd as isize)));
+    }
+    FULLSCREEN.store(any_fs, Relaxed);
+    if FS_POLL.replace(poll) != poll {
+        if poll {
+            SetTimer(main, 3, 250, None);
+        } else {
+            KillTimer(main, 3);
+        }
+    }
+}
+
+thread_local! {
+    static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
+    static FS_WND: Cell<isize> = const { Cell::new(0) }; // the window last seen fullscreen (fullscreen_now)
+    static FS_OFF: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // per bar: when a fullscreen window was last missing, ms
+}
+
+/// A game switching into fullscreen leaves the screen without any foreground window for a moment, again and again until it
+/// settles: the bar must not come back in that moment (it would land on top and knock the game out of fullscreen, which then
+/// tries again, in a loop). So a bar returns only once fullscreen has been gone for 1.5 s without a break.
+unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
+    let now = now_ms();
+    FS_OFF.with_borrow_mut(|off| {
+        if now_fs {
+            off.remove(&(bar.hwnd as isize));
+            return true;
+        }
+        if !bar.fs.get() {
+            return false;
+        }
+        let since = *off.entry(bar.hwnd as isize).or_insert(now);
+        if now.saturating_sub(since) < 1500 {
+            return true;
+        }
+        off.remove(&(bar.hwnd as isize));
+        false
+    })
+}
+
+/// The dock is in the way of the window in front (one dragged down under it): it hides like over the
+/// desktop and comes back when the pointer touches the bottom edge.
+unsafe fn dock_covered(bar: &bars::BarCx) -> bool {
+    if !dock() {
+        return false;
+    }
+    let fg = GetForegroundWindow();
+    // a maximized window never hides the dock (it could stay gone until the window was restored)
+    if fg.is_null() || IsIconic(fg) != 0 || IsZoomed(fg) != 0 || bars::of(fg).is_some() || popup_open() {
+        return false;
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(fg, &mut r);
+    let Some((x, y, w, h)) = bar.ui.borrow().as_ref().map(|b| b.placement().rest) else { return false };
+    r.bottom > y && r.top < y + h && r.right > x && r.left < x + w
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn borderless_games_count_as_fullscreen() {
+        use super::{RECT, covers_monitor};
+        let m = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert!(covers_monitor(m, m, false, false)); // plain borderless / exclusive fullscreen
+        assert!(covers_monitor(m, m, true, false)); // borderless window that kept its caption style
+        // Minecraft (SDL_app): caption style, not maximized, sized one pixel past the monitor — still fullscreen
+        assert!(covers_monitor(RECT { left: 0, top: 0, right: 1921, bottom: 1080 }, m, true, false));
+        assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, true)); // framed maximized window (#88)
+        assert!(!covers_monitor(m, m, true, true)); // a maximized window is never a game
+        assert!(!covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1032 }, m, false, false)); // leaves the bar's strip
+        // a framed window with a maximized window's size that is not maximized (Brave, seen live): its resize borders hang past
+        // the edges, so it is no game and the bar must stay
+        assert!(!covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, true, false));
+        let qhd = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        assert!(!covers_monitor(RECT { left: -8, top: -8, right: 2568, bottom: 1448 }, qhd, true, false));
+        // the same rectangle without a caption is a borderless window drawn past the edges: still fullscreen
+        assert!(covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, m, false, false));
+    }
+}
