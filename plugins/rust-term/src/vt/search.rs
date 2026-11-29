@@ -1,4 +1,5 @@
 //! Search kept terminal lines using cell columns.
+use super::grid::Cell;
 use super::term::Term;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,37 +20,44 @@ pub fn find(term: &Term, needle: &str, case_sensitive: bool) -> Vec<Match> {
         let Some(cells) = term.line(line) else {
             continue;
         };
-        let chars: Vec<(usize, char, usize)> = cells
-            .iter()
-            .enumerate()
-            .filter(|(_, cell)| cell.width != 0)
-            .map(|(col, cell)| (col, cell.ch, col + usize::from(cell.width)))
-            .collect();
-        let mut i = 0;
-        while i + needle.len() <= chars.len() {
-            let equal = needle
-                .iter()
-                .zip(&chars[i..])
-                .all(|(&want, &(_, found, _))| {
-                    if case_sensitive {
-                        want == found
-                    } else {
-                        want.to_lowercase().eq(found.to_lowercase())
-                    }
-                });
-            if equal {
-                matches.push(Match {
-                    line,
-                    start_col: chars[i].0,
-                    end_col: chars[i + needle.len() - 1].2,
-                });
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
+        matches.extend(find_in(cells, &needle, case_sensitive).into_iter().map(|(start_col, end_col)| Match { line, start_col, end_col }));
     }
     matches
+}
+
+/// The matches of `needle` in one line of cells, as the columns they start at and end before (a line the terminal wrote itself is
+/// searched the same way as one of the screen's).
+pub fn find_in(cells: &[Cell], needle: &[char], case_sensitive: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    let chars: Vec<(usize, char, usize)> = cells
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| cell.width != 0)
+        .map(|(col, cell)| (col, cell.ch, col + usize::from(cell.width)))
+        .collect();
+    let mut i = 0;
+    while i + needle.len() <= chars.len() {
+        let equal = needle
+            .iter()
+            .zip(&chars[i..])
+            .all(|(&want, &(_, found, _))| {
+                if case_sensitive {
+                    want == found
+                } else {
+                    want.to_lowercase().eq(found.to_lowercase())
+                }
+            });
+        if equal {
+            out.push((chars[i].0, chars[i + needle.len() - 1].2));
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]

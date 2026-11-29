@@ -106,6 +106,10 @@ pub trait Backend: Send + Sync {
     fn history(&self) -> Vec<String>;
     /// A command was run: it joins the history on disk.
     fn remember(&self, cmd: &str);
+    /// The settings as they were written (empty when there are none yet).
+    fn settings(&self) -> String;
+    /// The settings changed: they are written down.
+    fn save_settings(&self, text: &str);
 }
 
 /// An entry of a folder.

@@ -149,6 +149,9 @@ pub struct Flow {
     pub hidden_before: u64,
     /// A block to bring into view at the next frame (the selection moved to it).
     pub reveal: Option<u64>,
+    /// A line of a block to bring to the middle of the view at the next frame (the find bar's current match): the block's key and
+    /// the line (the terminal's, or the index in a block the terminal wrote itself).
+    pub reveal_line: Option<(u64, u64)>,
     /// The blocks the terminal wrote itself, the oldest first.
     pub local: Vec<Local>,
     /// Commands sent from the composer whose output has not begun.
@@ -157,7 +160,7 @@ pub struct Flow {
 
 impl Default for Flow {
     fn default() -> Self {
-        Self { meta: HashMap::new(), sel: None, scroll: Scroll::default(), follow: true, hidden_before: 0, reveal: None, local: Vec::new(), pending: VecDeque::new() }
+        Self { meta: HashMap::new(), sel: None, scroll: Scroll::default(), follow: true, hidden_before: 0, reveal: None, reveal_line: None, local: Vec::new(), pending: VecDeque::new() }
     }
 }
 

@@ -14,6 +14,7 @@ use super::flow::{Row, State};
 use super::layout::{self, BLOCK_TOP, BLOCK_X, CMD_MIN, HEAD_H, MARK_COL, MORE_H, Metrics, PAD_SIDE, SUG_H};
 use super::look::{self, AMBER, RED, RED_BAR, YEL};
 use super::model::{OutArea, Terminal};
+use super::paint_find::PAD_FIND;
 use super::select::Pos;
 use super::paint_text::{cells_of, mono_line};
 use crate::vt::grid::Cell;
@@ -36,8 +37,6 @@ struct Text<'a> {
 
 /// The room the command leaves at the right of its first line for the time, the pill and the buttons.
 const CMD_RESERVE: f32 = 190.0;
-/// The commands the welcome offers.
-pub const STARTERS: [&str; 4] = ["help", "ls", "git status", "cargo build"];
 
 const fn ink(a: f32) -> Rgba {
     Rgba::white(a)
@@ -86,16 +85,35 @@ impl Terminal {
     /// The blocks of the current pane in `area` (the pane's top down to the composer).
     pub fn paint_flow(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect) {
         let (cell, px, home, cols) = (self.geo.bcell, self.px, self.home.clone(), usize::from(self.geo.cols));
+        let find_k = self.find_shown(f);
         let a = self.active;
         let Some(tab) = self.tabs.get_mut(a) else { return };
         let pane = tab.pane_mut();
         let bw = area.w - 2.0 * PAD_SIDE;
         let cmd_cols = (((bw - 2.0 * BLOCK_X - MARK_COL - CMD_RESERVE) / cell.0).floor().max(8.0)) as usize;
         let rows = pane.rows(&home);
-        let (items, total) = layout::layout(&rows, &Metrics { lh: cell.1, cmd_cols });
+        let (mut items, mut total) = layout::layout(&rows, &Metrics { lh: cell.1, cmd_cols });
+        // the find bar stands over the top of the pane: the blocks begin lower while it is open
+        let pad = PAD_FIND * find_k;
+        if pad > 0.0 {
+            for it in &mut items {
+                it.top += pad;
+                if let Some(h) = it.head.as_mut() {
+                    *h += pad;
+                }
+            }
+            total += pad;
+        }
         let mut sc = std::mem::take(&mut pane.flow.scroll);
         sc.set_extent(total, area.h);
-        if let Some(key) = pane.flow.reveal.take() {
+        if let Some((key, line)) = pane.flow.reveal_line.take() {
+            // the find bar's current match, in the middle of the view as the design's `scrollIntoView({block: 'center'})`
+            if let Some(it) = items.iter().find(|it| rows[it.row].key == key) {
+                let k = (line.saturating_sub(rows[it.row].first) as usize).min(it.shown.saturating_sub(1));
+                let y = it.out_top() + k as f32 * cell.1;
+                sc.scroll_to(y - (area.h - cell.1) / 2.0, f.now);
+            }
+        } else if let Some(key) = pane.flow.reveal.take() {
             if let Some(it) = items.iter().find(|it| rows[it.row].key == key) {
                 let top = it.head.unwrap_or(it.top);
                 sc.ensure_visible(top, it.top + it.h - top, f.now);
@@ -107,6 +125,7 @@ impl Terminal {
         let sel = pane.flow.sel;
         let profile = pane.profile.clone();
         let welcome = rows.is_empty().then(|| pane.cwd.clone().or_else(|| pane.folder.as_ref().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default());
+        let starters = if welcome.is_some() { pane.starters.clone() } else { Vec::new() };
         let ready = pane.ready();
         let view_y = sc.offset(f.now);
         let visible: Vec<usize> = (0..items.len()).filter(|&i| items[i].head.unwrap_or(items[i].top) + 40.0 >= view_y - 40.0 && items[i].top <= view_y + area.h + 40.0).collect();
@@ -134,18 +153,18 @@ impl Terminal {
         self.geo.keys = visible.iter().map(|&i| rows[items[i].row].key).collect();
 
         if let Some(cwd) = welcome {
-            f.item(ID_FLOW, area);
-            self.paint_welcome(c, f, area, &profile, &cwd, ready);
+            f.item(ID_FLOW + self.ids, area);
+            self.paint_welcome(c, f, Rect::new(area.x, area.y + pad, area.w, area.h - pad), &profile, &cwd, ready, &starters);
             sc.set_extent(0.0, area.h);
             self.tabs[a].flow.scroll = sc;
             return;
         }
         let me = &*self;
         let mut outs = vec![None; visible.len()];
-        scroll(c, f, ID_FLOW, area, &mut sc, total, |c, f, view| {
+        scroll(c, f, ID_FLOW + self.ids, area, &mut sc, total, |c, f, view| {
             for (vi, &i) in visible.iter().enumerate() {
                 let (it, r) = (&items[i], &rows[items[i].row]);
-                let id0 = ID_BLOCK + 8 * vi as Id;
+                let id0 = ID_BLOCK + 8 * vi as Id + me.ids;
                 let rect = Rect::new(area.x + PAD_SIDE, view.at(it.top), bw, it.h);
                 let text = Text { lines: &shots[vi], span, cols };
                 outs[vi] = me.paint_block(c, f, view.r, rect, it, r, id0, sel == Some(r.key), &text, &profile, (cell, px, shape), view.at(it.head.unwrap_or(0.0)));
@@ -274,11 +293,14 @@ impl Terminal {
         for (k, l) in lines.iter().enumerate() {
             if let Some(cells) = l {
                 let y = base + k as f32 * cell.1;
+                let line = if own { k as u64 } else { r.first + k as u64 };
                 super::grid::paint_backgrounds(c, cells, text_x, y, cell);
                 if !own {
-                    super::grid::paint_selection(c, text.span, r.first + k as u64, text.cols, (text_x, y), cell, sel_fill);
+                    super::grid::paint_selection(c, text.span, line, text.cols, (text_x, y), cell, sel_fill);
                 }
+                self.paint_found(c, r.key, line, cells, text_x, y, cell, false);
                 self.paint_row(c, cells, text_x, y, cell);
+                self.paint_found(c, r.key, line, cells, text_x, y, cell, true);
             }
         }
         if let Some((line, col)) = r.cursor
@@ -330,25 +352,28 @@ impl Terminal {
         area
     }
 
-    /// The welcome of a pane with no blocks: the shell, where it is, and the commands to start with.
-    fn paint_welcome(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect, p: &Profile, cwd: &str, ready: bool) {
+    /// The welcome of a pane with no blocks: the shell, where it is, and the commands to start with (`starters`, which follow the
+    /// folder). The design's lines are 20 tall: the name and the folder beside the plate, a gap of 10, the line over the chips, 10, the
+    /// chips.
+    #[allow(clippy::too_many_arguments)] // the frame, where, the shell and its folder, whether it waits, what it offers
+    fn paint_welcome(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, area: Rect, p: &Profile, cwd: &str, ready: bool, starters: &[String]) {
         let x = area.x + PAD_SIDE + 12.0;
         let y = area.y + layout::PAD_TOP + 10.0;
-        let plate = Rect::new(x, y, 28.0, 28.0);
+        let plate = Rect::new(x, y + 6.0, 28.0, 28.0);
         c.fill(plate, 7.0, look::plain(look::chip(p.kind).bg));
         let g = c.mono_cell(11.0, 1.0);
         let gw = g.0 * p.glyph().chars().count() as f32;
         c.mono_text(p.glyph(), plate.cx() - gw / 2.0, plate.cy() - g.1 / 2.0, g, 11.0, true, false, Rgba::pure_white(1.0));
-        c.text(&p.name, Rect::new(x + 38.0, y, 400.0, 16.0), Font::new(13.5, 600), T1, Align::Start);
-        c.text(cwd, Rect::new(x + 38.0, y + 16.0, area.w - 100.0, 14.0), Font::new(12.0, 400), T3, Align::Start);
-        let ty = y + 28.0 + 10.0;
-        c.text("Start with one of these, or type your own", Rect::new(x, ty, 500.0, 16.0), Font::new(12.0, 400), T3, Align::Start);
+        c.text(&p.name, Rect::new(x + 38.0, y, 400.0, 20.0), Font::new(13.5, 600), T1, Align::Start);
+        c.text(cwd, Rect::new(x + 38.0, y + 20.0, area.w - 100.0, 20.0), Font::new(12.0, 400), T3, Align::Start);
+        let ty = y + 40.0 + 10.0;
+        c.text("Start with one of these, or type your own", Rect::new(x, ty, 500.0, 20.0), Font::new(12.0, 400), T3, Align::Start);
         let mut cx = x;
         let chip_cell = c.mono_cell(12.0, 1.0);
-        for (i, s) in STARTERS.iter().enumerate() {
+        for (i, s) in starters.iter().enumerate().take(4) {
             let w = 20.0 + cells_of(s) as f32 * chip_cell.0;
-            let r = Rect::new(cx, ty + 16.0 + 10.0, w, 28.0);
-            let h = f.item(ID_START + i as Id, r);
+            let r = Rect::new(cx, ty + 20.0 + 10.0, w, 28.0);
+            let h = f.item(ID_START + i as Id + self.ids, r);
             f.hand();
             c.fill(r, 8.0, ink(if ready { 0.06 + 0.04 * h.hover } else { 0.04 }));
             mono_line(c, s, r.x + 10.0, r.cy() - chip_cell.1 / 2.0, chip_cell, 12.0, false, if ready { T1 } else { T3 });
