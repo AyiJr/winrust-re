@@ -48,6 +48,8 @@ mod desks_wall;
 mod desks_demo;
 #[cfg(test)]
 mod desks_probe;
+#[cfg(test)]
+mod desks_probe_games;
 mod wins;
 mod wmi;
 mod render;

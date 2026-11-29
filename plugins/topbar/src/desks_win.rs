@@ -34,6 +34,10 @@ thread_local! {
     static REFUSED: RefCell<Vec<WinId>> = const { RefCell::new(Vec::new()) };
     /// The window to give the focus to (None: the desktop) and how many more ticks to wait for it to be shown.
     static FOCUS: Cell<(Option<WinId>, u8)> = const { Cell::new((None, 0)) };
+    /// Fullscreen windows (games, a video) the bar parked, with the rectangle each had: they come back to exactly that.
+    static GAMES: RefCell<Vec<(isize, RECT)>> = const { RefCell::new(Vec::new()) };
+    /// Games brought back whose rectangle is still to be checked (restoring is asynchronous), with the ticks left to wait.
+    static REFIT: RefCell<Vec<(WinId, RECT, u8)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The classes of windows that are never moved between desktops.
@@ -267,7 +271,15 @@ unsafe fn carry(plan: Plan) {
         if !same(&w) {
             continue;
         }
-        bring_back(w, how);
+        let game = GAMES.with_borrow(|g| g.iter().find(|x| x.0 == w.hwnd).map(|x| x.1));
+        if let Some(r) = game {
+            REFIT.with_borrow_mut(|f| f.push((w, r, 25)));
+        }
+        // the game the desktop gives the focus to comes back in one step when it gets it (`focus_tick`: restored and activated
+        // together, as Alt+Tab does; restored first and activated after, a game drops out of fullscreen, #197)
+        if !(game.is_some() && plan.focus == Some(w) && how == crate::desks::PARKED) {
+            bring_back(w, how);
+        }
         for o in owned.iter().rev().filter(|o| unsafe { same(o) }) {
             ShowWindowAsync(o.hwnd as HWND, SW_SHOWNA);
         }
@@ -280,8 +292,19 @@ unsafe fn carry(plan: Plan) {
             stays.push(w);
             continue;
         }
-        // a Store app's frame is parked: minimized without being activated (one minimized already needs nothing)
-        let store = class_of(h) == STORE_FRAME;
+        // a Store app's frame is parked: minimized without being activated (one minimized already needs nothing); so is a window
+        // that fills its monitor (a borderless or exclusive fullscreen game, a video): hiding is nothing a game knows from Windows,
+        // and one came back from it windowed, framed and short of the screen's edge; minimizing is what Win+D does to games
+        let game = fills_monitor(h);
+        if game {
+            let mut r: RECT = zeroed();
+            GetWindowRect(h, &mut r);
+            GAMES.with_borrow_mut(|g| {
+                g.retain(|x| x.0 != h as isize);
+                g.push((h as isize, r));
+            });
+        }
+        let store = game || class_of(h) == STORE_FRAME;
         let taken = if store && IsIconic(h) != 0 { 1 } else { ShowWindowAsync(h, if store { SW_SHOWMINNOACTIVE } else { SW_HIDE }) };
         if taken == 0 {
             if GetLastError() == ERROR_ACCESS_DENIED {
@@ -306,14 +329,25 @@ unsafe fn carry(plan: Plan) {
 /// `FOCUS_TIMER`: the window the desktop had in use gets the focus once it is on the screen again (the show is asynchronous);
 /// a desktop with nothing to give it to gives it to the desktop window, so typing does not go to a window that has just left.
 pub(crate) unsafe fn focus_tick(bar: HWND) {
+    refit_games();
     let (target, left) = FOCUS.get();
-    let ready = target.is_none_or(|w| unsafe { IsWindowVisible(w.hwnd as HWND) != 0 && IsIconic(w.hwnd as HWND) == 0 });
-    if !ready && left > 0 {
+    if left == 0 {
+        // the focus was given: the timer only runs on while games are still to be checked
+        if REFIT.with_borrow(Vec::is_empty) {
+            KillTimer(bar, FOCUS_TIMER);
+        }
+        return;
+    }
+    // a parked game that is to have the focus is still minimized: the activation itself brings it back
+    let revive = target.is_some_and(|w| unsafe { IsIconic(w.hwnd as HWND) != 0 && GAMES.with_borrow(|g| g.iter().any(|x| x.0 == w.hwnd)) });
+    let ready = revive || target.is_none_or(|w| unsafe { IsWindowVisible(w.hwnd as HWND) != 0 && IsIconic(w.hwnd as HWND) == 0 });
+    if !ready && left > 1 {
         FOCUS.set((target, left - 1));
         return;
     }
-    KillTimer(bar, FOCUS_TIMER);
+    FOCUS.set((None, 0));
     match target.filter(|w| unsafe { alive(w) && IsWindowVisible(w.hwnd as HWND) != 0 }) {
+        Some(w) if revive => crate::bring(w.hwnd as HWND),
         Some(w) => force_fg(w.hwnd as HWND),
         None => {
             let desk = GetShellWindow();
@@ -322,6 +356,62 @@ pub(crate) unsafe fn focus_tick(bar: HWND) {
             }
         }
     }
+}
+
+/// The window fills its monitor the way the bar's fullscreen check sees it (`covers_monitor`: a borderless game, an F11 video), or
+/// it is the window in front while Windows reports a Direct3D game in exclusive fullscreen.
+unsafe fn fills_monitor(h: HWND) -> bool {
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let mut r: RECT = zeroed();
+    if IsIconic(h) != 0 || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 || GetWindowRect(h, &mut r) == 0 {
+        return false;
+    }
+    let caption = GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+    if crate::covers_monitor(r, mi.rcMonitor, caption, IsZoomed(h) != 0) {
+        return true;
+    }
+    let mut quns = 0;
+    h == GetForegroundWindow() && SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN
+}
+
+/// The games brought back are checked once they are restored: one that came back with another rectangle (windowed) gets exactly
+/// its own again. Posted to the game's thread, never waited for.
+unsafe fn refit_games() {
+    REFIT.with_borrow_mut(|list| {
+        list.retain_mut(|(w, r, tries)| {
+            let h = w.hwnd as HWND;
+            if IsWindow(h) == 0 || *tries == 0 {
+                return false;
+            }
+            *tries -= 1;
+            if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
+                return true; // not back yet
+            }
+            let mut now: RECT = zeroed();
+            GetWindowRect(h, &mut now);
+            if (now.left, now.top, now.right, now.bottom) != (r.left, r.top, r.right, r.bottom) {
+                SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+            false
+        });
+    });
+}
+
+/// For the live check on the probe's desktop: the window waiting for the focus, and the check of games brought back (the focus
+/// itself is never given there: it may press Alt, which would reach the user's own desktop).
+#[cfg(test)]
+pub(crate) fn focus_target() -> Option<WinId> {
+    FOCUS.get().0
+}
+#[cfg(test)]
+pub(crate) unsafe fn refit_for_test() {
+    refit_games();
+}
+
+/// The window the desktop just gone to gives the focus to fills its monitor (a game): no name over it.
+unsafe fn game_in_front(focus: Option<WinId>) -> bool {
+    focus.is_some_and(|w| GAMES.with_borrow(|g| g.iter().any(|x| x.0 == w.hwnd)) || fills_monitor(w.hwnd as HWND))
 }
 
 /// What a change did: the file of desktops is written, the buttons are looked at again.
@@ -353,10 +443,13 @@ pub(crate) unsafe fn switch(to: usize) -> bool {
 /// [`switch`] once the model knows what is on the screen.
 unsafe fn go_to(to: usize) -> bool {
     let Some(plan) = with(|m| m.switch(to, now_ms())) else { return false };
+    let quiet = game_in_front(plan.focus);
     carry(plan);
     changed();
     desks_wall::apply(); // the desktop window draws this desktop's picture
-    announce_desk();
+    if !quiet {
+        announce_desk(); // not over a game: a window over it would knock it out of fullscreen
+    }
     true
 }
 
