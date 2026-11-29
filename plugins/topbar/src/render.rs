@@ -766,7 +766,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let mut data = crate::start_demo::data(state, desks);
             if args.iter().any(|a| a == "own") {
                 // `own`: the bar's own demo desktops (desks_demo), through the same model and tiles as the live bar
-                data.desks = crate::desks_demo::tiles(&icon);
+                data.desks = crate::desks_demo::tiles(&icon, desks);
                 data.can_add_desk = vdesk::can_add(data.desks.len());
             }
             Box::new(ui::start_panel::StartPanel::with_data(data, side, room).in_state(state).typed(&query))
@@ -822,7 +822,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         } else if what == "taskview" && args.iter().any(|a| a == "own") {
             // the bar's own demo desktops; `drag=<card>,<tile>`: a window card carried onto a desktop's tile
             let drag = args.iter().find_map(|a| a.strip_prefix("drag=")).and_then(|v| v.split_once(',')).and_then(|(c, t)| Some((c.parse().ok()?, t.parse().ok()?)));
-            crate::desks_demo::taskview(scale, (sw, sh), &icon, drag)
+            crate::desks_demo::taskview(scale, (sw, sh), &icon, drag, n_desks)
         } else if what == "taskview" {
             demo_taskview(scale, (sw, sh), n_wins, n_desks, &icon)
         } else if what == "switcher" {

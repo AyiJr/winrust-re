@@ -277,6 +277,9 @@ pub struct TaskView {
     /// A desktop's name being typed: which desktop, the text, and whether all of it is selected (the first key replaces it).
     naming: Option<(usize, String, bool)>,
     rename: Option<Rc<dyn Fn(usize, String)>>,
+    /// How far the row of desktops is scrolled sideways (a screen too narrow for all of them); None: as it opened, with the
+    /// current desktop's tile in the middle.
+    strip_scroll: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -310,7 +313,7 @@ impl TaskView {
             .collect();
         let name = desks.iter().find(|d| d.current).map_or("", |d| d.name.as_str());
         let empty = winrust_common::tf!("Нет окон на {}", "No windows on {}", ja: "{} にウィンドウはありません", pt: "Nenhuma janela em {}", zh: "{} 上没有窗口", name);
-        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None, movable: false, held: None, held_tile: None, naming: None, rename: None }
+        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None, movable: false, held: None, held_tile: None, naming: None, rename: None, strip_scroll: None }
     }
 
     /// The name under a tile can be clicked and typed (the bar's own desktops); `f` gets the desktop and its new name.
@@ -367,6 +370,9 @@ impl TaskView {
     /// The tile (or the "New desktop" one: `desks.len()`) under a point.
     fn tile_at(&self, x: f32, y: f32) -> Option<usize> {
         let (_, tiles, add) = self.strip();
+        if !self.strip_row().inset(-8.0).contains(x, y) {
+            return None;
+        }
         tiles.iter().position(|r| r.inset(-8.0).contains(x, y)).or_else(|| add.filter(|r| r.inset(-8.0).contains(x, y)).map(|_| self.desks.len()))
     }
 
@@ -376,11 +382,39 @@ impl TaskView {
     }
 
     /// Left edge of the row of tiles, the tiles and the "new desktop" one.
+    /// The width of the row of tiles with the "new desktop" one.
+    fn strip_w(&self) -> f32 {
+        let n = self.desks.len() as f32;
+        n * 192.0 + (n - 1.0).max(0.0) * 16.0 + if self.can_add { 16.0 + 108.0 } else { 0.0 }
+    }
+
+    /// The part of the screen the row may take (40 from each side), with the names under the tiles.
+    fn strip_row(&self) -> Rect {
+        Rect::new(40.0, 28.0, self.screen.0 - 80.0, 108.0 + 40.0)
+    }
+
+    /// How far the row is scrolled: 0 while it fits; when it does not, as the wheel left it, or at first with the current
+    /// desktop's tile in the middle (as far as the ends allow).
+    fn strip_offset(&self) -> f32 {
+        let room = self.strip_row().w;
+        let over = (self.strip_w() - room).max(0.0);
+        if over == 0.0 {
+            return 0.0;
+        }
+        let cur = self.desks.iter().position(|d| d.current).unwrap_or(0) as f32;
+        self.strip_scroll.unwrap_or(cur * 208.0 + 96.0 - room / 2.0).clamp(0.0, over).round()
+    }
+
+    /// The tile is wholly inside the row: only then are its windows live pictures (a hole cut past the row's end would show).
+    fn tile_whole(&self, r: Rect) -> bool {
+        let row = self.strip_row();
+        r.x >= row.x && r.x + r.w <= row.x + row.w
+    }
+
     fn strip(&self) -> (f32, Vec<Rect>, Option<Rect>) {
         let n = self.desks.len() as f32;
-        let add = if self.can_add { 16.0 + 108.0 } else { 0.0 };
-        let total = n * 192.0 + (n - 1.0).max(0.0) * 16.0 + add;
-        let x0 = ((self.screen.0 - total) / 2.0).floor();
+        let (total, row) = (self.strip_w(), self.strip_row());
+        let x0 = if total <= row.w { ((self.screen.0 - total) / 2.0).floor() } else { row.x - self.strip_offset() };
         let tiles = (0..self.desks.len()).map(|i| Rect::new(x0 + i as f32 * 208.0, 40.0, 192.0, 108.0)).collect();
         (x0, tiles, self.can_add.then(|| Rect::new(x0 + n * 208.0, 40.0, 108.0, 108.0)))
     }
@@ -410,9 +444,10 @@ impl TaskView {
         if let Some(Some(p)) = self.walls.as_ref().and_then(|w| w.get(i)) {
             c.picture_cover(p, r, 12.0, 1.0);
         }
+        let live = d.current && self.tile_whole(r);
         c.clipped(r, |c| {
             // the current desktop's windows are live pictures (cut in `draw`); the others' are drawn like the mockup's
-            for (k, &(_, m)) in d.wins.iter().enumerate().filter(|(_, w)| !(d.current && w.0 != 0)) {
+            for (k, &(_, m)) in d.wins.iter().enumerate().filter(|(_, w)| !(live && w.0 != 0)) {
                 let m = mini(r, m);
                 draw_mini(c, m, 3.0, (m.h * 0.12).clamp(2.0, 8.0), d.icons.get(k).and_then(Option::as_ref));
             }
@@ -516,8 +551,10 @@ impl Content for TaskView {
             self.walls = Some(walls);
         }
         let (_, tiles, add) = self.strip();
+        let row = self.strip_row();
         c.faded(strip.opacity, |c| {
-            c.transformed(self.screen.0 / 2.0, 40.0, 1.0, 0.0, strip.dy, |c| {
+            // a row wider than the screen is cut at its ends (and scrolls with the wheel)
+            c.clipped(Rect::new(row.x - 4.0, 0.0, row.w + 8.0, row.y + row.h + 12.0), |c| c.transformed(self.screen.0 / 2.0, 40.0, 1.0, 0.0, strip.dy, |c| {
                 let lifted = self.held_tile.filter(|h| h.live);
                 for (i, r) in tiles.iter().enumerate().filter(|(i, _)| lifted.is_none_or(|h| h.card != *i)) {
                     self.draw_tile(c, f, i, *r, accent);
@@ -536,13 +573,16 @@ impl Content for TaskView {
                     let label = winrust_common::t!("Новый рабочий стол", "New desktop", ja: "新しいデスクトップ", pt: "Nova área de trabalho", zh: "新建桌面");
                     c.text_fit(label, Rect::new(r.x - 20.0, 40.0 + 108.0 + 8.0, r.w + 40.0, 15.0), Font::new(12.0, 500), DIM, Align::Center);
                 }
-            });
+            }));
         });
         // the current desktop's windows show live in its tile, back to front (the later thumbnail is drawn on top), cut out of
         // the tile's round corners and kept under its bottom edge; outside the strip's fade, which a cut could not go through
         for (i, t) in tiles.iter().enumerate().filter(|(i, _)| self.desks[*i].current) {
             let lift = self.held_tile.filter(|h| h.live && h.card == i).map_or((0.0, 0.0), |h| (h.at.0 - h.press.0, (h.at.1 - h.press.1) * 0.3));
             let t = t.shift(lift.0, lift.1 + strip.dy - 2.0 * f.hover(DESK_BASE + i as i32, 200, SPRING));
+            if !self.tile_whole(t) {
+                continue; // drawn like the other desktops' tiles (draw_tile)
+            }
             for &(win, m) in self.desks[i].wins.iter().filter(|w| w.0 != 0) {
                 let m = mini(t, m);
                 c.clipped(Rect::new(t.x, t.y, t.w, t.h - 7.0), |c| c.erase_within(m, 3.0, t, 12.0, Rgba::new(0.0, 0.0, 0.0, 1.0 / 255.0)));
@@ -598,6 +638,9 @@ impl Content for TaskView {
             return Some(i as i32);
         }
         let (_, tiles, add) = self.strip();
+        let in_row = self.strip_row().contains(x, y);
+        let tiles: Vec<Rect> = if in_row { tiles } else { Vec::new() };
+        let add = add.filter(|_| in_row);
         if self.movable && self.desks.len() > 1 && let Some(i) = tiles.iter().position(|r| Self::tile_cross(*r).contains(x, y)) {
             return Some(DESK_CLOSE + i as i32);
         }
@@ -708,6 +751,14 @@ impl Content for TaskView {
 
     fn typing(&self) -> bool {
         self.naming.is_some()
+    }
+
+    /// The wheel over a row of more desktops than the screen is wide for scrolls it sideways.
+    fn wheel(&mut self, x: f32, y: f32, up: bool) {
+        let over = self.strip_w() - self.strip_row().w;
+        if over > 0.0 && self.strip_row().contains(x, y) {
+            self.strip_scroll = Some((self.strip_offset() + if up { -160.0 } else { 160.0 }).clamp(0.0, over));
+        }
     }
 
     fn text(&mut self, ch: char, _cx: &mut Cx) {
@@ -1050,6 +1101,33 @@ mod tests {
 #[cfg(test)]
 mod fit_tests {
     use super::*;
+
+    fn desks(n: usize, cur: usize) -> Vec<Desk> {
+        (0..n).map(|i| Desk { name: format!("Desktop {}", i + 1), current: i == cur, wallpaper: String::new(), wins: vec![(7, (0.1, 0.1, 0.5, 0.5))], icons: Vec::new() }).collect()
+    }
+
+    #[test]
+    fn nine_desktops_fit_a_wide_screen_and_scroll_on_a_narrow_one_with_the_current_one_in_view() {
+        // 2560 wide at scale 1: nine tiles in a row, centred, nothing to scroll; no "new desktop" at nine
+        let tv = TaskView::new(1.0, (2560, 1440), desks(9, 0), false, Vec::new(), true, |_| {});
+        let (_, tiles, add) = tv.strip();
+        assert!(add.is_none() && tv.strip_offset() == 0.0);
+        assert!(tiles.iter().all(|t| tv.tile_whole(*t)));
+        // 1440 wide: the row scrolls; the current (ninth) desktop's tile is whole, so its windows are live
+        let mut tv = TaskView::new(1.0, (1440, 900), desks(9, 8), false, Vec::new(), true, |_| {});
+        let (_, tiles, _) = tv.strip();
+        assert!(tv.strip_w() > tv.strip_row().w);
+        assert!(tv.tile_whole(tiles[8]) && !tv.tile_whole(tiles[0]));
+        assert_eq!(tv.hit(tiles[8].cx(), tiles[8].cy()), Some(DESK_BASE + 8));
+        // the wheel brings the first ones in; a tile past the row's end is not hit
+        let row = tv.strip_row();
+        for _ in 0..20 {
+            tv.wheel(row.cx(), row.cy(), true);
+        }
+        let (_, tiles, _) = tv.strip();
+        assert_eq!(tiles[0].x, row.x);
+        assert_eq!(tv.hit(tiles[8].cx(), tiles[8].cy()), Some(SCRIM), "beyond the row's end: the scrim");
+    }
 
     #[test]
     fn task_rows_share_a_scale_gaps_and_a_label_baseline() {

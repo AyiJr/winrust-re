@@ -35,11 +35,13 @@ fn seen(desk: usize) -> Vec<Seen> {
         .collect()
 }
 
-/// The model as the user left it: each desktop's windows seen on it, the bar gone on to the next, and back on the first.
-pub(crate) fn model() -> Model {
+/// The model as the user left it, with `n` desktops (at least three; the ones past the third are empty): each desktop's windows
+/// seen on it, the bar gone on to the next, and back on the first.
+pub(crate) fn model_of(n: usize) -> Model {
     let mut m = Model::default();
-    m.create();
-    m.create();
+    for _ in 1..n.max(3) {
+        m.create();
+    }
     m.rename(1, "Mail");
     m.desks.iter_mut().for_each(|d| d.wallpaper = WALL.into());
     let mut t = 0;
@@ -55,6 +57,11 @@ pub(crate) fn model() -> Model {
     m
 }
 
+/// The demo's three desktops.
+pub(crate) fn model() -> Model {
+    model_of(3)
+}
+
 fn app_of(h: isize) -> usize {
     WINS.iter().find(|w| w.0 == h).map_or(0, |w| w.1)
 }
@@ -64,9 +71,10 @@ unsafe fn app_icon(icon: &dyn Fn(&str) -> Hi, app: usize) -> Rc<OwnedIcon> {
     Rc::new(OwnedIcon(if ic.0.is_null() { render::demo_icon(icon, app) } else { ic }))
 }
 
-/// The desktops' tiles. In a picture nothing is live, so the current desktop's windows are drawn like the others', with icons.
-pub(crate) unsafe fn tiles(icon: &dyn Fn(&str) -> Hi) -> Vec<Desk> {
-    let m = model();
+/// The tiles of `n` desktops. In a picture nothing is live, so the current desktop's windows are drawn like the others', with
+/// icons.
+pub(crate) unsafe fn tiles(icon: &dyn Fn(&str) -> Hi, n: usize) -> Vec<Desk> {
+    let m = model_of(n);
     m.tiles((0, 0), SCREEN)
         .into_iter()
         .enumerate()
@@ -81,8 +89,8 @@ pub(crate) unsafe fn tiles(icon: &dyn Fn(&str) -> Hi) -> Vec<Desk> {
 }
 
 /// Task view over the demo desktops: the current desktop's windows as cards, a card carried onto a tile with `drag`.
-pub(crate) unsafe fn taskview(scale: f32, screen: (i32, i32), icon: &dyn Fn(&str) -> Hi, drag: Option<(usize, usize)>) -> Box<dyn ui::panel::Content> {
-    let m = model();
+pub(crate) unsafe fn taskview(scale: f32, screen: (i32, i32), icon: &dyn Fn(&str) -> Hi, drag: Option<(usize, usize)>, n: usize) -> Box<dyn ui::panel::Content> {
+    let m = model_of(n);
     let s = |v: i32| (v as f32 * scale) as i32;
     let cards: Vec<WinCard> = m
         .on(m.cur)
@@ -94,7 +102,7 @@ pub(crate) unsafe fn taskview(scale: f32, screen: (i32, i32), icon: &dyn Fn(&str
             WinCard { hwnd: w.id.hwnd, title: title.into(), icon: app_icon(icon, app_of(w.id.hwnd)), frame: (s(l), s(t), s(r), s(b)), minimized: w.iconic }
         })
         .collect();
-    let desks = tiles(icon);
+    let desks = tiles(icon, n);
     let tv = TaskView::new(scale, screen, desks, vdesk::can_add(m.desks.len()), cards, false, |_| {}).movable(true);
     Box::new(match drag {
         Some((card, tile)) => tv.carrying(card, tile),

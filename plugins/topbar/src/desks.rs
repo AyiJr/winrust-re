@@ -12,8 +12,8 @@
 /// (left, top, width, height).
 pub(crate) type Tiles = Vec<Vec<(isize, (f32, f32, f32, f32))>>;
 
-/// As many desktops as the row of tiles in Task view and Start has room for.
-pub(crate) const MAX: usize = 8;
+/// As many desktops as Start's Ctrl+1..9 reach (the rows of tiles scroll sideways on a screen too narrow for them).
+pub(crate) const MAX: usize = 9;
 
 /// How long a window the bar hid may still be seen on the screen before it counts as shown again by its app, and how long one it
 /// showed may still be missing before it counts as hidden by its app: hiding and showing are asynchronous (a busy window's thread
