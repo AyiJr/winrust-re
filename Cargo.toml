@@ -10,17 +10,13 @@ name = "plugin-launcher"
 path = "src/main.rs"
 test = false # the embedded manifest demands admin: a test exe could not start from a normal shell
 
-[[test]]
-name = "install-selection"
-path = "src/selection.rs"
-
 # The window of src/ui/ without the admin manifest and without the system: fake install steps, so `--render`, `--bench` and
 # `--selftest` can run it from a normal shell (see src/ui_preview.rs). An example target gets no manifest from build.rs.
 [[example]]
 name = "installer-ui"
 path = "src/ui_preview.rs"
 
-# The window's model and its message flow, driven with no window (harness off: it needs a COM thread and the host's Core).
+# The window's model and its message flow, driven with no window; also the tests of src/selection.rs, which it includes.
 [[test]]
 name = "installer-ui-tests"
 path = "src/ui_tests.rs"
