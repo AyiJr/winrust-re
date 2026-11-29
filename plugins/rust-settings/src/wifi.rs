@@ -226,12 +226,14 @@ pub fn connect(profile: &str, guid: &GUID) -> bool {
 }
 
 /// Disconnects the adapter `iface` (the one that holds the connection shown), not the other Wi-Fi adapters of the machine.
+#[allow(clippy::unnecessary_fold)] // every adapter is disconnected: any() would stop at the first that succeeds
 pub fn disconnect(iface: &GUID) -> bool {
     open_all().is_some_and(|(c, guids)| guids.iter().filter(|g| same_iface(g, iface)).fold(false, |any, g| unsafe { WlanDisconnect(c.0, g, null()) == 0 } || any))
 }
 
 /// Deletes a saved profile (Windows forgets the password; a connected network drops) of the adapter `iface`; `None`: of every adapter
 /// (a connection that failed is reported with a profile name only).
+#[allow(clippy::unnecessary_fold)] // every adapter forgets the profile: any() would stop at the first that succeeds
 pub fn forget(profile: &str, iface: Option<&GUID>) -> bool {
     open_all().is_some_and(|(c, guids)| guids.iter().filter(|g| iface.is_none_or(|w| same_iface(g, w))).fold(false, |any, g| unsafe { WlanDeleteProfile(c.0, g, wide(profile).as_ptr(), null()) == 0 } || any))
 }
