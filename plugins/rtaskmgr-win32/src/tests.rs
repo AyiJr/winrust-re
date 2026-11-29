@@ -439,3 +439,17 @@ fn the_users_page_ends_the_app_whose_row_was_clicked() {
     click(&mut tm, ID_UEND + 1);
     assert_eq!(fake.changes(), vec![format!("kill {}", rows[1][0])]);
 }
+
+#[test]
+fn a_second_start_shows_the_window_and_one_for_the_startup_apps_opens_that_page() {
+    let (mut tm, fake) = window("processes");
+    tm.m.hide_window(0);
+    let mut cx = Cx::default();
+    tm.message(MSG_TRAY_SHOW, 0, 0, &mut cx);
+    assert!(fake.log_of().iter().any(|l| l == "window: show"));
+    assert_eq!(tm.page, Page::Processes, "a plain second start keeps the page");
+    tm.m.hide_window(0);
+    tm.message(MSG_TRAY_SHOW, crate::single::SHOW_STARTUP, 0, &mut cx);
+    assert_eq!(fake.shown.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(tm.page, Page::Startup, "`taskmgr /0 /startup` from Settings");
+}

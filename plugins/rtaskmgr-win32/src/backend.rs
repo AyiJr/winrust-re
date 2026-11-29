@@ -152,7 +152,7 @@ impl Machine for Real {
         let _ = std::process::Command::new("explorer.exe").arg("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}").spawn();
     }
     fn relaunch_admin(&self) -> bool {
-        sys::relaunch_as_admin("")
+        sys::relaunch_as_admin(crate::single::RELAUNCHED) // the new copy must not hand itself back to this one, about to close
     }
     fn set_self_autostart(&self, on: bool) -> bool {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
