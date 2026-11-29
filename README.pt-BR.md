@@ -1,256 +1,356 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
-
-<h1 align="center">WinRust</h1>
-
-<p align="center"><b>O shell do Windows, reconstruído em Rust.</b><br>
-A barra de tarefas, o Iniciar, o gerenciador de arquivos, as Configurações, o Gerenciador de Tarefas e a pesquisa como pequenos programas nativos desenhados pela GPU.<br>
-<sub>Edição RE · Design Obsidian</sub></p>
+<h1 align="center">
+  <img src="assets/logo.svg" alt="Logo do WinRust RE" width="64" valign="middle"> WinRust RE
+</h1>
 
 <p align="center">
-  <img alt="Windows 10 e 11, x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0f172a?logo=windows&logoColor=white">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024%20edition-0f172a?logo=rust&logoColor=white">
-  <img alt="Desenhado com Direct2D e DirectComposition" src="https://img.shields.io/badge/drawn%20with-Direct2D%20%C2%B7%20DirectComposition-0f172a">
-  <img alt="Licença MIT ou Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-0f172a">
+  <img alt="Windows 10 e 11, x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-14b8a6?style=flat-square&logo=windows&logoColor=white&labelColor=0f172a">
+  <img alt="Escrito em Rust, edição 2024" src="https://img.shields.io/badge/Rust-2024%20edition-14b8a6?style=flat-square&logo=rust&logoColor=white&labelColor=0f172a">
+  <img alt="Licença MIT ou Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-14b8a6?style=flat-square&labelColor=0f172a">
+  <a href="https://github.com/limeflash/winrust-re/releases/latest"><img alt="Última versão" src="https://img.shields.io/github/v/release/limeflash/winrust-re?style=flat-square&label=release&color=14b8a6&labelColor=0f172a"></a>
+  <a href="https://github.com/limeflash/winrust-re/releases"><img alt="Downloads de todas as versões" src="https://img.shields.io/github/downloads/limeflash/winrust-re/total?style=flat-square&color=14b8a6&labelColor=0f172a"></a>
+  <a href="https://github.com/limeflash/winrust-re/stargazers"><img alt="Estrelas no GitHub" src="https://img.shields.io/github/stars/limeflash/winrust-re?style=flat-square&color=14b8a6&labelColor=0f172a"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/limeflash/winrust-re/releases/latest"><b>Baixar</b></a> ·
-  <a href="#instalação">Instalação</a> ·
-  <a href="#um-passeio">Passeio</a> ·
-  <a href="#como-é-feito">Como é feito</a> ·
-  <a href="#números">Números</a> ·
-  <a href="#para-desenvolvedores">Desenvolvedores</a>
+  <sub><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · Português (Brasil) · <a href="README.zh.md">简体中文</a></sub>
 </p>
 
-<p align="center"><a href="README.md">English</a> | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | Português (Brasil) | <a href="README.zh.md">简体中文</a></p>
+<h2 align="center">Sua área de trabalho do Windows, refeita em Rust.</h2>
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.webp">
-  <img alt="O gerenciador de arquivos e o Gerenciador de Tarefas sobre a barra flutuante, no design Obsidian" src="docs/screenshots/hero.webp">
-</picture>
+<p align="center">
+  A barra de tarefas, o Iniciar, o Explorador de Arquivos, as Configurações, o Gerenciador de Tarefas e a Pesquisa do Windows, refeitos como pequenos programas nativos desenhados na GPU, e mais um terminal nosso. Sem .NET, sem WebView: toda janela abre em dezenas de milissegundos, todas seguem o mesmo design, claro ou escuro, e tudo o que o instalador muda volta com um botão.
+</p>
 
-<p align="center"><sub>Todas as imagens desta página foram desenhadas pelos próprios programas, sem interface, a partir dos dados de demonstração deles (<code>--render</code>, <a href="scripts/readme-shots.py">scripts/readme-shots.py</a>). Elas seguem o tema do seu GitHub.</sub></p>
+<h3 align="center"><a href="https://github.com/limeflash/winrust-re/releases/latest"><ins>Baixar o WinRust RE</ins></a> &nbsp;·&nbsp; <a href="#instalação"><ins>Instalação</ins></a> &nbsp;·&nbsp; <a href="#recursos"><ins>Fazer o tour →</ins></a></h3>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.webp">
+    <img src="docs/screenshots/hero.webp" width="960" alt="O Iniciar do WinRust RE cobrindo a tela: três áreas de trabalho no topo, o campo de busca, abas de apps, uma grade de apps com pastas, os arquivos abertos por último e a barra embaixo">
+  </picture>
+</p>
+
+<p align="center"><sub>Todas as imagens desta página são desenhadas pelos próprios programas, sem janela, a partir dos dados de demonstração (<a href="scripts/readme-shots.py">scripts/readme-shots.py</a>), e seguem o tema do seu GitHub.</sub></p>
 
 > [!WARNING]
-> O WinRust desativa a Pesquisa do Windows, oculta a barra de tarefas e pode substituir o Explorer como shell. O exe não tem assinatura de código, então o SmartScreen vai exibir um aviso. Um ponto de restauração é criado antes da instalação e cada alteração é desfeita na desinstalação, mas teste antes em uma máquina reserva ou em uma VM.
+> O WinRust RE desliga a Pesquisa do Windows, esconde a barra de tarefas e pode substituir o Explorer como shell. O exe não tem assinatura de código, então o SmartScreen vai avisar. Um ponto de restauração é criado antes da instalação e toda mudança é desfeita na desinstalação, mas teste primeiro num PC reserva ou numa VM.
 
-## O que você ganha
-
-| | Programa | O que é | O que substitui |
-|---|---|---|---|
-| ▣ | **topbar** | A barra em todos os monitores, com Iniciar e pesquisa, configurações rápidas, central de notificações, calendário, Visão de Tarefas e áreas de trabalho virtuais, listas de atalhos, visualizações de janelas, Alt+Tab e Win+X, uma ferramenta de captura de tela e de gravação de tela | A barra de tarefas e seus menus flutuantes |
-| ▤ | **rust-explorer** | Um gerenciador de arquivos com abas, painel de visualização e seus próprios mecanismos de cópia e ZIP; ele também desenha a área de trabalho | O Explorador de Arquivos, opcionalmente como shell |
-| ⚙ | **rust-settings** | Tela, som, energia, rede, Bluetooth, aplicativos, aplicativos padrão, notificações, privacidade, teclado e mouse, data e hora, personalização, Windows Update | As Configurações do Windows para essas páginas |
-| ◔ | **rtaskmgr** | Processos, desempenho, histórico de aplicativos, inicialização, usuários, detalhes, serviços, além de Velocidade (perfis de jogo e de trabalho) e O que está lento | O Gerenciador de Tarefas (Ctrl+Shift+Esc) |
-| ⌕ | **rust-search** | Pesquisa em todas as unidades NTFS em milissegundos, Alt+Espaço | A Pesquisa do Windows |
-| ▦ | **WinRust Disk** | Um mapa de uso do disco lido diretamente da MFT | — |
-| ◐ | **Visualizador de fotos** | Um visualizador rápido, com rotação por EXIF, oferecido em "Abrir com" | — |
-| ⬇ | **O instalador** | Um único exe: Expresso ou Personalizado, cinco idiomas, atualizações assinadas, um botão para desfazer tudo | — |
-
-Também incluídos: **rs-shell** (mantém a sessão ativa quando o Explorer não é o shell), **reshell** (atalhos de teclado da área de trabalho e um watchdog que devolve a barra de tarefas se a barra travar), **rs-du** (limpador de disco com quarentena de 30 dias) e, apenas na linha de comando, **debloat** (telemetria, Copilot, Recall e anúncios; reversível) e **purge** (remove os aplicativos da Store incluídos; irreversível, lista antes). Um terminal está em desenvolvimento: o núcleo VT e a camada ConPTY já estão prontos e testados.
-
-## Um passeio
+## Recursos
 
 <table>
 <tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/explorer-light.webp"><img alt="Gerenciador de arquivos" src="docs/screenshots/explorer.webp"></picture>
-<p><b>Gerenciador de arquivos.</b> Abas, painel de visualização, unidades com o espaço livre, unidades de rede mapeadas. "Mostrar na pasta" a partir de qualquer programa seleciona e centraliza o arquivo, uma atualização mantém sua rolagem e sua seleção, e um <code>.zip</code> abre como uma pasta.</p>
+<td width="50%" valign="middle">
+
+### O Iniciar em tela cheia
+
+Aperte Win e o Iniciar ocupa a tela: suas áreas de trabalho no topo, uma busca por apps, arquivos e configurações, e abas de apps que você mesmo monta. Solte um app sobre outro para criar uma pasta.
+
+[Código →](plugins/topbar/src/ui/start_panel.rs)
+
 </td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-light.webp"><img alt="Gerenciador de Tarefas" src="docs/screenshots/taskmgr.webp"></picture>
-<p><b>Gerenciador de Tarefas.</b> Processos agrupados por aplicativo, com CPU, memória, disco, rede e GPU, modo de eficiência, encerrar a árvore da tarefa; Desempenho, Histórico de aplicativos, Aplicativos de inicialização com o atraso de boot que cada um causou, Usuários, Detalhes, Serviços.</p>
-</td>
-</tr>
-<tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.webp"><img alt="Configurações, Tela" src="docs/screenshots/settings.webp"></picture>
-<p><b>Configurações.</b> Resolução, taxa de atualização, escala, HDR e o arranjo de vários monitores arrastando; cada mudança de modo precisa de confirmação e volta sozinha após 15 segundos.</p>
-</td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-network-light.webp"><img alt="Configurações, Rede" src="docs/screenshots/settings-network.webp"></picture>
-<p><b>Rede.</b> Wi-Fi em todos os adaptadores (senha ou 802.1X), Ethernet com seus endereços, VPN e proxy, modo avião, tudo por meio de APIs Win32 documentadas, nada executado como comando.</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/start-light.webp"><img src="docs/screenshots/start.webp" width="100%" alt="O Iniciar enquanto você escolhe os apps de uma aba chamada Craft: uma grade de apps, oito deles marcados, o campo de busca acima e um botão Done"></picture>
 </td>
 </tr>
 <tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-speed-light.webp"><img alt="Gerenciador de Tarefas, Velocidade" src="docs/screenshots/taskmgr-speed.webp"></picture>
-<p><b>Velocidade.</b> Perfis de Jogo e de Trabalho que param serviços em segundo plano e os iniciam de novo (com o Jogo ativo, programas em segundo plano que mantêm um núcleo ocupado entram em modo de eficiência), limpeza da memória em espera, menos trabalho em segundo plano, NTFS mais rápido, um arquivo hosts que bloqueia anúncios, VBS desligado para jogos (pergunta antes). Cada opção é opcional e é desfeita na desinstalação.</p>
+<td width="50%" valign="middle">
+
+### Uma barra do seu jeito
+
+Escolha Classic, Floating ou Dock, na borda de baixo, da esquerda ou da direita de cada monitor, e arraste os fixados para reordenar. Sobre um vídeo em tela cheia, pare o ponteiro na borda e ela aparece.
+
+[Código →](plugins/topbar)
+
 </td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/disk-light.webp"><img alt="WinRust Disk" src="docs/screenshots/disk.webp"></picture>
-<p><b>WinRust Disk.</b> Um treemap do drive inteiro em segundos, lido da MFT; a exclusão tem uma verificação que recusa pastas do sistema.</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/bar-light.webp"><img src="docs/screenshots/bar.webp" width="100%" alt="O painel de configurações da barra aberto sobre a barra flutuante: os formatos Classic, Floating e Dock, cinco cores de destaque, claro, escuro ou automático, e linhas para o idioma, a posição da barra e organizar as janelas"></picture>
 </td>
 </tr>
 <tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/photos-light.webp"><img alt="Visualizador de fotos" src="docs/screenshots/photos.webp"></picture>
-<p><b>Visualizador de fotos.</b> Abre em cerca de 47 ms, com a imagem sendo decodificada enquanto a janela ainda está sendo criada; tira de filme, detalhes e "Definir como papel de parede".</p>
+<td width="50%" valign="middle">
+
+### Configurações rápidas
+
+Wi-Fi, Bluetooth, luz noturna, som, o que está tocando e a bateria ficam a um clique na barra. Arraste um bloco para onde quiser; o painel lembra a ordem.
+
+[Código →](plugins/topbar/src/ui/quick_popup.rs)
+
 </td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/installer-light.webp"><img alt="Instalador" src="docs/screenshots/installer.webp"></picture>
-<p><b>Instalador.</b> Escolha os componentes com uma prévia ao vivo de cada um; o Expresso instala o conjunto seguro e mantém o Explorer no lugar.</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/quick-light.webp"><img src="docs/screenshots/quick.webp" width="100%" alt="Configurações rápidas sobre a ponta direita da barra, com o bloco Dark style levantado e levado à segunda posição enquanto os outros escurecem"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Um terminal em blocos
+
+Cada comando volta como um bloco com a pasta, o branch, o código de saída e uma sugestão "Did you mean". Divida a janela em painéis, busque na saída e ache qualquer ação na paleta (Ctrl+Shift+P).
+
+[Código →](plugins/rust-term)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="O Terminal dividido em dois painéis: à esquerda, blocos de git status, de um build do cargo com um aviso e de um comando que falhou com a sugestão Did you mean cargo test; à direita, o htop no seu próprio painel"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Gerenciador de arquivos
+
+Navegue em abas com painel de visualização, abra um .zip como pasta e copie milhares de arquivos pequenos cerca de sete vezes mais rápido que o motor do Explorer. Ele também pode desenhar a sua área de trabalho.
+
+[Números →](#números)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/explorer-light.webp"><img src="docs/screenshots/explorer.webp" width="100%" alt="O gerenciador de arquivos na pasta Imagens, com as unidades e o espaço livre à esquerda e a prévia da foto selecionada à direita"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Configurações
+
+Mude resolução, escala e HDR, troque o dispositivo de som, entre no Wi-Fi e pareie Bluetooth conferindo o código antes de conectar. Uma mudança de tela volta sozinha em 15 segundos se você não a mantiver.
+
+[Código →](plugins/rust-settings)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.webp"><img src="docs/screenshots/settings.webp" width="100%" alt="A página Bluetooth das Configurações perguntando se o celular mostra o mesmo código de seis dígitos antes de parear, com os botões Cancel e Codes match"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Gerenciador de Tarefas
+
+Veja os processos agrupados por app com CPU, memória, disco, rede e GPU, encerre uma árvore inteira e descubra qual app de inicialização atrasou o boot, e em quanto. Ctrl+Shift+Esc abre.
+
+[Código →](plugins/rtaskmgr-win32)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-light.webp"><img src="docs/screenshots/taskmgr.webp" width="100%" alt="A página Processos do Gerenciador de Tarefas: apps agrupados com uso de CPU, memória, disco, rede e GPU, e um aviso sobre um processo sem assinatura acima da lista"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Velocidade
+
+Troque para Jogo ou Trabalho e os serviços em segundo plano que você não usa param, voltando quando você troca de volta. Cada ajuste é opcional e a desinstalação o desfaz.
+
+[O que muda →](#o-que-muda-no-windows)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-speed-light.webp"><img src="docs/screenshots/taskmgr-speed.webp" width="100%" alt="A página Velocidade do Gerenciador de Tarefas: os perfis Normal, Game e Work, a barra de memória com o botão Clear cache e uma lista de ajustes, cada um com sua chave"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Capturas e gravação
+
+Aperte Win+Shift+S para recortar uma área, uma janela ou a tela inteira, ou Win+Shift+R para gravar em MP4, com o microfone se quiser. O seletor nunca aparece na gravação.
+
+[Código →](plugins/topbar/src/snip.rs)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/capture-light.webp"><img src="docs/screenshots/capture.webp" width="100%" alt="O seletor de captura sobre a área de trabalho escurecida: uma área selecionada com o tamanho, as opções Region, Window e Full screen no topo e Copy e Done ao lado da seleção"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### WinRust Disk
+
+Veja o que ocupa um disco num mapa de retângulos, lido direto da tabela mestre de arquivos do NTFS em segundos, e apague o que não precisa. Pastas do sistema são recusadas.
+
+[Código →](plugins/winrust-disk)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/disk-light.webp"><img src="docs/screenshots/disk.webp" width="100%" alt="O WinRust Disk mostrando a unidade C como um treemap de pastas coloridas por tipo, com os totais e as maiores pastas numa coluna à direita"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Visualizador de fotos
+
+Abra uma imagem em cerca de 47 milissegundos: ela é decodificada enquanto a janela ainda está sendo criada. Percorra a tira de miniaturas, veja os detalhes, defina como papel de parede.
+
+[Código →](plugins/photoview)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/photos-light.webp"><img src="docs/screenshots/photos.webp" width="100%" alt="O visualizador de fotos com um papel de parede abstrato brilhante, a tira de miniaturas embaixo e o tamanho, as cores e um botão Set as wallpaper à direita"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Um instalador que desfaz
+
+Ligue os programas que quiser, com uma prévia ao vivo de cada um, em um de cinco idiomas. Remove all deixa o Windows como estava, com cada valor salvo restaurado.
+
+[Instalação →](#instalação)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/installer-light.webp"><img src="docs/screenshots/installer.webp" width="100%" alt="O instalador: uma lista de programas com chaves à esquerda, a prévia do gerenciador de arquivos à direita e os botões Remove all, Update e Install embaixo"></picture>
 </td>
 </tr>
 </table>
 
-## Personalize
+**Também na caixa:**
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/bar-shapes-light.webp">
-  <img alt="As três formas da barra: Clássica, Flutuante e Dock" src="docs/screenshots/bar-shapes.webp">
-</picture>
+- **Busca em milissegundos**: Alt+Space busca em todas as unidades NTFS a partir da tabela mestre de arquivos, sempre atualizada pelo diário de alterações.
+- **Notificações e calendário**: uma central de notificações acima do calendário para os avisos do próprio WinRust e os balões dos ícones da bandeja, com Não perturbe.
+- **Janelas à mão**: Visão de tarefas com cada janela ao vivo, Alt+Tab, listas de atalhos e prévias nos botões da barra, Win+X, Win+1..9 e histórico da área de transferência no Win+V quando o Explorer não é o shell.
+- **Atalhos nossos**: Ctrl+Alt+T abre o Terminal (assim como "Abrir no Terminal" no gerenciador de arquivos), Ctrl+Alt+W organiza as janelas abertas.
+- **O seu visual**: claro, escuro ou automático, cinco cores de destaque ou qualquer cor, a opacidade e o tamanho da barra, ocultar automaticamente, modelos que salvam um visual inteiro, animações completas, reduzidas ou desligadas, e cinco idiomas trocados na hora.
+- **Atualizações assinadas**: uma tarefa agendada verifica as versões deste repositório, confere um manifesto assinado com ed25519 e o SHA-256 de cada arquivo, e nunca instala uma build mais antiga.
+- **Um shell sem o Explorer**: o rs-shell mantém a sessão (área de trabalho, inicialização, login) e o reshell mantém Win+D, Win+E e Win+I funcionando e traz a barra de tarefas de volta se a barra cair.
+- **Ferramentas de limpeza**: o rs-du limpa caches com quarentena de 30 dias; na linha de comando, o debloat desliga telemetria, Copilot, Recall e anúncios (reversível) e o purge remove os apps da Store que vêm com o Windows (irreversível, lista primeiro).
+- **Em breve**: áreas de trabalho virtuais próprias.
 
-- **Três formas:** Clássica (de borda a borda), Flutuante (recuada, arredondada, com sombra), Dock (uma pílula centralizada, tão larga quanto os botões).
-- **Claro, Escuro ou Automático** (segue o Windows), cinco cores de destaque (azul, verde-azulado, lilás, âmbar, rosa) ou qualquer cor que você escolher, a opacidade da barra e modelos que salvam um visual completo.
-- **A barra onde você quiser:** borda inferior, esquerda ou direita; três tamanhos; ocultação automática; botões à esquerda, como no Windows 10, ou só o Iniciar no canto esquerdo; botões fixados são reordenados arrastando; uma barra em cada monitor, mostrando as janelas daquele monitor ou todas; Ctrl+Alt+W organiza as janelas abertas em mosaico e Ctrl+Alt+T abre o Terminal.
-- **Animações** completas, reduzidas ou desligadas. **Idiomas:** English, Русский, 日本語, Português (Brasil), 简体中文, trocados na hora.
+---
 
-Tudo fica atrás da engrenagem no canto esquerdo da barra.
+## Instalação
+
+1. Baixe o `WinRust.exe` da [última versão](https://github.com/limeflash/winrust-re/releases/latest) (Windows 10 ou 11, x64) ou [compile você mesmo](#compilar).
+2. Execute como administrador. O SmartScreen avisa sobre um exe sem assinatura: **Mais informações → Executar assim mesmo**.
+3. A janela abre com os programas recomendados ligados: a barra, a busca, o Gerenciador de Tarefas, as Configurações, o Terminal, o WinRust Disk e o visualizador de fotos, com o Explorer mantido. Ligue o rust-explorer para torná-lo o shell, desligue o que não quiser e aperte **Install**. Os componentes entram na ordem certa; um que falhe não para os outros, e a última página lista o resultado de cada um.
+
+Se o UAC pedir a senha de outro administrador, as suas configurações ainda vão para o usuário conectado; se o instalador não souber quem é, ele para antes de mudar qualquer coisa.
+
+**Atualizações.** Uma tarefa agendada `WinRust-update` procura uma nova versão na inicialização e uma vez por dia. Um programa em execução passa para a nova versão na próxima vez que abrir. Para desligar, desative a tarefa; para atualizar à mão, execute um `WinRust.exe` mais novo e aperte **Update**. Log: `%ProgramData%\plugin-launcher\install.log`.
+
+**Remover.** **Remove all** no instalador, ou **Configurações → Aplicativos → Aplicativos instalados → WinRust → Desinstalar**, traz de volta a Pesquisa do Windows, a barra de tarefas, o Explorer e os serviços. Um componente: `plugin-launcher uninstall <nome>`. Ficou sem barra de tarefas ou área de trabalho? Ctrl+Alt+Del → Gerenciador de Tarefas → Executar nova tarefa → `explorer.exe`, depois rode o instalador e aperte Remove all.
+
+### O que muda no Windows
+
+| Componente | Mudanças |
+|---|---|
+| rust-search | Desliga o serviço Windows Search, bloqueia o SearchHost.exe, esconde a caixa de pesquisa da barra de tarefas |
+| rtaskmgr | `taskmgr.exe` é redirecionado para ele (o arquivo do sistema fica intacto); instala o rs-du; as chaves da página Velocidade são opcionais e desfeitas na desinstalação |
+| topbar | Esconde a barra de tarefas padrão; instala reshell, rs-du e um bloco opcional no perfil do PowerShell (`zoxide`, `rg`, `eza`, `bat`, inativo se faltarem) |
+| rust-explorer | As pastas abrem nele; o Explorer deixa de ser o shell (e volta se a barra falhar); em instalações novas ajusta InventorySvc, lfsvc, DoSvc e o limite de divisão do svchost quando seus valores podem ser salvos. Requer o topbar |
+| Configurações, Terminal, Disk, visualizador de fotos | Só os próprios arquivos e um atalho no Iniciar, e para o visualizador uma entrada em "Abrir com" |
+| debloat (linha de comando) | Serviços e políticas; valores antigos salvos e restaurados na desinstalação |
+| purge (linha de comando) | **Irreversível.** Remove os apps que vêm com o Windows de todos os usuários e da imagem; `purge.exe` sozinho só lista |
+
+Os valores originais ficam em `HKLM\SOFTWARE\plugin-launcher\<componente>`; arquivos do sistema são contornados, nunca apagados.
+
+---
 
 ## Como é feito
 
-As decisões que definem o WinRust, e o motivo de cada uma.
-
-1. **Uma camada de desenho para todos os programas.** `ui/` (`winrust-ui`) é nossa: Direct2D e DirectWrite para desenhar, DirectComposition para a barra e seus painéis, moldura de janela própria (cantos de 16 px, sombra, teste de acerto dos layouts Snap), widgets (campo de texto, lista, rolagem, sobreposição) cuja lógica fica em modelos testados sem janela. Sem .NET, sem WebView, sem Electron; cada app inicia em dezenas de milissegundos.
-2. **Uma imagem que você pode testar.** Toda janela pode se desenhar em um PNG sem janela (`--render`), passar por todos os estados nos dois temas e em duas escalas (`--render-all`), verificar a si mesma contra o caminho ao vivo (`--selftest`) e medir seus quadros (`--bench`). O instalador e o gerenciador de arquivos executam o fluxo completo de mensagens em testes unitários contra um backend falso. As imagens acima vêm desse caminho.
-3. **Um shell sem o Explorer.** Com o rust-explorer como shell, o `rs-shell` mantém a sessão: a área de trabalho, os programas de inicialização automática, a passagem de bastão no login. Algumas páginas do Windows são aplicativos da Store que só abrem enquanto o Explorer é o shell; para elas, o Explorer é *emprestado* enquanto a página estiver aberta, com o token normal do usuário, e a barra entrega antes o papel de "taskman" do shell. Sem essa passagem, o Windows mantém a janela da página ocultada (cloaked): invisível, mas em execução.
-4. **Direitos normais para o que você inicia.** A barra pode rodar elevada; o que ela inicia recebe o token da própria sessão (um processo pai com direitos normais), então seus aplicativos nunca herdam privilégios de administrador.
-5. **Eventos, não polling.** A barra segue os hooks WinEvent em vez de listar janelas em um temporizador; as pastas são monitoradas; os quadros são cadenciados pelo compositor na taxa de atualização do monitor, e nada é desenhado quando nada muda. Quando o Explorer aparece brevemente no login, a barra oculta suas barras de tarefas em todos os monitores sem disputar a tela com elas.
-6. **Rápido onde importa.** O rust-search lê a Master File Table do NTFS diretamente e se mantém atualizado pelo diário de mudanças USN. O gerenciador de arquivos tem seu próprio copiador (paralelo em SSDs, sem buffer para arquivos grandes, origens removidas só depois que tudo chegou), seu próprio motor de ZIP (deflate em todos os núcleos) e extração de 7z.
-7. **Tudo pode ser desfeito.** Cada valor original é salvo antes de ser alterado e restaurado na desinstalação; uma restauração que falha mantém seus backups para nova tentativa, em vez de descartá-los; se a barra travar, o reshell devolve a barra de tarefas. As atualizações são um manifesto assinado com ed25519, mais um SHA-256 para cada arquivo, e nunca são mais antigas que a versão instalada.
-8. **Todos os monitores, todos os DPIs.** Uma barra por monitor, consciência de DPI por monitor (v2), ícones da área de trabalho e arrastar e soltar em todos os monitores.
+1. **Uma camada de desenho para todos os programas.** `ui/` (`winrust-ui`) é nossa: Direct2D e DirectWrite, DirectComposition para a barra e seus painéis, uma moldura de janela com layouts de Snap e widgets cuja lógica é testada sem janela.
+2. **Imagens que dá para testar.** Toda janela se desenha num PNG sem janela (`--render`), passa por todos os estados nos dois temas (`--render-all`), confere a si mesma com o caminho real (`--selftest`) e mede seus quadros (`--bench`).
+3. **Um shell sem o Explorer.** Com o rust-explorer como shell, o `rs-shell` mantém a sessão. Páginas do Windows que só abrem com o Explorer recebem o Explorer emprestado enquanto ficam abertas, com os seus direitos normais.
+4. **Direitos normais para o que você abre.** A barra pode rodar elevada; o que ela abre recebe o token da própria sessão, então seus apps nunca herdam direitos de administrador.
+5. **Eventos, não sondagem.** A barra segue os eventos das janelas em vez de listá-las num timer, as mudanças nas pastas chegam por notificação e nada é desenhado enquanto nada muda.
+6. **Tudo pode ser desfeito.** Cada valor original é salvo antes da mudança e restaurado na desinstalação; se a barra cair, o reshell traz a barra de tarefas de volta.
 
 ```mermaid
 flowchart LR
-  installer["plugin-launcher.exe<br/>instalador · atualizador · diário de desfazer"]
+  installer["WinRust.exe<br/>instalador · atualizações · desfazer"]
   subgraph shell["O shell"]
     bar["topbar<br/>barra · Iniciar · painéis"]
     rsshell["rs-shell<br/>mantém a sessão"]
-    reshell["reshell<br/>atalhos · watchdog"]
-    explorer["rust-explorer<br/>gerenciador de arquivos · área de trabalho"]
+    reshell["reshell<br/>atalhos · vigia"]
+    explorer["rust-explorer<br/>arquivos · área de trabalho"]
   end
-  subgraph apps["Aplicativos"]
+  subgraph apps["Apps"]
+    term["rs-term<br/>Terminal"]
     settings["rust-settings"]
     taskmgr["rtaskmgr"]
-    search["rust-search<br/>rs · rs-launcher"]
+    search["rust-search"]
     disk["WinRust Disk"]
     photos["Visualizador de fotos"]
   end
-  ui[("winrust-ui<br/>Direct2D · DirectComposition · componentes")]
-  common[("winrust-common<br/>idiomas · estilos · registro · processos · MFT")]
+  ui[("winrust-ui<br/>Direct2D · DirectComposition · widgets")]
   installer -- "instala, salva os originais" --> shell
   installer --> apps
-  reshell -- "devolve a barra de tarefas" --> bar
+  reshell -- "traz a barra de tarefas de volta" --> bar
   rsshell -- "mantém a área de trabalho, empresta o Explorer" --> explorer
   shell --> ui
   apps --> ui
-  shell --> common
-  apps --> common
 ```
 
 ## Números
 
 Uma máquina (Windows 11, notebook Ryzen, SSD NTFS); ordens de grandeza, não resultados de laboratório.
 
-| Medição | Windows | WinRust | |
+| O quê | Windows | WinRust RE | |
 |---|---|---|---|
-| Encontrar um arquivo em qualquer lugar de C: (rust-search vs `dir /s` em uma pasta) | 8.340 ms | 45 ms | **185× mais rápido** |
-| Copiar 5.000 arquivos pequenos, ~160 MB (copiador próprio vs IFileOperation, o motor do Explorer) | 16,3 s | 2,3 s | **7× mais rápido** |
-| Compactar os mesmos arquivos em um ZIP (vs `Compress-Archive`) | 48,4 s | 0,75 s | **64× mais rápido** |
-| Copiar um arquivo de 1 GB | 0,58 s | 0,60 s | o mesmo |
-| Executável do gerenciador de arquivos | 3.280 KB (explorer.exe) | 1.870 KB | 43% menor |
-| Executável do Gerenciador de Tarefas | 5.791 KB (Taskmgr.exe) | 1.718 KB | 70% menor |
-| Gerenciador de arquivos, memória privada em execução | | 6 MB | |
+| Achar um arquivo em todo o C: (rust-search vs `dir /s` em uma pasta) | 8.340 ms | 45 ms | **185× mais rápido** |
+| Copiar 5.000 arquivos pequenos, ~160 MB (copiador próprio vs IFileOperation) | 16,3 s | 2,3 s | **7× mais rápido** |
+| Compactar os mesmos arquivos em ZIP (vs `Compress-Archive`) | 48,4 s | 0,75 s | **64× mais rápido** |
+| Copiar um arquivo de 1 GB | 0,58 s | 0,60 s | igual |
+| Exe do gerenciador de arquivos | 3.280 KB (explorer.exe) | 1.870 KB | 43% menor |
+| Exe do Gerenciador de Tarefas | 5.791 KB (Taskmgr.exe) | 1.718 KB | 70% menor |
 
-Os números de pesquisa, cópia e ZIP foram medidos com os mesmos motores antes do redesenho Obsidian (`cargo test -p rust-explorer --release bench -- --ignored` para o copiador e o ZIP); a pesquisa lê um índice MFT pronto, que custa cerca de 50 MB de memória, enquanto o `dir` percorre o disco. Os tamanhos dos executáveis são da build atual. A memória e a CPU ociosa da nova barra desenhada na GPU estão sendo medidas de novo e serão publicadas aqui.
+A busca lê um índice MFT pronto (cerca de 50 MB de memória), enquanto o `dir` percorre o disco. Os números de cópia e ZIP vêm de `cargo test -p rust-explorer --release bench -- --ignored`.
 
-## Instalação
-
-1. Baixe o `WinRust.exe` da [versão mais recente](https://github.com/limeflash/winrust-re/releases/latest) (Windows 10/11, x64), ou [compile-o](#compilar).
-2. Execute como administrador.
-3. Escolha **Expresso (recomendado)**: pesquisa, Gerenciador de Tarefas, a barra, Configurações, Disco e o visualizador de fotos, mantendo o Explorer no lugar. Ou **Personalizado**, para escolher, inclusive usar o rust-explorer como shell. Os componentes são instalados na ordem certa; um que falhar não interrompe os outros, e a última página lista cada um com seu resultado.
-
-Se o UAC pedir a senha de outro administrador, as configurações por usuário continuam indo para o usuário conectado; se o instalador não conseguir identificar quem é, ele para antes de alterar qualquer coisa. Pesquisa do Windows ausente (uma imagem LTSC reduzida) é um aviso, não um erro.
-
-**Atualizações.** Uma tarefa agendada `WinRust-update` verifica a versão mais recente deste repositório na inicialização e uma vez por dia, valida o manifesto assinado e o hash de cada arquivo, e recusa qualquer coisa mais antiga que a versão instalada. Um programa em execução muda para a nova versão na próxima vez que iniciar. Log: `%ProgramData%\plugin-launcher\install.log`. Para desativar, desabilite a tarefa; **Remover tudo** a exclui. Para atualizar manualmente, execute um `WinRust.exe` mais novo e pressione **Atualizar**.
-
-## Remover
-
-- **Remover tudo** no instalador desfaz tudo: a Pesquisa do Windows, a barra de tarefas, o Explorer e os serviços voltam.
-- Sem o instalador: **Configurações → Aplicativos → Aplicativos instalados → WinRust → Desinstalar** faz o mesmo.
-- Um componente: `plugin-launcher uninstall <name>`.
-- **Ficou sem barra de tarefas ou área de trabalho?** Ctrl+Alt+Del → Gerenciador de Tarefas → Executar nova tarefa → `explorer.exe`; depois execute o instalador e pressione **Remover tudo**.
-
-## O que muda no Windows
-
-| Componente | Alterações |
-|---|---|
-| rust-search | Desativa o serviço Pesquisa do Windows, bloqueia o SearchHost.exe e oculta a caixa de pesquisa da barra de tarefas |
-| rtaskmgr | `taskmgr.exe` é redirecionado para ele (o arquivo do sistema não é alterado); instala o rs-du; as opções da página Velocidade são opcionais e são desfeitas na desinstalação |
-| topbar | Oculta a barra de tarefas padrão; instala o reshell, o rs-du e um bloco opcional de perfil do PowerShell (`zoxide`, `rg`, `eza`, `bat`; ocioso se faltar algum) |
-| rust-explorer | Pastas abrem nele; o Explorer deixa de ser o shell (e volta se a barra falhar); em instalações novas, ajusta InventorySvc, lfsvc, DoSvc e o limite de divisão do svchost quando os valores podem ser salvos. Requer topbar |
-| rust-settings, Disk, Visualizador de fotos | Apenas os arquivos deles, um atalho no Iniciar e, no visualizador, uma entrada em "Abrir com" |
-| debloat (linha de comando) | Serviços e políticas; valores antigos são salvos e restaurados na desinstalação |
-| purge (linha de comando) | **Irreversível.** Remove os aplicativos incluídos para todos os usuários e da imagem; execute `purge.exe` primeiro, ele apenas lista |
-
-Os valores originais ficam em `HKLM\SOFTWARE\plugin-launcher\<component>`; arquivos do sistema são contornados, nunca excluídos.
+---
 
 ## Para desenvolvedores
 
 ```
-src/          the installer (plugin-launcher.exe): PLUGINS table, install/ (one file per component), update/, cli.rs, ui/
-common/       winrust-common: languages (t!/tf!), styles and palettes, registry, processes, Settings lending, MFT reader
-ui/           winrust-ui: window host, Direct2D/DirectComposition renderer, widgets, --render/--selftest/--bench
-plugins/      one crate per program: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
-              rust-search (own workspace), rust-term, rs-du, debloat, purge, chrome-rs (not installable yet)
-ReShell/      reshell: desktop hotkeys and the bar's watchdog
-scripts/      build, update one plugin, release, the README pictures
+src/          o instalador (plugin-launcher.exe, publicado como WinRust.exe): tabela PLUGINS, install/, update/, ui/
+common/       winrust-common: idiomas (t!/tf!), estilos e paletas, registro, processos, leitor de MFT
+ui/           winrust-ui: host de janela, renderizador Direct2D/DirectComposition, widgets, --render/--selftest/--bench
+plugins/      um crate por programa: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
+              rust-term, rust-search (workspace próprio), rs-du, debloat, purge
+ReShell/      reshell: atalhos da área de trabalho e o vigia da barra
+scripts/      build, atualizar um plugin, release, as imagens do README
 ```
 
 ### Compilar
 
-Windows x64, Rust 1.100+ com a toolchain MSVC.
+Windows x64, Rust 1.100+ com o toolchain MSVC.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1   # plugins -> payload\ -> target\release\plugin-launcher.exe
-cargo test --workspace --release                                   # and: cd plugins\rust-search; cargo test --release
+cargo test --workspace --release                                   # e: cd plugins\rust-search; cargo test --release
 ```
 
-| Script | O que faz |
-|---|---|
-| `build-all.ps1` | Tudo: plugins, `payload\`, o instalador com eles dentro |
-| `build-plugins.ps1` | Somente os plugins, em `payload\` |
-| `update-plugin.ps1 <plugin>` | Recompila e reinstala um plugin instalado (pede administrador) |
-| `user-mode.ps1`, `dev-update.ps1` | Executa as partes do shell a partir de `%LOCALAPPDATA%`, sobre o Explorer, sem administrador |
-| `readme-shots.py` | Desenha as imagens desta página a partir dos executáveis compilados |
-| `bench.ps1` | O benchmark de pesquisa e do Gerenciador de Tarefas |
+`build-plugins.ps1` compila só os plugins, `update-plugin.ps1 <plugin>` recompila e reinstala um, `user-mode.ps1` roda as partes do shell sobre o Explorer sem administrador, `readme-shots.py` desenha as imagens desta página.
 
 ### Ver uma janela sem executá-la
 
 ```powershell
-target\release\rust-explorer.exe --render out.png state=images light scale=1.5
-target\release\topbar.exe --render-panel out.png calendar width=1440 height=900
-target\release\rtaskmgr-win32.exe --render-all shots\        # every state, dark and light, 1x and 1.5x
+target\release\topbar.exe --render-panel out.png start state=picker scale=1.5
+target\release\rs-term.exe --render out.png state=blocks light
+target\release\rtaskmgr-win32.exe --render-all shots\        # todos os estados, escuro e claro, 1x e 1.5x
 ```
 
 ### Linha de comando (administrador)
 
 ```
 plugin-launcher list
-plugin-launcher install <plugin>... --yes     (or `all`; without --yes it only prints the warnings)
-plugin-launcher update <plugin>|all           (reinstall from payload\ next to the exe: the developer path)
+plugin-launcher install <plugin>... --yes     (ou `all`; sem --yes só mostra os avisos)
 plugin-launcher uninstall <plugin>
-plugin-launcher rollback --yes                (remove everything)
-plugin-launcher autoupdate                    (one update check now)
+plugin-launcher rollback --yes                (remover tudo)
+plugin-launcher autoupdate                    (uma verificação de atualização agora)
 ```
 
-Códigos de saída: 0 sucesso, 1 um componente falhou, 2 argumentos inválidos. Para adicionar um idioma: as macros `t!`/`tf!` em `common/` e o enum `Lang`. Para adicionar um plugin: um crate em `plugins/`, uma linha em `payload.txt`, `src/install/<name>.rs` com um par instalar/desinstalar que salva os originais primeiro, e uma entrada em `PLUGINS`.
+Para adicionar um plugin: um crate em `plugins/`, uma linha em `payload.txt`, um par install/uninstall em `src/install/` que salve os originais primeiro e uma entrada em `PLUGINS`.
+
+---
 
 ## Créditos
 
-O WinRust:RE é um fork do [**WinRust** de Lemxy](https://github.com/Lemxy/WinRust); o design original, o instalador, o rust-search, o copiador e a maior parte do trabalho de sistema vêm dele e dos [colaboradores](CONTRIBUTORS.md) dele. Esta edição acrescenta o redesenho Obsidian sobre o `winrust-ui` e o trabalho descrito acima. Bugs e ideias para esta edição: [issues](https://github.com/limeflash/winrust-re/issues).
+O WinRust RE é um fork do [WinRust, de Lemxy](https://github.com/Lemxy/WinRust). A base do instalador, o rust-search, o copiador de arquivos e boa parte do trabalho de sistema vêm desse projeto e dos seus [colaboradores](CONTRIBUTORS.md). Bugs e ideias para o WinRust RE vão para as [nossas issues](https://github.com/limeflash/winrust-re/issues).
 
 ## Licença
 
-Você pode escolher entre [MIT](LICENSE-MIT) ou [Apache-2.0](LICENSE-APACHE), conforme preferir.
+[MIT](LICENSE-MIT) ou [Apache-2.0](LICENSE-APACHE), à sua escolha.

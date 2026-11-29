@@ -1,256 +1,356 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
-
-<h1 align="center">WinRust</h1>
-
-<p align="center"><b>用 Rust 重建的 Windows 外壳。</b><br>
-任务栏、开始菜单、文件管理器、设置、任务管理器和搜索，都是由 GPU 绘制的小型原生程序。<br>
-<sub>RE 版 · Obsidian 设计</sub></p>
+<h1 align="center">
+  <img src="assets/logo.svg" alt="WinRust RE 标志" width="64" valign="middle"> WinRust RE
+</h1>
 
 <p align="center">
-  <img alt="适用于 Windows 10 和 11，x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0f172a?logo=windows&logoColor=white">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024%20edition-0f172a?logo=rust&logoColor=white">
-  <img alt="基于 Direct2D 与 DirectComposition 绘制" src="https://img.shields.io/badge/drawn%20with-Direct2D%20%C2%B7%20DirectComposition-0f172a">
-  <img alt="许可证 MIT 或 Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-0f172a">
+  <img alt="Windows 10 和 11，x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-14b8a6?style=flat-square&logo=windows&logoColor=white&labelColor=0f172a">
+  <img alt="用 Rust 2024 版编写" src="https://img.shields.io/badge/Rust-2024%20edition-14b8a6?style=flat-square&logo=rust&logoColor=white&labelColor=0f172a">
+  <img alt="许可证：MIT 或 Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-14b8a6?style=flat-square&labelColor=0f172a">
+  <a href="https://github.com/limeflash/winrust-re/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/limeflash/winrust-re?style=flat-square&label=release&color=14b8a6&labelColor=0f172a"></a>
+  <a href="https://github.com/limeflash/winrust-re/releases"><img alt="所有版本的下载量" src="https://img.shields.io/github/downloads/limeflash/winrust-re/total?style=flat-square&color=14b8a6&labelColor=0f172a"></a>
+  <a href="https://github.com/limeflash/winrust-re/stargazers"><img alt="GitHub 星标" src="https://img.shields.io/github/stars/limeflash/winrust-re?style=flat-square&color=14b8a6&labelColor=0f172a"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/limeflash/winrust-re/releases/latest"><b>下载</b></a> ·
-  <a href="#安装">安装</a> ·
-  <a href="#功能导览">导览</a> ·
-  <a href="#架构设计">架构设计</a> ·
-  <a href="#性能数据">性能数据</a> ·
-  <a href="#开发者指南">开发者</a>
+  <sub><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · 简体中文</sub>
 </p>
 
-<p align="center"><a href="README.md">English</a> | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | 简体中文</p>
+<h2 align="center">用 Rust 重新打造你的 Windows 桌面。</h2>
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.webp">
-  <img alt="在 Obsidian 设计中，文件管理器和任务管理器叠加在浮动栏之上" src="docs/screenshots/hero.webp">
-</picture>
+<p align="center">
+  任务栏、开始菜单、文件资源管理器、设置、任务管理器和 Windows 搜索，全部重做成由 GPU 绘制的小型原生程序，另外还有我们自己的终端。不用 .NET，也不用 WebView：每个窗口都在几十毫秒内打开，浅色深色都是同一套设计，安装程序改动的一切都能一键还原。
+</p>
 
-<p align="center"><sub>本页所有图片都由程序自身以无界面方式渲染，数据来自其演示数据（<code>--render</code>、<a href="scripts/readme-shots.py">scripts/readme-shots.py</a>）。它们会跟随你的 GitHub 主题。</sub></p>
+<h3 align="center"><a href="https://github.com/limeflash/winrust-re/releases/latest"><ins>下载 WinRust RE</ins></a> &nbsp;·&nbsp; <a href="#安装"><ins>安装</ins></a> &nbsp;·&nbsp; <a href="#功能"><ins>浏览功能 →</ins></a></h3>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.webp">
+    <img src="docs/screenshots/hero.webp" width="960" alt="铺满屏幕的 WinRust RE 开始菜单：顶部一排三个桌面，下面是搜索框、应用标签、带文件夹的应用网格、最近打开的文件，底部是任务栏">
+  </picture>
+</p>
+
+<p align="center"><sub>本页所有图片都由程序自己在无窗口模式下用演示数据绘制（<a href="scripts/readme-shots.py">scripts/readme-shots.py</a>），并跟随你的 GitHub 主题切换。</sub></p>
 
 > [!WARNING]
-> WinRust 会关闭 Windows 搜索、隐藏任务栏，并可能取代资源管理器成为外壳。该 exe 没有代码签名，因此 SmartScreen 会发出警告。安装前会创建还原点，卸载时会撤销所有更改，但请先在备用机器或虚拟机中试用。
+> WinRust RE 会关闭 Windows 搜索、隐藏任务栏，还可以代替资源管理器成为外壳。exe 没有代码签名，所以 SmartScreen 会发出警告。安装前会创建还原点，卸载时会撤销所有改动，但请先在备用电脑或虚拟机上试用。
 
-## 功能概览
-
-| | 程序 | 简介 | 替代的内容 |
-|---|---|---|---|
-| ▣ | **topbar** | 每个显示器上的栏，包含开始菜单和搜索、快速设置、通知中心、日历、任务视图和虚拟桌面、跳转列表、窗口预览、Alt+Tab 和 Win+X，以及截图和屏幕录制工具 | 任务栏及其弹出菜单 |
-| ▤ | **rust-explorer** | 带标签页和预览窗格的文件管理器，拥有自己的复制和 ZIP 引擎；它还负责绘制桌面 | 文件资源管理器（可选作为外壳） |
-| ⚙ | **rust-settings** | 显示、声音、电源、网络、蓝牙、应用、默认应用、通知、隐私、键盘和鼠标、日期和时间、个性化、Windows 更新 | 对应页面的 Windows 设置 |
-| ◔ | **rtaskmgr** | 进程、性能、应用历史记录、启动项、用户、详细信息、服务，以及加速（游戏和工作配置文件）和“什么拖慢了” | 任务管理器（Ctrl+Shift+Esc） |
-| ⌕ | **rust-search** | 毫秒级搜索所有 NTFS 驱动器，Alt+Space | Windows 搜索 |
-| ▦ | **WinRust Disk** | 直接从 MFT 读取的磁盘占用图 | — |
-| ◐ | **照片查看器** | 快速查看器，支持 EXIF 旋转，可在“打开方式”中选择 | — |
-| ⬇ | **安装程序** | 单个 exe：快速或自定义安装，五种语言，签名更新，一键撤销全部更改 | — |
-
-此外还包括：**rs-shell**（在资源管理器不是外壳时保持会话）、**reshell**（桌面快捷键，以及在栏失效时恢复任务栏的看门狗）、**rs-du**（带 30 天隔离区的磁盘清理工具），以及仅命令行的 **debloat**（遥测、Copilot、Recall、广告，可撤销）和 **purge**（删除随附的 Store 应用；不可撤销，会先列出）。终端即将推出：其 VT 内核和 ConPTY 层已完成并通过测试。
-
-## 功能导览
+## 功能
 
 <table>
 <tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/explorer-light.webp"><img alt="文件管理器" src="docs/screenshots/explorer.webp"></picture>
-<p><b>文件管理器。</b> 标签页、预览窗格、显示可用空间的驱动器、映射的网络驱动器。任何程序中的“在文件夹中显示”都会选中并居中显示文件；刷新时保留滚动位置和选择；<code>.zip</code> 可以像文件夹一样打开。</p>
+<td width="50%" valign="middle">
+
+### 全屏的开始菜单
+
+按下 Win，开始菜单铺满屏幕：顶部是你的桌面，可以搜索应用、文件和设置，还有你自己整理的应用标签。把一个应用拖到另一个上，就成了文件夹。
+
+[源码 →](plugins/topbar/src/ui/start_panel.rs)
+
 </td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-light.webp"><img alt="任务管理器" src="docs/screenshots/taskmgr.webp"></picture>
-<p><b>任务管理器。</b> 按应用分组显示进程，包含 CPU、内存、磁盘、网络和 GPU 占用，支持效率模式、结束任务树；另有性能、应用历史记录、启动应用（显示每个应用造成的开机延迟）、用户、详细信息和服务。</p>
-</td>
-</tr>
-<tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.webp"><img alt="设置，显示" src="docs/screenshots/settings.webp"></picture>
-<p><b>设置。</b> 分辨率、刷新率、缩放、HDR，以及通过拖动排列多台显示器；每次更改显示模式都需要确认，并会在 15 秒后自动恢复。</p>
-</td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-network-light.webp"><img alt="设置，网络" src="docs/screenshots/settings-network.webp"></picture>
-<p><b>网络。</b> 所有适配器的 Wi-Fi（密码或 802.1X）、带地址信息的以太网、VPN 和代理、飞行模式，全部通过公开文档的 Win32 API 完成，不运行任何命令。</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/start-light.webp"><img src="docs/screenshots/start.webp" width="100%" alt="正在为名为 Craft 的标签挑选应用的开始菜单：一格格应用磁贴中勾选了八个，上方是搜索框和 Done 按钮"></picture>
 </td>
 </tr>
 <tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-speed-light.webp"><img alt="任务管理器，加速" src="docs/screenshots/taskmgr-speed.webp"></picture>
-<p><b>加速。</b> 游戏和工作两种配置文件：停止后台服务，之后再重新启动（开启游戏配置时，长期占用一个核心的后台程序会进入效率模式）；清理待机内存，减少后台工作，加快 NTFS，使用可屏蔽广告的 hosts 文件，为游戏关闭 VBS（会先询问）。每个开关都需要主动开启，并在卸载时撤销。</p>
+<td width="50%" valign="middle">
+
+### 随心的任务栏
+
+选择 Classic、Floating 或 Dock，放在每台显示器的底部、左侧或右侧，拖动固定的按钮调整顺序。在全屏视频上，把指针停在边缘，任务栏就会滑出来。
+
+[源码 →](plugins/topbar)
+
 </td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/disk-light.webp"><img alt="WinRust Disk" src="docs/screenshots/disk.webp"></picture>
-<p><b>WinRust Disk。</b> 几秒内生成整个驱动器的树状图，数据直接读取自 MFT；删除时会检查并拒绝删除系统文件夹。</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/bar-light.webp"><img src="docs/screenshots/bar.webp" width="100%" alt="浮动任务栏上方打开的任务栏设置面板：Classic、Floating、Dock 三种形状，五种强调色，浅色、深色或自动，以及语言、任务栏位置和平铺窗口等选项"></picture>
 </td>
 </tr>
 <tr>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/photos-light.webp"><img alt="照片查看器" src="docs/screenshots/photos.webp"></picture>
-<p><b>照片查看器。</b> 约 47 毫秒打开，窗口创建的同时即开始解码图片；提供胶片条、详细信息和“设为壁纸”。</p>
+<td width="50%" valign="middle">
+
+### 快速设置
+
+Wi-Fi、蓝牙、夜间模式、声音、正在播放的媒体和电池，在任务栏上点一下就到。把磁贴拖到你想要的位置，面板会记住顺序。
+
+[源码 →](plugins/topbar/src/ui/quick_popup.rs)
+
 </td>
-<td valign="top">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/installer-light.webp"><img alt="安装程序" src="docs/screenshots/installer.webp"></picture>
-<p><b>安装程序。</b> 选择组件时可实时预览每一项；快速安装会安装安全的组合，并保留资源管理器。</p>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/quick-light.webp"><img src="docs/screenshots/quick.webp" width="100%" alt="任务栏右端上方的快速设置：Dark style 磁贴被拿起、拖向第二个位置，其余磁贴变暗"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 以块呈现的终端
+
+每条命令都以块的形式返回，附带文件夹、分支、退出码和 "Did you mean" 建议。把窗口拆分成多个窗格，在输出中查找，所有操作都能在命令面板（Ctrl+Shift+P）中找到。
+
+[源码 →](plugins/rust-term)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="拆分为两个窗格的终端：左边是 git status、带一条警告的 cargo 构建和带 Did you mean cargo test 建议的失败命令等块，右边是在自己窗格中运行的 htop"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 文件管理器
+
+用标签页和预览窗格浏览，像打开文件夹一样打开 .zip，复制成千上万个小文件的速度约为资源管理器引擎的七倍。它还能绘制你的桌面。
+
+[性能数据 →](#性能数据)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/explorer-light.webp"><img src="docs/screenshots/explorer.webp" width="100%" alt="打开图片文件夹的文件管理器，左侧是驱动器及其可用空间，右侧是所选照片的预览"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 设置
+
+调整分辨率、缩放和 HDR，切换声音设备，连接 Wi-Fi，配对蓝牙时先核对配对码再连接。显示设置的更改如果不确认，15 秒后会自动恢复。
+
+[源码 →](plugins/rust-settings)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.webp"><img src="docs/screenshots/settings.webp" width="100%" alt="设置中的蓝牙页面在配对前询问手机是否显示相同的六位数配对码，并有 Cancel 和 Codes match 按钮"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 任务管理器
+
+按应用分组查看进程的 CPU、内存、磁盘、网络和 GPU，一次结束整个进程树，还能找出哪个启动项拖慢了开机、拖慢了多久。按 Ctrl+Shift+Esc 打开。
+
+[源码 →](plugins/rtaskmgr-win32)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-light.webp"><img src="docs/screenshots/taskmgr.webp" width="100%" alt="任务管理器的进程页面：按应用分组的 CPU、内存、磁盘、网络和 GPU 占用，列表上方有一条关于未签名进程的警告"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 加速
+
+切换到游戏或工作模式，用不到的后台服务就会停止，切换回来时再重新启动。每项调整都需要你主动开启，卸载时全部撤销。
+
+[对 Windows 的更改 →](#对-windows-的更改)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/taskmgr-speed-light.webp"><img src="docs/screenshots/taskmgr-speed.webp" width="100%" alt="任务管理器的加速页面：Normal、Game、Work 三个模式，带 Clear cache 按钮的内存条，以及每项都有开关的调整列表"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 截图与录屏
+
+按 Win+Shift+S 截取区域、窗口或整个屏幕，按 Win+Shift+R 录制为 MP4，可以选择同时录下麦克风。选择框永远不会出现在录像里。
+
+[源码 →](plugins/topbar/src/snip.rs)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/capture-light.webp"><img src="docs/screenshots/capture.webp" width="100%" alt="变暗桌面上的截图选择器：选中的区域及其尺寸，顶部有 Region、Window、Full screen 选项，选区旁有 Copy 和 Done"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### WinRust Disk
+
+用矩形地图看清是什么占满了磁盘，几秒内直接从 NTFS 主文件表读取，然后删除不需要的东西。系统文件夹会被拒绝删除。
+
+[源码 →](plugins/winrust-disk)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/disk-light.webp"><img src="docs/screenshots/disk.webp" width="100%" alt="WinRust Disk 把 C 盘显示为按类型着色的文件夹树状图，右侧一栏是总计和最大的文件夹"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 照片查看器
+
+大约 47 毫秒打开一张图片：窗口还在创建时图片就已开始解码。浏览缩略图条，查看详细信息，一键设为壁纸。
+
+[源码 →](plugins/photoview)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/photos-light.webp"><img src="docs/screenshots/photos.webp" width="100%" alt="显示一张发光抽象壁纸的照片查看器，下方是缩略图条，右侧是尺寸、颜色和 Set as wallpaper 按钮"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 可以撤销的安装程序
+
+打开你想要的程序，每个都有实时预览，支持五种语言。Remove all 会让 Windows 恢复原样，所有保存的值都会还原。
+
+[安装 →](#安装)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/installer-light.webp"><img src="docs/screenshots/installer.webp" width="100%" alt="安装程序：左侧是带开关的程序列表，右侧是文件管理器的预览，底部是 Remove all、Update 和 Install 按钮"></picture>
 </td>
 </tr>
 </table>
 
-## 个性化
+**还包括：**
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/bar-shapes-light.webp">
-  <img alt="栏的三种形态：经典、浮动和停靠" src="docs/screenshots/bar-shapes.webp">
-</picture>
+- **毫秒级搜索**：Alt+Space 直接从主文件表搜索所有 NTFS 驱动器，并通过更改日志保持最新。
+- **通知与日历**：日历上方的通知中心，显示 WinRust 自己的通知和托盘图标的气泡提示，并有免打扰模式。
+- **窗口触手可及**：任务视图把每个窗口显示为实时画面，Alt+Tab，任务栏按钮上的跳转列表和预览，Win+X，Win+1..9，资源管理器不是外壳时还有 Win+V 剪贴板历史。
+- **我们自己的快捷键**：Ctrl+Alt+T 打开终端（文件管理器里的"在终端中打开"也一样），Ctrl+Alt+W 平铺打开的窗口。
+- **你的外观**：浅色、深色或自动，五种强调色或任意颜色，任务栏的不透明度和大小，自动隐藏，保存整套外观的模板，动画完整、减弱或关闭，五种语言即时切换。
+- **签名更新**：计划任务检查本仓库的发布版本，验证 ed25519 签名的清单和每个文件的 SHA-256，绝不安装更旧的版本。
+- **不需要资源管理器的外壳**：rs-shell 维持会话（桌面、自启动、登录），reshell 让 Win+D、Win+E 和 Win+I 照常工作，并在任务栏崩溃时恢复系统任务栏。
+- **清理工具**：rs-du 清理缓存并隔离 30 天；在命令行中，debloat 关闭遥测、Copilot、Recall 和广告（可撤销），purge 删除预装的 Store 应用（不可撤销，会先列出）。
+- **即将推出**：我们自己的虚拟桌面，正在开发中。
 
-- **三种形态：** 经典（边缘到边缘）、浮动（内缩、圆角、带阴影）、停靠（居中的胶囊形，宽度与按钮一致）。
-- **浅色、深色或自动**（跟随 Windows），五种强调色（蓝、青绿、丁香紫、琥珀、玫瑰）或任意颜色，栏的不透明度，以及可保存整套外观的模板。
-- **栏放在你想要的位置：** 下、左或右边缘；三种尺寸；自动隐藏；按钮可位于左端（如 Windows 10），或只让开始按钮位于最左角；固定的按钮可拖动重新排序；每个显示器都有一个栏，可显示该显示器的窗口或所有窗口；Ctrl+Alt+W 可平铺已打开的窗口，Ctrl+Alt+T 打开终端。
-- **动画**可选完整、减少或关闭。**语言：** English、Русский、日本語、Português (Brasil)、简体中文，可实时切换。
+---
 
-所有设置都在栏左端的齿轮后面。
+## 安装
+
+1. 从[最新版本](https://github.com/limeflash/winrust-re/releases/latest)下载 `WinRust.exe`（Windows 10 或 11，x64），或[自行构建](#构建)。
+2. 以管理员身份运行。SmartScreen 会提示 exe 未签名：**更多信息 → 仍要运行**。
+3. 窗口打开时已开启推荐的程序：任务栏、搜索、任务管理器、设置、终端、WinRust Disk 和照片查看器，资源管理器保持不变。想让 rust-explorer 成为外壳就打开它，关掉不需要的，然后按 **Install**。组件按正确顺序安装；某个失败不会影响其他组件，最后一页列出每个组件的结果。
+
+如果 UAC 要求输入其他管理员的密码，你的个人设置仍会写给当前登录的用户；如果安装程序无法确定是谁，它会在改动任何内容之前停止。
+
+**更新。** 计划任务 `WinRust-update` 在开机时和每天一次检查新版本。正在运行的程序会在下次启动时切换到新版本。要关闭更新，禁用该任务；要手动更新，运行更新的 `WinRust.exe` 并按 **Update**。日志：`%ProgramData%\plugin-launcher\install.log`。
+
+**卸载。** 在安装程序中按 **Remove all**，或在 **设置 → 应用 → 已安装的应用 → WinRust → 卸载**，即可恢复 Windows 搜索、任务栏、资源管理器和各项服务。卸载单个组件：`plugin-launcher uninstall <名称>`。没有任务栏也没有桌面了？按 Ctrl+Alt+Del → 任务管理器 → 运行新任务 → `explorer.exe`，然后运行安装程序并按 Remove all。
+
+### 对 Windows 的更改
+
+| 组件 | 更改 |
+|---|---|
+| rust-search | 关闭 Windows Search 服务，阻止 SearchHost.exe，隐藏任务栏的搜索框 |
+| rtaskmgr | `taskmgr.exe` 被重定向到它（系统文件不变）；安装 rs-du；加速页面的开关需主动开启，卸载时撤销 |
+| topbar | 隐藏系统任务栏；安装 reshell、rs-du 和可选的 PowerShell 配置文件片段（`zoxide`、`rg`、`eza`、`bat`，缺少时不起作用） |
+| rust-explorer | 文件夹在它里面打开；资源管理器不再是外壳（任务栏出错时会恢复）；全新安装时，在能备份原值的前提下调整 InventorySvc、lfsvc、DoSvc 和 svchost 拆分阈值。需要 topbar |
+| 设置、终端、Disk、照片查看器 | 只有自己的文件和一个开始菜单快捷方式，照片查看器另有一个"打开方式"条目 |
+| debloat（命令行） | 服务和策略；旧值会保存，卸载时恢复 |
+| purge（命令行） | **不可撤销。** 为所有用户并从系统映像中删除预装应用；单独运行 `purge.exe` 只会列出 |
+
+原始值保存在 `HKLM\SOFTWARE\plugin-launcher\<组件>`；系统文件只会被绕过，从不删除。
+
+---
 
 ## 架构设计
 
-决定 WinRust 面貌的关键设计及其原因。
-
-1. **所有程序共用一个绘制层。** `ui/`（`winrust-ui`）是我们自己的：使用 Direct2D 和 DirectWrite 绘制，使用 DirectComposition 绘制栏及其面板，拥有自己的窗口框架（16 px 圆角、阴影、Snap 布局的命中测试），以及控件（文本框、列表、滚动条、覆盖层），其逻辑位于无需窗口即可测试的模型中。不使用 .NET、WebView 或 Electron；每个应用都在几十毫秒内启动。
-2. **可测试的画面。** 每个窗口都可以在无窗口的情况下把自己绘制成 PNG（`--render`），遍历两种主题和两种缩放下的所有状态（`--render-all`），与实时路径比对（`--selftest`），并计时其帧（`--bench`）。安装程序和文件管理器会在针对伪造后端的单元测试中运行完整的消息流程。上面的图片都来自这一路径。
-3. **不依赖资源管理器的外壳。** 以 rust-explorer 作为外壳时，`rs-shell` 负责维持会话：桌面、自启动程序、登录时的交接。部分 Windows 页面是只能在资源管理器作为外壳时才能打开的 Store 应用；对于这些页面，资源管理器会在页面打开期间被*出借*，使用用户的普通令牌运行，并且栏会先把外壳的 "taskman" 角色交给它。如果没有这次交接，Windows 会把该页面的窗口隐藏（cloaked），使其不可见但仍在运行。
-4. **启动的程序使用普通权限。** 栏可以以提升权限运行；它启动的程序会获得会话自身的令牌（普通权限的父进程），因此你的应用从不会继承管理员权限。
-5. **事件驱动，而非轮询。** 栏通过 WinEvent 钩子跟踪窗口变化，而不是用定时器枚举窗口；文件夹会被监视；帧率由合成器按显示器刷新率控制，画面没有变化时不做绘制。登录时资源管理器短暂出现，栏会隐藏每个显示器上的任务栏，而不与之争抢屏幕。
-6. **关键处快速。** rust-search 直接读取 NTFS 主文件表，并通过 USN 变更日志保持同步。文件管理器拥有自己的复制器（SSD 上并行、大文件不使用缓冲、只有全部传输完成后才删除源文件）、自己的 ZIP 引擎（所有核心并行 deflate），以及 7z 解压。
-7. **一切都可以撤销。** 每个原始值在修改前都会被保存，卸载时恢复；恢复失败时会保留备份以便重试，而不是丢弃；如果栏崩溃，reshell 会恢复任务栏。更新采用 ed25519 签名的清单，并为每个文件提供 SHA-256，且绝不会降级到比已安装版本更旧的版本。
-8. **每个显示器、每种 DPI。** 每个显示器一个栏，支持按显示器的 DPI 感知（v2），桌面图标和拖放在每个显示器上都可用。
+1. **所有程序共用一层绘制。** `ui/`（`winrust-ui`）是我们自己的：Direct2D 和 DirectWrite，任务栏及其面板用 DirectComposition，带贴靠布局的窗口边框，以及逻辑可以脱离窗口测试的控件。
+2. **可测试的画面。** 每个窗口都能不开窗口就把自己画成 PNG（`--render`），在两种主题下走遍所有状态（`--render-all`），与真实绘制路径对照（`--selftest`），并测量帧时间（`--bench`）。
+3. **不需要资源管理器的外壳。** rust-explorer 作为外壳时，由 `rs-shell` 维持会话。只能在资源管理器下打开的 Windows 页面，会在打开期间借用资源管理器，并使用你的普通权限。
+4. **启动的程序使用普通权限。** 任务栏可以以提升权限运行，但它启动的程序拿到的是会话自己的令牌，你的应用永远不会继承管理员权限。
+5. **事件驱动，而非轮询。** 任务栏跟踪窗口事件而不是定时枚举窗口，文件夹的变化通过通知获得，没有变化时什么也不绘制。
+6. **一切都能撤销。** 每个原始值在修改前保存，卸载时恢复；任务栏崩溃时，reshell 会恢复系统任务栏。
 
 ```mermaid
 flowchart LR
-  installer["plugin-launcher.exe<br/>安装程序 · 更新程序 · 撤销日志"]
+  installer["WinRust.exe<br/>安装 · 更新 · 撤销"]
   subgraph shell["外壳"]
-    bar["topbar<br/>栏 · 开始 · 面板"]
-    rsshell["rs-shell<br/>会话守护"]
+    bar["topbar<br/>任务栏 · 开始 · 面板"]
+    rsshell["rs-shell<br/>维持会话"]
     reshell["reshell<br/>快捷键 · 看门狗"]
-    explorer["rust-explorer<br/>文件管理器 · 桌面"]
+    explorer["rust-explorer<br/>文件 · 桌面"]
   end
   subgraph apps["应用"]
+    term["rs-term<br/>终端"]
     settings["rust-settings"]
     taskmgr["rtaskmgr"]
-    search["rust-search<br/>rs · rs-launcher"]
+    search["rust-search"]
     disk["WinRust Disk"]
     photos["照片查看器"]
   end
   ui[("winrust-ui<br/>Direct2D · DirectComposition · 控件")]
-  common[("winrust-common<br/>语言 · 样式 · 注册表 · 进程 · MFT")]
-  installer -- "安装，保存原始值" --> shell
+  installer -- "安装并保存原始值" --> shell
   installer --> apps
-  reshell -- "恢复任务栏" --> bar
-  rsshell -- "保持桌面，出借资源管理器" --> explorer
+  reshell -- "恢复系统任务栏" --> bar
+  rsshell -- "维持桌面，借用资源管理器" --> explorer
   shell --> ui
   apps --> ui
-  shell --> common
-  apps --> common
 ```
 
 ## 性能数据
 
-测试环境为一台机器（Windows 11，Ryzen 笔记本，NTFS SSD）；数量级参考，并非实验室结果。
+一台机器（Windows 11，Ryzen 笔记本，NTFS SSD）；只代表数量级，不是实验室结果。
 
-| 项目 | Windows | WinRust | |
+| 项目 | Windows | WinRust RE | |
 |---|---|---|---|
-| 在 C: 上查找文件（rust-search 与对同一文件夹执行 `dir /s` 的对比） | 8,340 ms | 45 ms | **快 185 倍** |
-| 复制 5,000 个小文件，约 160 MB（自有复制器与资源管理器引擎 IFileOperation 的对比） | 16.3 s | 2.3 s | **快 7 倍** |
-| 将同样的文件打包为 ZIP（与 `Compress-Archive` 对比） | 48.4 s | 0.75 s | **快 64 倍** |
-| 复制一个 1 GB 文件 | 0.58 s | 0.60 s | 相同 |
+| 在整个 C: 中查找文件（rust-search 对比在一个文件夹上运行 `dir /s`） | 8,340 ms | 45 ms | **快 185 倍** |
+| 复制 5,000 个小文件，约 160 MB（自研复制器对比 IFileOperation） | 16.3 s | 2.3 s | **快 7 倍** |
+| 把同样的文件打包成 ZIP（对比 `Compress-Archive`） | 48.4 s | 0.75 s | **快 64 倍** |
+| 复制一个 1 GB 的文件 | 0.58 s | 0.60 s | 相同 |
 | 文件管理器 exe | 3,280 KB（explorer.exe） | 1,870 KB | 小 43% |
 | 任务管理器 exe | 5,791 KB（Taskmgr.exe） | 1,718 KB | 小 70% |
-| 文件管理器运行时的私有内存 | | 6 MB | |
 
-搜索、复制和 ZIP 的数据是在 Obsidian 重新设计之前，使用相同引擎测得的（复制器和 ZIP 使用 `cargo test -p rust-explorer --release bench -- --ignored`）；搜索读取的是一个现成的 MFT 索引，约占用 50 MB 内存，而 `dir` 是遍历磁盘。exe 大小为当前版本。新的 GPU 绘制栏的内存和空闲 CPU 占用正在重新测量，测得后将发布在此处。
+搜索读取现成的 MFT 索引（约 50 MB 内存），而 `dir` 要遍历磁盘。复制和 ZIP 的数据来自 `cargo test -p rust-explorer --release bench -- --ignored`。
 
-## 安装
-
-1. 从[最新发布版本](https://github.com/limeflash/winrust-re/releases/latest)下载 `WinRust.exe`（Windows 10/11，x64），或[自行构建](#构建)。
-2. 以管理员身份运行。
-3. 选择**快速（推荐）**：搜索、任务管理器、栏、设置、磁盘和照片查看器，并保留资源管理器。或选择**自定义**，自行挑选组件，包括将 rust-explorer 作为外壳。组件会按正确的顺序安装；某一项失败不会影响其他项，最后一页会列出每项的结果。
-
-如果 UAC 要求输入其他管理员的密码，各用户的设置仍会应用到当前登录的用户；如果安装程序无法确定该用户，它会在更改任何内容之前停止。缺少 Windows 搜索（精简版 LTSC 镜像）只会显示警告，而不会报错。
-
-**更新。** 计划任务 `WinRust-update` 会在开机时以及每天检查一次本仓库的最新发布版本，验证签名清单和每个文件的哈希值，并拒绝任何比已安装版本更旧的内容。正在运行的程序会在下次启动时切换到新版本。日志：`%ProgramData%\plugin-launcher\install.log`。如需关闭，请禁用该任务；**全部删除**会将其删除。如需手动更新，请运行较新的 `WinRust.exe` 并点击**更新**。
-
-## 卸载
-
-- 安装程序中的**全部删除**会撤销所有更改：Windows 搜索、任务栏、资源管理器和服务都会恢复。
-- 不使用安装程序时：**设置 → 应用 → 已安装的应用 → WinRust → 卸载** 可以达到同样效果。
-- 仅卸载一个组件：`plugin-launcher uninstall <name>`。
-- **没有任务栏或桌面了？** 按 Ctrl+Alt+Del → 任务管理器 → 运行新任务 → `explorer.exe`，然后运行安装程序并点击**全部删除**。
-
-## 对 Windows 的更改
-
-| 组件 | 更改内容 |
-|---|---|
-| rust-search | 关闭 Windows 搜索服务，阻止 SearchHost.exe，隐藏任务栏的搜索框 |
-| rtaskmgr | `taskmgr.exe` 被重定向到该程序（系统文件未改动）；安装 rs-du；加速页面的开关需主动开启，并在卸载时撤销 |
-| topbar | 隐藏系统任务栏；安装 reshell、rs-du，以及可选的 PowerShell 配置文件代码块（`zoxide`、`rg`、`eza`、`bat`，缺失时不生效） |
-| rust-explorer | 文件夹会在其中打开；资源管理器不再作为外壳（如果栏失败则恢复）；全新安装时，若能备份其值，则调整 InventorySvc、lfsvc、DoSvc 以及 svchost 拆分阈值。需要 topbar |
-| rust-settings、Disk、照片查看器 | 仅其文件、一个开始菜单快捷方式，以及查看器的一个“打开方式”条目 |
-| debloat（命令行） | 服务与策略；原始值会被保存，并在卸载时恢复 |
-| purge（命令行） | **不可撤销。** 删除所有用户及镜像中随附的应用；请先运行 `purge.exe`，它只会列出 |
-
-原始值保存在 `HKLM\SOFTWARE\plugin-launcher\<component>` 下；系统文件会被绕过，从不删除。
+---
 
 ## 开发者指南
 
 ```
-src/          the installer (plugin-launcher.exe): PLUGINS table, install/ (one file per component), update/, cli.rs, ui/
-common/       winrust-common: languages (t!/tf!), styles and palettes, registry, processes, Settings lending, MFT reader
-ui/           winrust-ui: window host, Direct2D/DirectComposition renderer, widgets, --render/--selftest/--bench
-plugins/      one crate per program: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
-              rust-search (own workspace), rust-term, rs-du, debloat, purge, chrome-rs (not installable yet)
-ReShell/      reshell: desktop hotkeys and the bar's watchdog
-scripts/      build, update one plugin, release, the README pictures
+src/          安装程序（plugin-launcher.exe，发布为 WinRust.exe）：PLUGINS 表、install/、update/、ui/
+common/       winrust-common：语言（t!/tf!）、样式与配色、注册表、进程、MFT 读取
+ui/           winrust-ui：窗口宿主、Direct2D/DirectComposition 渲染器、控件、--render/--selftest/--bench
+plugins/      每个程序一个 crate：topbar、rust-explorer、rs-shell、rust-settings、rtaskmgr-win32、winrust-disk、photoview、
+              rust-term、rust-search（独立 workspace）、rs-du、debloat、purge
+ReShell/      reshell：桌面快捷键和任务栏看门狗
+scripts/      构建、更新单个插件、发布、README 图片
 ```
 
 ### 构建
 
-Windows x64，Rust 1.100+，使用 MSVC 工具链。
+Windows x64，带 MSVC 工具链的 Rust 1.100+。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1   # plugins -> payload\ -> target\release\plugin-launcher.exe
-cargo test --workspace --release                                   # and: cd plugins\rust-search; cargo test --release
+powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1   # 插件 -> payload\ -> target\release\plugin-launcher.exe
+cargo test --workspace --release                                   # 以及：cd plugins\rust-search; cargo test --release
 ```
 
-| 脚本 | 作用 |
-|---|---|
-| `build-all.ps1` | 全部：插件、`payload\`，以及打包在其中的安装程序 |
-| `build-plugins.ps1` | 仅插件，输出到 `payload\` |
-| `update-plugin.ps1 <plugin>` | 重新构建并重新安装一个已安装的插件（需要管理员） |
-| `user-mode.ps1`、`dev-update.ps1` | 在资源管理器之上，从 `%LOCALAPPDATA%` 运行外壳组件，无需管理员 |
-| `readme-shots.py` | 用已构建的 exe 绘制本页的图片 |
-| `bench.ps1` | 搜索和任务管理器基准测试 |
+`build-plugins.ps1` 只构建插件，`update-plugin.ps1 <插件>` 重新构建并重装一个插件，`user-mode.ps1` 无需管理员权限在资源管理器之上运行外壳组件，`readme-shots.py` 绘制本页图片。
 
 ### 不运行即可查看窗口
 
 ```powershell
-target\release\rust-explorer.exe --render out.png state=images light scale=1.5
-target\release\topbar.exe --render-panel out.png calendar width=1440 height=900
-target\release\rtaskmgr-win32.exe --render-all shots\        # every state, dark and light, 1x and 1.5x
+target\release\topbar.exe --render-panel out.png start state=picker scale=1.5
+target\release\rs-term.exe --render out.png state=blocks light
+target\release\rtaskmgr-win32.exe --render-all shots\        # 所有状态，深色和浅色，1x 和 1.5x
 ```
 
 ### 命令行（管理员）
 
 ```
 plugin-launcher list
-plugin-launcher install <plugin>... --yes     (or `all`; without --yes it only prints the warnings)
-plugin-launcher update <plugin>|all           (reinstall from payload\ next to the exe: the developer path)
-plugin-launcher uninstall <plugin>
-plugin-launcher rollback --yes                (remove everything)
-plugin-launcher autoupdate                    (one update check now)
+plugin-launcher install <插件>... --yes     (或 `all`；不加 --yes 只打印警告)
+plugin-launcher uninstall <插件>
+plugin-launcher rollback --yes                (全部移除)
+plugin-launcher autoupdate                    (立即检查一次更新)
 ```
 
-退出代码：0 表示成功，1 表示某个组件失败，2 表示参数错误。添加语言：使用 `common/` 中的 `t!`/`tf!` 宏和 `Lang` 枚举。添加插件：在 `plugins/` 中新建 crate，在 `payload.txt` 中添加一行，创建 `src/install/<name>.rs`（包含先保存原始值的安装/卸载函数对），并在 `PLUGINS` 中添加一项。
+添加插件：在 `plugins/` 中新建 crate，在 `payload.txt` 中加一行，在 `src/install/` 中写一对先保存原始值的 install/uninstall，并在 `PLUGINS` 中加一项。
+
+---
 
 ## 致谢
 
-WinRust:RE 是 [Lemxy 的 **WinRust**](https://github.com/Lemxy/WinRust) 的分支；原始设计、安装程序、rust-search、复制器以及大部分系统相关工作都来自原项目及其[贡献者](CONTRIBUTORS.md)。本版本在 `winrust-ui` 上加入了 Obsidian 重新设计，并包含上述工作。本版本的问题与建议请提交到 [issues](https://github.com/limeflash/winrust-re/issues)。
+WinRust RE 是 [Lemxy 的 WinRust](https://github.com/Lemxy/WinRust) 的分支。安装程序的基础、rust-search、文件复制器以及大部分系统层面的工作来自该项目及其[贡献者](CONTRIBUTORS.md)。WinRust RE 的问题和想法请提交到[我们的 issues](https://github.com/limeflash/winrust-re/issues)。
 
 ## 许可证
 
-可任选 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 之一。
+可任选 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)。
