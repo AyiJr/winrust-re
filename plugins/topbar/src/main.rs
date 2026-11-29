@@ -1526,7 +1526,8 @@ unsafe fn peek_end() {
 /// The timer of the peek: the pointer rested on the button.
 unsafe fn peek_tick(bar: HWND) {
     KillTimer(bar, 12);
-    let still = bars::of(bar).is_some_and(|b| b.hot.get() == SHOWDESK);
+    // the Alt+Tab switcher shows the windows as cards: a peek starting under it would turn them see-through
+    let still = bars::of(bar).is_some_and(|b| b.hot.get() == SHOWDESK) && !SWITCHING.load(Relaxed) && !ui::panel::is_open(ui::panel::Id::Switch);
     if still && PEEK.with_borrow_mut(|p| p.tick(now_ms(), desk_on())) && !peek::begin(bar) {
         PEEK.with_borrow_mut(|p| p.stop()); // DWM cannot do it here: the hover look stays, nothing fades
     }
@@ -2929,6 +2930,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_TIMER if wp == 12 => peek_tick(hwnd),
         WM_TIMER if wp == wins::SW_CLIP_TIMER => { ClipCursor(null()); } // the Alt+Tab switcher lets the pointer out of a game's clip (#194)
+        WM_TIMER if wp == wins::SW_BACK_TIMER => sw_back(hwnd),
         WM_TIMER if wp == 9 => preview_tick(hwnd),
         WM_TIMER if wp == 10 => reopen(hwnd),
         WM_TIMER if wp == 11 => vdesk::step(hwnd),

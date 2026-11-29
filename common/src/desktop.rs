@@ -61,6 +61,12 @@ pub fn away() -> bool {
     HIDDEN.lock().unwrap().iter().any(|&h| is_minimized(h))
 }
 
+/// The windows the last press put away, front to back (they were listed in z-order): the bar's Alt+Tab switcher puts them first,
+/// the one that was in front at the head, so that a quick Alt+Tab from the desktop brings back what was there.
+pub fn remembered() -> Vec<isize> {
+    HIDDEN.lock().unwrap().clone()
+}
+
 unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
     unsafe {
         let mut cloaked = 0u32; // DWMWA_CLOAKED: UWP ghosts that are "visible" but not on screen

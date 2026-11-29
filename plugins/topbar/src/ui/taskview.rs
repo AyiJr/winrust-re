@@ -65,6 +65,8 @@ pub enum Pick {
     MainWallpaper(usize),
     /// The switcher's scope button: this monitor's windows or all of them.
     Scope,
+    /// The switcher's last card, the desktop: what the bar's "Show desktop" button does.
+    ShowDesktop,
 }
 
 /// One virtual desktop.
@@ -938,6 +940,20 @@ const MONITORS: &str = "M2 6h12v9H2zM5 19h6M8 15v4M16 9h6v8h-6";
 const THUMB: Rgba = Rgba::css(21, 22, 27, 1.0);
 const SUB: Rgba = Rgba::css(201, 205, 216, 1.0);
 
+/// The switcher's last card: the desktop itself, so that a quick Alt+Tab from a lone window goes to the desktop and back.
+pub struct DeskCard {
+    /// The picture the card shows: the current desktop's wallpaper (its small copy once the bar has made one); empty for none.
+    pub wallpaper: String,
+}
+
+/// The desktop's glyph, the same monitor the Win+X menu's "Desktop" row draws.
+const DESKTOP: &str = "M3 5h18v12H3zM8 21h8M12 17v4";
+
+/// "Desktop", the name of the switcher's last card (the Win+X menu's word for it).
+fn desktop_label() -> &'static str {
+    t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面")
+}
+
 pub struct Switcher {
     scale: f32,
     /// The monitor it opens on (left, top, right, bottom), device pixels.
@@ -945,6 +961,10 @@ pub struct Switcher {
     /// The list holds this monitor's windows only (the label says so, and the button flips it).
     per_monitor: bool,
     cards: Vec<WinCard>,
+    /// The desktop's card after the windows' (its index is `cards.len()`), when the owner offers it.
+    desk: Option<DeskCard>,
+    /// Its wallpaper, decoded when the first frame is drawn (`Some(None)`: there is none, or it cannot be read).
+    desk_pic: Option<Option<Picture>>,
     lay: SwLayout,
     sw: Switch,
     holes: Vec<Hole>,
@@ -993,7 +1013,24 @@ impl Switcher {
     /// monitor's windows only.
     #[must_use]
     pub fn new(scale: f32, screen: (i32, i32, i32, i32), cards: Vec<WinCard>, per_monitor: bool, sw: Switch) -> Self {
-        Self { scale, mon: screen, per_monitor, cards, lay: SwLayout::default(), sw, holes: Vec::new() }
+        Self { scale, mon: screen, per_monitor, cards, desk: None, desk_pic: None, lay: SwLayout::default(), sw, holes: Vec::new() }
+    }
+
+    /// Adds the desktop's card after the windows: choosing it sends [`Pick::ShowDesktop`].
+    #[must_use]
+    pub fn desktop(mut self, d: DeskCard) -> Self {
+        self.desk = Some(d);
+        self
+    }
+
+    /// How many cards there are: the windows' and the desktop's.
+    fn count(&self) -> usize {
+        self.cards.len() + usize::from(self.desk.is_some())
+    }
+
+    /// Card `i` is the desktop's.
+    fn is_desk(&self, i: usize) -> bool {
+        self.desk.is_some() && i == self.cards.len()
     }
 
     /// The box and where the cards stand in it: one row of up to 228 px cards, `.62` as high as wide, shrinking to fit
@@ -1001,7 +1038,7 @@ impl Switcher {
     fn layout(&mut self, g: &mut Gfx) {
         let s = self.scale;
         let (mw, mh) = ((self.mon.2 - self.mon.0) as f32 / s, (self.mon.3 - self.mon.1) as f32 / s);
-        let n = self.cards.len().max(1);
+        let n = self.count().max(1);
         let inner_max = (SW_MAX.min(mw - 40.0) - 2.0 * SW_PAD).max(SW_CARD_MIN);
         let fit = (((inner_max + SW_GAP) / (SW_CARD_MIN + SW_GAP)).floor() as usize).max(1);
         let rows = n.div_ceil(fit);
@@ -1024,7 +1061,7 @@ impl Switcher {
         self.lay = SwLayout {
             size,
             at: (self.mon.0 + ((mw - size.0) / 2.0 * s).round() as i32, self.mon.1 + (((mh * 0.46 - size.1 / 2.0).max(8.0)) * s).round() as i32),
-            cells: (0..self.cards.len()).map(|i| Rect::new(SW_PAD + (i % cols) as f32 * (cw + SW_GAP), SW_PAD + (i / cols) as f32 * (ch + SW_GAP), cw, ch)).collect(),
+            cells: (0..self.count()).map(|i| Rect::new(SW_PAD + (i % cols) as f32 * (cw + SW_GAP), SW_PAD + (i / cols) as f32 * (ch + SW_GAP), cw, ch)).collect(),
             scope: Rect::new(SW_PAD, bar_y, scope_w, SW_BAR),
             hints_right: SW_PAD + inner - 6.0,
             bar_y,
@@ -1039,6 +1076,33 @@ impl Switcher {
     fn close_at(&self, i: usize) -> Rect {
         let c = self.lay.cells[i];
         Rect::new(c.x + c.w - 10.0 - 22.0, c.y + 9.0, 22.0, 22.0)
+    }
+
+    /// The desktop's card, drawn like a window's: the plate and the accent ring when chosen, the glyph and "Desktop" in the header,
+    /// and the wallpaper as its picture. It is no window, so there is nothing live to show through a hole.
+    fn draw_desk(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, sel: usize, accent: Rgba) {
+        let i = self.cards.len();
+        let Some(&cell) = self.lay.cells.get(i) else { return };
+        let frame = Self::thumb_of(cell);
+        if self.desk_pic.is_none() {
+            // decoded once per opening (the bar hands over the wallpaper's small copy when it has one, so this is quick)
+            let pic = self.desk.as_ref().filter(|d| !d.wallpaper.is_empty()).and_then(|d| c.image(&d.wallpaper, frame.w, frame.h));
+            self.desk_pic = Some(pic);
+        }
+        let on = f.tween(i as i32, 1, f32::from(i == sel), 160, EASE);
+        c.fill(cell, 18.0, Rgba::white(0.1 * on));
+        c.ring(cell, 18.0, 2.0, accent.alpha(on));
+        let ink = SUB.mix(Rgba::strong(1.0), on);
+        c.icon(DESKTOP, (cell.x + 19.0, cell.y + 20.0), 18.0, 1.8, ink, 0.0);
+        let name = Rect::new(cell.x + 36.0, cell.y + 8.0, cell.w - 36.0 - 10.0, 24.0);
+        c.text_fit(desktop_label(), name, Font::new(12.5, 500), ink, Align::Start);
+        c.fill(frame, 11.0, THUMB);
+        match self.desk_pic.as_ref().and_then(Option::as_ref) {
+            Some(p) => c.picture_cover(p, frame, 11.0, 1.0),
+            // no wallpaper to show (a plain colour, or a file that cannot be read): the glyph stands for the desktop
+            None => c.icon(DESKTOP, (frame.cx(), frame.cy()), 40.0, 1.6, DIM, 0.0),
+        }
+        c.ring(frame, 11.0, 1.0, Rgba::white(0.07));
     }
 }
 
@@ -1137,6 +1201,9 @@ impl Content for Switcher {
                 self.holes.push(Hole { win: card.hwnd, rect: r, opacity: f.opacity });
             }
         }
+        if self.desk.is_some() {
+            self.draw_desk(c, f, sel, accent);
+        }
 
         // the bar under the cards: the scope of the list, and the keys
         let lay = &self.lay;
@@ -1157,6 +1224,7 @@ impl Content for Switcher {
 
     fn hit(&self, x: f32, y: f32) -> Option<i32> {
         let sel = (self.sw.selected)();
+        // the desktop's card has no cross: it cannot be closed
         if self.cards.get(sel).is_some() && self.close_at(sel).contains(x, y) {
             return Some(CLOSE_BASE + sel as i32);
         }
@@ -1172,6 +1240,13 @@ impl Content for Switcher {
             return cx.run(move || pick(Pick::Scope));
         }
         let i = (id % CLOSE_BASE) as usize;
+        if self.is_desk(i) {
+            // a middle click closes a window's card; the desktop's has nothing to close, so only the left button chooses it
+            if id < CLOSE_BASE && b == Button::Left {
+                cx.run(move || pick(Pick::ShowDesktop));
+            }
+            return;
+        }
         let Some(w) = self.cards.get(i).map(|c| c.hwnd) else { return };
         if id >= CLOSE_BASE || b == Button::Middle {
             cx.run(move || pick(Pick::Close(w)));
@@ -1212,6 +1287,24 @@ mod tests {
 #[cfg(test)]
 mod fit_tests {
     use super::*;
+
+    thread_local! {
+        static PICKED: std::cell::RefCell<Vec<Pick>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn the_desktops_card_is_chosen_with_the_left_button_and_has_nothing_to_close() {
+        let sw = Switch { selected: || 0, point: |_| {}, pick: |p| PICKED.with_borrow_mut(|v| v.push(p)), focus: || false };
+        let mut s = Switcher::new(1.0, (0, 0, 1920, 1080), Vec::new(), false, sw).desktop(DeskCard { wallpaper: String::new() });
+        assert_eq!(s.count(), 1, "with no window card the desktop's is the first and only one");
+        assert!(s.is_desk(0));
+        let mut cx = Cx::default();
+        s.click(0, Button::Middle, &mut cx); // a middle click closes a window's card: the desktop's ignores it
+        s.click(CLOSE_BASE, Button::Left, &mut cx);
+        s.click(0, Button::Left, &mut cx);
+        cx.run_for_test();
+        assert_eq!(PICKED.with_borrow(Clone::clone), vec![Pick::ShowDesktop]);
+    }
 
     #[test]
     fn a_maximized_window_leaves_the_desktops_picture_round_it_as_the_design_draws() {

@@ -7,10 +7,10 @@ use super::*;
 use std::rc::Rc;
 use ui::panel::{self, Id};
 use ui::preview::{self, Card, PreviewPanel};
-use ui::taskview::{self, Desk, OwnedIcon, Switch, Switcher, TaskView, WinCard};
+use ui::taskview::{self, Desk, DeskCard, OwnedIcon, Switch, Switcher, TaskView, WinCard};
 
 thread_local! {
-    /// The switcher's windows (z-order, the active one first) and the selected one.
+    /// The switcher's windows (z-order, the active one first) and the selected item: index `len` is the desktop's card after them.
     static SW: RefCell<(Vec<HWND>, usize)> = const { RefCell::new((Vec::new(), 0)) };
     // where the pointer was when the switcher opened: a window appearing under a still pointer gets a WM_MOUSEMOVE,
     // which must not pick the card under it (#183, #116); None once the pointer really moved
@@ -27,10 +27,14 @@ thread_local! {
     static PV_BAR: Cell<HWND> = const { Cell::new(null_mut()) }; // the bar whose button the previews are for
     /// A window was closed from a panel: which panel (the app button, or `TASKVIEW`) lays itself out again, without it.
     static REOPEN: Cell<(i32, isize)> = const { Cell::new((NONE, 0)) };
+    /// The window chosen in the switcher while the desktop was on: it is made the front one again once the others are back.
+    static SW_BACK: Cell<isize> = const { Cell::new(0) };
 }
 
 /// The timer (on the bar) that keeps letting the pointer go while the switcher is up.
 pub(crate) const SW_CLIP_TIMER: usize = 14;
+/// The timer (on the bar) that brings the chosen window to the front again after Show desktop has put the others back.
+pub(crate) const SW_BACK_TIMER: usize = 24;
 
 /// A clip smaller than the whole virtual desktop: a game (or another app) has confined the pointer.
 unsafe fn clipped(c: &RECT) -> bool {
@@ -295,7 +299,7 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
                         relayout(0);
                     }
                 }
-                taskview::Pick::Scope => {}
+                taskview::Pick::Scope | taskview::Pick::ShowDesktop => {} // the switcher's own, never sent by Task view
             }
         }
     })
@@ -331,8 +335,8 @@ fn sw_point(i: usize) {
     }
     SW_PT.set(None);
     SW.with_borrow_mut(|s| {
-        if i < s.0.len() {
-            s.1 = i;
+        if i <= s.0.len() {
+            s.1 = i; // `len` itself is the desktop's card
         }
     });
 }
@@ -353,6 +357,14 @@ fn sw_pick(p: taskview::Pick) {
                 }
                 alt_done(false);
             }
+            taskview::Pick::ShowDesktop => {
+                SW.with_borrow_mut(|s| s.1 = s.0.len());
+                SWITCHING.store(false, Relaxed);
+                if GetAsyncKeyState(VK_MENU as i32) < 0 {
+                    keys(&[0xE8]); // as for a window: Alt's release must not open a menu bar
+                }
+                alt_done(false);
+            }
             taskview::Pick::Close(w) => sw_remove(w as HWND),
             taskview::Pick::Scope => sw_rescope(),
             _ => {}
@@ -368,8 +380,72 @@ unsafe fn open_switcher() {
     a.origin = (mon.0, mon.1);
     a.screen = (mon.2 - mon.0, mon.3 - mon.1);
     let sw = Switch { selected: sw_selected, point: sw_point, pick: sw_pick, focus: || SW_CLIP.get().is_some() };
-    let panel = Switcher::new(SCALE.get(), mon, win_cards(&wins), SW_PER.get(), sw);
+    let panel = Switcher::new(SCALE.get(), mon, win_cards(&wins), SW_PER.get(), sw).desktop(DeskCard { wallpaper: desk_picture() });
     panel::open(Box::new(panel), a);
+}
+
+/// The picture of the desktop's card: the current desktop's wallpaper (one of the bar's own desktops has a picture of its own,
+/// else the system's), as the small copy the bar keeps for Task view's tiles when it has made one. Only the wallpaper: the
+/// desktop's icons belong to another program's window, which is no top-level window DWM could show live through a hole.
+unsafe fn desk_picture() -> String {
+    let (list, cur) = vdesk::desktops();
+    list.get(cur).map(|d| desks_wall::tile_picture(&d.wallpaper)).unwrap_or_default()
+}
+
+/// The switcher's windows in their order: z-order, except while Show desktop has the windows away (`desk_on`): then the ones it
+/// put away come first, the one that was in front at the head (`remembered` is front to back), so the first card is what a press
+/// of Show desktop would bring back to the front. The desktop's card is always after these.
+fn sw_order(wins: &[isize], remembered: &[isize], desk_on: bool) -> Vec<isize> {
+    if !desk_on {
+        return wins.to_vec();
+    }
+    let mut v: Vec<isize> = remembered.iter().copied().filter(|w| wins.contains(w)).collect();
+    v.extend(wins.iter().copied().filter(|w| !remembered.contains(w)));
+    v
+}
+
+/// The item selected when the switcher opens with `n_wins` windows (index `n_wins` is the desktop's card). What is in front now is
+/// the starting point: the first window, or the desktop's card when no window is on screen (`on_desktop`); Alt+Tab moves one on
+/// from there and Shift+Alt+Tab one back, round the ring. So with one window Alt+Tab lands on the desktop, and from the desktop on
+/// the window that was in front.
+fn sw_start(n_wins: usize, on_desktop: bool, back: bool) -> usize {
+    let n = n_wins + 1;
+    let now = if on_desktop { n_wins } else { 0 };
+    if back { (now + n - 1) % n } else { (now + 1) % n }
+}
+
+/// What releasing Alt on the selected item does.
+#[derive(Debug, PartialEq, Eq)]
+enum SwAction {
+    Nothing,
+    /// Switch to that window, as before.
+    Show(isize),
+    /// The desktop's card: what the bar's "Show desktop" button does (every window minimized, remembered for the way back).
+    ShowDesktop,
+    /// A window Show desktop put away, chosen while the desktop is on: the button's second press (exactly those windows come
+    /// back), with that window in front.
+    BringBack(isize),
+}
+
+/// The action for item `sel` of `wins` (then the desktop's card). The desktop's card does nothing while the desktop is already on:
+/// the windows stay away rather than a second press bringing them back unasked.
+fn sw_action(sel: usize, wins: &[isize], desk_on: bool, remembered: &[isize]) -> SwAction {
+    match wins.get(sel) {
+        Some(&w) if desk_on && remembered.contains(&w) => SwAction::BringBack(w),
+        Some(&w) => SwAction::Show(w),
+        None if sel == wins.len() && !desk_on => SwAction::ShowDesktop,
+        None => SwAction::Nothing,
+    }
+}
+
+/// The windows listed, in the switcher's order, the monitor, whether the list is one monitor's, and whether the desktop is in
+/// front (no listed window is on screen).
+unsafe fn sw_list() -> (Vec<HWND>, RECT, bool, bool) {
+    let (v, mon, per) = sw_windows();
+    let on_desktop = v.iter().all(|&w| IsIconic(w) != 0);
+    let ids: Vec<isize> = v.iter().map(|&w| w as isize).collect();
+    let v = sw_order(&ids, &winrust_common::desktop::remembered(), desk_on()).into_iter().map(|w| w as HWND).collect();
+    (v, mon, per, on_desktop)
 }
 
 /// The windows the switcher lists (the active one first, then the one before it) and the monitor they are shown on. With the
@@ -400,11 +476,13 @@ unsafe fn sw_windows() -> (Vec<HWND>, RECT, bool) {
 unsafe fn sw_rescope() {
     i18n::style::set_alttab_per_monitor(!i18n::style::alttab_per_monitor());
     let keep = SW.with_borrow(|(v, i)| v.get(*i).copied());
-    let (v, mon, per) = sw_windows();
+    let desk = SW.with_borrow(|(v, i)| *i == v.len());
+    let (v, mon, per, _) = sw_list();
     if v.is_empty() {
         return;
     }
-    let at = keep.and_then(|w| v.iter().position(|&x| x == w)).unwrap_or(0);
+    // the desktop's card stays chosen too: it is after the windows of either list
+    let at = if desk { v.len() } else { keep.and_then(|w| v.iter().position(|&x| x == w)).unwrap_or(0) };
     SW.set((v, at));
     SW_MON.set((mon.left, mon.top, mon.right, mon.bottom));
     SW_PER.set(per);
@@ -413,12 +491,15 @@ unsafe fn sw_rescope() {
 
 pub(crate) unsafe fn alt_tab(back: bool) {
     if !panel::is_open(Id::Switch) {
-        let (v, mon, per) = sw_windows();
+        let (v, mon, per, on_desktop) = sw_list();
         let n = v.len();
+        // with no window open the desktop is all there is, already in front: nothing to switch to, so nothing opens (as before)
         if n == 0 {
             return SWITCHING.store(false, Relaxed);
         }
-        SW.set((v, if n == 1 { 0 } else if back { n - 1 } else { 1 }));
+        // the desktop peek makes every window see-through: it must not be on while the cards show them
+        peek_end();
+        SW.set((v, sw_start(n, on_desktop, back)));
         SW_PT.set(Some(cursor()));
         SW_MON.set((mon.left, mon.top, mon.right, mon.bottom));
         SW_PER.set(per);
@@ -434,7 +515,8 @@ pub(crate) unsafe fn alt_tab(back: bool) {
         }
         open_switcher();
     } else {
-        SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() });
+        // the ring holds the windows and the desktop's card after them
+        SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len()) % (v.len() + 1) } else { (*i + 1) % (v.len() + 1) });
         panel::refresh();
     }
 }
@@ -450,7 +532,7 @@ unsafe fn sw_remove(w: HWND) {
     SW.with_borrow_mut(|(v, i)| {
         if let Some(k) = v.iter().position(|&x| x == w) {
             v.remove(k);
-            *i = selected_after_removal(*i, k, v.len());
+            *i = selected_after_removal(*i, k, v.len() + 1); // the desktop's card is the last one now
         }
     });
     close_window(w);
@@ -469,14 +551,30 @@ pub(crate) unsafe fn alt_close() {
     }
 }
 
-/// Alt released: switch to the selected window (restored if minimized). Esc: just close.
+/// Alt released: switch to the selected window (restored if minimized), or to the desktop. Esc: just close.
 pub(crate) unsafe fn alt_done(cancel: bool) {
     panel::close_id(Id::Switch, true);
-    KillTimer(BAR.load(Relaxed) as HWND, SW_CLIP_TIMER);
+    let bar = BAR.load(Relaxed) as HWND;
+    KillTimer(bar, SW_CLIP_TIMER);
     let (v, i) = SW.take();
-    let target = v.get(i).copied().filter(|_| !cancel);
-    if let Some(w) = target {
-        show(w);
+    let ids: Vec<isize> = v.iter().map(|&w| w as isize).collect();
+    let action = if cancel { SwAction::Nothing } else { sw_action(i, &ids, desk_on(), &winrust_common::desktop::remembered()) };
+    let target = match action {
+        SwAction::Show(w) | SwAction::BringBack(w) => Some(w as HWND),
+        SwAction::Nothing | SwAction::ShowDesktop => None,
+    };
+    match action {
+        SwAction::Show(w) => show(w as HWND),
+        // the button's own path: a peek on its way ends first, then Win+D
+        SwAction::ShowDesktop => show_desktop(),
+        SwAction::BringBack(w) => {
+            show_desktop(); // the windows it put away come back, each restored without waiting for its program
+            show(w as HWND);
+            // those restores land a moment later and one of them may come up over the chosen window: it is put in front again then
+            SW_BACK.set(w);
+            SetTimer(bar, SW_BACK_TIMER, 150, None);
+        }
+        SwAction::Nothing => {}
     }
     // the switcher took the focus because a game was clipping the pointer: Esc gives the focus back to that game, and the game
     // has its mouse-look clip again when we stay on it or return to it
@@ -490,9 +588,63 @@ pub(crate) unsafe fn alt_done(cancel: bool) {
     }
 }
 
+/// `SW_BACK_TIMER`: the window chosen from the desktop is made the front one again, unless it already is (a fullscreen game
+/// handed the foreground twice can give up on fullscreen, #197).
+pub(crate) unsafe fn sw_back(bar: HWND) {
+    KillTimer(bar, SW_BACK_TIMER);
+    let w = SW_BACK.replace(0) as HWND;
+    if !w.is_null() && IsWindow(w) != 0 && GetForegroundWindow() != w {
+        show(w);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_window_has_the_desktop_second_and_alt_tab_lands_on_it() {
+        let wins = sw_order(&[7], &[], false);
+        assert_eq!(wins, vec![7]);
+        assert_eq!(sw_start(wins.len(), false, false), 1, "the desktop's card is index 1, after the one window");
+        assert_eq!(sw_start(wins.len(), false, true), 1, "backwards too: the ring is the window and the desktop");
+        assert_eq!(sw_action(1, &wins, false, &[]), SwAction::ShowDesktop);
+    }
+
+    #[test]
+    fn many_windows_have_the_desktop_last() {
+        let wins = sw_order(&[3, 1, 2], &[], false);
+        assert_eq!(wins, vec![3, 1, 2], "z-order, as before");
+        assert_eq!(sw_start(3, false, false), 1, "Alt+Tab: the window before the active one");
+        assert_eq!(sw_start(3, false, true), 3, "Shift+Alt+Tab: back round the ring to the desktop, the last card");
+        assert_eq!(sw_action(3, &wins, false, &[]), SwAction::ShowDesktop);
+        assert_eq!(sw_action(0, &wins, false, &[]), SwAction::Show(3));
+    }
+
+    #[test]
+    fn with_the_desktop_on_the_windows_it_put_away_come_first_the_front_one_at_the_head() {
+        // Show desktop put away 5 (in front), then 2; 9 was minimized before and is listed between them in z-order
+        let wins = sw_order(&[2, 9, 5], &[5, 2], true);
+        assert_eq!(wins, vec![5, 2, 9]);
+        assert_eq!(sw_start(3, true, false), 0, "from the desktop Alt+Tab lands on the window that was in front");
+        assert_eq!(sw_start(3, true, true), 2, "Shift+Alt+Tab: the last window, one back from the desktop");
+        assert_eq!(sw_start(1, true, false), 0, "one window: Alt+Tab from the desktop goes back to it");
+        // a remembered window that has closed since is simply not there
+        assert_eq!(sw_order(&[2, 9], &[5, 2], true), vec![2, 9]);
+        // the desktop off: the old list does not reorder anything
+        assert_eq!(sw_order(&[2, 9, 5], &[5, 2], false), vec![2, 9, 5]);
+    }
+
+    #[test]
+    fn choosing_maps_to_show_desktop_bring_back_or_a_plain_switch() {
+        let rem = [5, 2];
+        assert_eq!(sw_action(0, &[5, 2, 9], true, &rem), SwAction::BringBack(5), "the button's second press, 5 in front");
+        assert_eq!(sw_action(2, &[5, 2, 9], true, &rem), SwAction::Show(9), "a window minimized before: just that one");
+        assert_eq!(sw_action(3, &[5, 2, 9], true, &rem), SwAction::Nothing, "the desktop while on it: the windows stay away");
+        assert_eq!(sw_action(3, &[5, 2, 9], false, &rem), SwAction::ShowDesktop);
+        assert_eq!(sw_action(1, &[5, 2, 9], false, &rem), SwAction::Show(2), "the desktop off: no bring-back");
+        assert_eq!(sw_action(7, &[5, 2, 9], false, &rem), SwAction::Nothing, "past the desktop's card");
+    }
 
     #[test]
     fn closing_a_card_before_the_selected_one_keeps_the_selection_on_its_window() {
