@@ -442,13 +442,28 @@ pub(crate) unsafe fn switch(to: usize) -> bool {
 
 /// [`switch`] once the model knows what is on the screen.
 unsafe fn go_to(to: usize) -> bool {
+    let from = with(|m| m.cur);
     let Some(plan) = with(|m| m.switch(to, now_ms())) else { return false };
     let quiet = game_in_front(plan.focus);
+    // the push: the screen's picture covers the monitors while the windows are switched underneath (none with a game on either
+    // desktop: a cover over a fullscreen game knocks it out of fullscreen)
+    let game = quiet || plan.hide.iter().any(|w| unsafe { fills_monitor(w.hwnd as HWND) }) || plan.show.iter().any(|w| GAMES.with_borrow(|g| g.iter().any(|x| x.0 == w.hwnd)));
+    let pushing = desks_slide::begin(from, to, game);
+    let shown: Vec<HWND> = plan.show.iter().map(|w| w.hwnd as HWND).collect();
     carry(plan);
     changed();
     desks_wall::apply(); // the desktop window draws this desktop's picture
-    if !quiet {
-        announce_desk(); // not over a game: a window over it would knock it out of fullscreen
+    // the desktop's name, once the push is over; not over a game: a window over it would knock it out of fullscreen
+    let name = move || {
+        if !quiet {
+            // SAFETY: the bar's own toast window.
+            unsafe { announce_desk() };
+        }
+    };
+    if pushing {
+        desks_slide::run(&shown, Box::new(name));
+    } else {
+        name();
     }
     true
 }
@@ -651,6 +666,7 @@ pub(crate) unsafe fn bar_ends() {
         show_everything();
         desks_wall::release();
     }
+    desks_slide::finish_now();
 }
 
 /// Every window the bar hid comes back (the bar ends for good, or Explorer is back and keeps its own desktops): from the model,

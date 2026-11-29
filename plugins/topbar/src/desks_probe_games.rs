@@ -105,6 +105,45 @@ unsafe fn state(h: HWND) -> State {
     }
 }
 
+/// The push on the probe's desktop: the cover and its animation can be made there; the screen's picture cannot (Desktop
+/// Duplication only reads the desktop the user sees), so the switch must happen at once, with nothing left behind.
+#[test]
+#[ignore]
+fn push() {
+    let scratch = std::env::temp_dir().join("winrust-desks-push");
+    let _ = std::fs::create_dir_all(&scratch);
+    // SAFETY: set before any other thread of this test reads them; the test runs on its own (`--exact`).
+    unsafe {
+        std::env::set_var("APPDATA", &scratch);
+        std::env::set_var("LOCALAPPDATA", &scratch);
+    }
+    on_probe_desktop_with("desks_probe_games::host_games", |wins| unsafe {
+        let (dev_ms, ms, made) = crate::desks_slide::cover_alone(primary());
+        println!("push: the devices, made once at the bar's start: {dev_ms:.1} ms; a cover over the primary monitor with two pictures and the slide committed: {ms:.1} ms, made {made}");
+        let (_, again, _) = crate::desks_slide::cover_alone(primary());
+        println!("push: the next cover: {again:.1} ms");
+        assert!(made);
+        crate::EXPLORER_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+        crate::desks_win::sync();
+        crate::desks_win::with(|m| m.create());
+        let t = std::time::Instant::now();
+        let pushed = crate::desks_slide::begin(0, 1, false);
+        println!("push: on a desktop the user does not see: pushing {pushed} after {:.1} ms (no picture: the switch is at once)", t.elapsed().as_secs_f32() * 1000.0);
+        assert!(!pushed);
+        // the switch still happens, at once (the games, which fill the monitor, are parked as before)
+        assert!(crate::desks_win::switch(1));
+        Sleep(200);
+        let covers = {
+            let c = wide("topbar_desk_push");
+            !FindWindowW(c.as_ptr(), null()).is_null()
+        };
+        println!("push: switched at once: the games parked {}, a cover left behind {covers}", wins.iter().all(|w| IsIconic(w.1 as HWND) != 0));
+        assert!(!covers);
+        crate::desks_win::show_everything();
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 #[test]
 #[ignore]
 fn games() {
