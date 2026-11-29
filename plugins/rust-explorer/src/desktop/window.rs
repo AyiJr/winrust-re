@@ -300,7 +300,6 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     let hw = h as isize;
                     watch::Watch::start(d, move |_| { PostMessageW(hw as HWND, WM_DESKWATCH, 0, 0); })
                 }).collect());
-                desktop::register_resident();
                 0
             }
             // the bar came, went or changed size (it sets the work area), or the screen changed: the icon list follows
@@ -456,7 +455,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it
             // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
             WM_CLOSE => { power::ask(); 0 }
-            WM_DESTROY => { DESK_WATCH.set(Vec::new()); shellwin::revoke(); PostQuitMessage(0); 0 }
+            WM_DESTROY => { DESK_WATCH.set(Vec::new()); desktop::stop_resident(); PostQuitMessage(0); 0 }
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }

@@ -318,11 +318,50 @@ pub(crate) unsafe fn setup_list(h: HWND, list: HWND, inst: HINSTANCE, fi: &mut S
                     SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
 }
 
-pub(crate) fn register_resident() {
-                    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
-                    let mut dirs: Vec<PathBuf> = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos].iter().filter_map(|id| sh::known_dir(id)).collect();
-                    dirs.extend(pins::pins());
-                    shellwin::register_resident(&dirs);
+fn register_resident() {
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
+    let mut dirs: Vec<PathBuf> = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos].iter().filter_map(|id| sh::known_dir(id)).collect();
+    dirs.extend(pins::pins());
+    shellwin::register_resident(&dirs);
+}
+
+thread_local! {
+    /// The thread that holds the shell-window stand-ins (`start_resident`), joined on the way out.
+    static RESIDENT: std::cell::RefCell<Option<(u32, std::thread::JoinHandle<()>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The stand-ins for "Show in folder" (`shellwin::register_resident`) go into the shell's window list from a thread of their own,
+/// started once the desktop window is shown. Reaching that list is a call into Explorer (or a wait for it to start, during an
+/// install or while it restarts), which can take a long time; on the window's thread it once kept the desktop from ever being
+/// shown. The thread is a COM apartment with its own message loop, so the shell's calls into the stand-ins are answered there.
+pub(crate) fn start_resident() {
+    use windows::Win32::System::{Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize}, Threading::GetCurrentThreadId};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let Ok(t) = std::thread::Builder::new().name("shell-windows".into()).spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut msg = std::mem::zeroed();
+        PeekMessageW(&mut msg, 0 as _, 0, 0, PM_NOREMOVE); // the queue exists before anyone may post WM_QUIT to it
+        let _ = tx.send(GetCurrentThreadId());
+        register_resident();
+        while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        shellwin::revoke();
+        CoUninitialize();
+    }) else { return };
+    if let Ok(tid) = rx.recv() { RESIDENT.set(Some((tid, t))); }
+}
+
+/// The desktop is closing: the stand-ins leave the shell's list (waiting at most two seconds for a shell that does not answer).
+pub(crate) fn stop_resident() {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{Foundation::HANDLE, System::Threading::WaitForSingleObject};
+    let Some((tid, t)) = RESIDENT.take() else { return };
+    unsafe {
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        WaitForSingleObject(HANDLE(t.as_raw_handle()), 2000);
+    }
 }
 
 #[allow(unsafe_op_in_unsafe_fn)]
@@ -338,4 +377,5 @@ pub(crate) unsafe fn create_window(inst: HINSTANCE, bg: windows_sys::Win32::Grap
             let d = CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), w("rs-desktop").as_ptr(), WS_POPUP, vx, vy, vw, vh, 0 as _, 0 as _, inst, ptr::null());
             ChangeWindowMessageFilterEx(d, deskmenu::cmd_msg(), MSGFLT_ALLOW, ptr::null_mut()); // the bar may run elevated, we do not: UIPI would drop its choice
             SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            start_resident(); // only now, with the window up: nothing the shell does can keep the desktop from being shown
 }
