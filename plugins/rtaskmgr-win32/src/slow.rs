@@ -611,7 +611,7 @@ mod tests {
     }
 
     fn proc(pid: u32, name: &str, mem_mb: u64, avg: f32) -> crate::data::Proc {
-        crate::data::Proc { pid, ppid: 4, name: name.into(), exe: None, cpu: avg, avg, mem: mem_mb * 1_048_576, disk: 0.0, net: 0.0, gpu: 0.0, reasons: vec![], title: None, user: "u".into() }
+        crate::data::Proc { pid, ppid: 4, name: name.into(), exe: None, cpu: avg, avg, mem: mem_mb * 1_048_576, disk: 0.0, net: 0.0, gpu: 0.0, reasons: vec![], title: None, user: "u".into(), started: 0 }
     }
 
     #[test]
