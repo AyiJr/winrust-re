@@ -1538,8 +1538,8 @@ impl StartPanel {
                     None => c.gradient_angle(r, 10.0, 150.0, &[(0.0, raw(0x233352)), (1.0, raw(0x0b0d14))]),
                 }
                 c.clipped(r, |c| {
-                    for (k, &(_, (x, y, w, h))) in d.wins.iter().enumerate() {
-                        let m = Rect::new((r.x + x * r.w).round(), (r.y + y * r.h).round(), (w * r.w).max(8.0).round(), (h * r.h).max(6.0).round());
+                    for (k, &(_, m)) in d.wins.iter().enumerate() {
+                        let m = super::taskview::mini(r, m);
                         super::taskview::draw_mini(c, m, 4.0, 7.0, d.icons.get(k).and_then(Option::as_ref));
                     }
                 });

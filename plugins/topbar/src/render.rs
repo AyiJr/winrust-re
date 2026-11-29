@@ -784,7 +784,12 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             if what == "start" {
                 // `real`: this machine's apps, tabs and account, for a look at home (never for a published picture)
                 let room = ui::start_panel::StartPanel::bar_room(&anchor, scale);
-                let panel = ui::start_panel::StartPanel::new(side, room, crate::start_demo::desks(1), false, |_| {}).typed(&query);
+                // and this machine's desktops, as the bar's Start shows them (its own while Explorer is not running)
+                crate::EXPLORER_UP.store(!find_other("Shell_TrayWnd").is_null(), Relaxed);
+                let (desks, cur) = vdesk::desktops();
+                let mini = vdesk::miniatures_on(&desks, cur, anchor.origin, anchor.screen);
+                let tiles = crate::wins::desk_tiles(&desks, cur, mini);
+                let panel = ui::start_panel::StartPanel::new(side, room, tiles, vdesk::can_add(desks.len()), |_| {}).typed(&query);
                 Box::new(if args.iter().any(|a| a == "recent") { panel.in_state("recent") } else { panel })
             } else {
                 let files = if query.chars().count() < 2 {

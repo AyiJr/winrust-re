@@ -105,7 +105,7 @@ pub fn draw_mini(c: &mut Canvas<'_>, m: Rect, radius: f32, strip: f32, icon: Opt
     c.fill(m, radius, Rgba::css(29, 30, 36, 1.0));
     c.clipped(Rect::new(m.x, m.y, m.w, strip.min(m.h)), |c| c.fill(m, radius, Rgba::css(38, 39, 47, 1.0)));
     if let Some(i) = icon {
-        let k = 16.0f32.min(m.h - strip - 4.0).min(m.w - 6.0).floor();
+        let k = 22.0f32.min(m.h - strip - 4.0).min(m.w - 6.0).floor(); // the design's 22 px, smaller in a small miniature
         if k >= 10.0 {
             c.hicon(i.0, Rect::new((m.cx() - k / 2.0).round(), (m.y + strip + (m.h - strip - k) / 2.0).round(), k, k), 1.0);
         }
@@ -113,8 +113,19 @@ pub fn draw_mini(c: &mut Canvas<'_>, m: Rect, radius: f32, strip: f32, icon: Opt
 }
 
 /// A window's miniature in a desktop's tile.
-fn mini(tile: Rect, (x, y, w, h): (f32, f32, f32, f32)) -> Rect {
-    Rect::new((tile.x + x * tile.w).round(), (tile.y + y * tile.h).round(), (w * tile.w).max(6.0).round(), (h * tile.h).max(4.0).round())
+/// The part of a desktop's tile its windows are drawn in: the design keeps 8 px clear at the sides and the top of a 160 × 90 tile and
+/// stops 12 px above its foot (over the bar's strip), so even a maximized window leaves the desktop's picture showing round it.
+#[must_use]
+pub fn inner(tile: Rect) -> Rect {
+    let (x, top, bottom) = (tile.w * 8.0 / 160.0, tile.h * 8.0 / 90.0, tile.h * 12.0 / 90.0);
+    Rect::new(tile.x + x, tile.y + top, tile.w - 2.0 * x, tile.h - top - bottom)
+}
+
+/// A window's miniature in a desktop's tile, from its rectangle in fractions of the screen.
+#[must_use]
+pub fn mini(tile: Rect, (x, y, w, h): (f32, f32, f32, f32)) -> Rect {
+    let a = inner(tile);
+    Rect::new((a.x + x * a.w).round(), (a.y + y * a.h).round(), (w * a.w).max(6.0).round(), (h * a.h).max(4.0).round())
 }
 
 // the ids of the controls by kind: a stride of 1000 per kind, so a thousand windows still never meet the next kind
@@ -1201,6 +1212,16 @@ mod tests {
 #[cfg(test)]
 mod fit_tests {
     use super::*;
+
+    #[test]
+    fn a_maximized_window_leaves_the_desktops_picture_round_it_as_the_design_draws() {
+        let tile = Rect::new(0.0, 0.0, 160.0, 90.0);
+        let m = mini(tile, (0.0, 0.0, 1.0, 1.0));
+        assert_eq!((m.x, m.y, m.w, m.h), (8.0, 8.0, 144.0, 70.0), "8 clear at the sides and top, 12 at the foot");
+        // the design's Edge on desktop 2 (14, 8, 132 × 68) is a window a little narrower than the screen
+        let e = mini(tile, (6.0 / 144.0, 0.0, 132.0 / 144.0, 68.0 / 70.0));
+        assert_eq!((e.x, e.y, e.w, e.h), (14.0, 8.0, 132.0, 68.0));
+    }
 
     fn desks(n: usize, cur: usize) -> Vec<Desk> {
         (0..n).map(|i| Desk { name: format!("Desktop {}", i + 1), current: i == cur, wallpaper: String::new(), wins: vec![(7, (0.1, 0.1, 0.5, 0.5))], icons: Vec::new(), own_wall: i == 1 }).collect()
