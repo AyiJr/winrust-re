@@ -9,7 +9,7 @@ use winrust_ui::{
 
 use crate::{
     app::*,
-    backend::{MSG_HOTKEY, MSG_TRAY_CMD, MSG_TRAY_SHOW},
+    backend::{MSG_TRAY_CMD, MSG_TRAY_SHOW},
     demo::{self, Fake},
     model::Page,
 };
@@ -261,12 +261,12 @@ fn close_asks_once_then_goes_to_the_tray_or_quits_and_the_tray_commands_work() {
     // from now on a close hides without asking
     let mut cx = Cx::default();
     assert!(!tm.close(&mut cx) && dialogs(&cx).is_empty());
-    // the icon, the hotkey: the window comes back
+    // the icon, or Show in its menu: the window comes back
     let mut cx = Cx::default();
     tm.message(MSG_TRAY_SHOW, 0, 0, &mut cx);
     assert!(fake.log_of().iter().any(|l| l == "window: show"));
     tm.m.hide_window(0);
-    tm.message(MSG_HOTKEY, 0, 0, &mut cx);
+    tm.message(MSG_TRAY_CMD, 1, 0, &mut cx);
     assert_eq!(fake.shown.load(std::sync::atomic::Ordering::Relaxed), 2);
     // the tray menu's Exit quits for real
     tm.message(MSG_TRAY_CMD, 6, 0, &mut cx);

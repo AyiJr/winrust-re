@@ -1,6 +1,7 @@
-//! The tray icon and the hotkey: a hidden window of ours that owns them. A click on the icon, a choice in its menu and the hotkey
-//! come to the main window as messages (`MSG_TRAY_SHOW`, `MSG_TRAY_CMD`, `MSG_HOTKEY`), which `App::message` answers. The menu is
-//! a system one, because the main window may be hidden when it is wanted.
+//! The tray icon: a hidden window of ours that owns it. A click on the icon and a choice in its menu come to the main window as
+//! messages (`MSG_TRAY_SHOW`, `MSG_TRAY_CMD`), which `App::message` answers. The menu is a system one, because the main window may be
+//! hidden when it is wanted. There is no hotkey of its own: Ctrl+Alt+T is the bar's (the Terminal), and Ctrl+Shift+Esc belongs to
+//! Windows (RegisterHotKey refuses it), which starts taskmgr.exe, that is this program (IFEO).
 //!
 //! A [`Tray`] is made only in a real, normal run: a render, a benchmark or a self-test never calls [`Tray::create`] with the icon
 //! (the self-test of the messages makes the window without it, see [`Tray::create`]), so no stray icon ever lands on the user's bar.
@@ -19,20 +20,18 @@ use winapi::{
         shellapi::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW},
         winuser::{
             AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, GetWindowLongPtrW, IMAGE_ICON, LoadImageW,
-            MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterHotKey, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, UnregisterHotKey, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
+            MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
+            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
             GWLP_USERDATA,
         },
     },
 };
 
-use crate::backend::{MSG_HOTKEY, MSG_TRAY_CMD, MSG_TRAY_SHOW, TrayItem};
+use crate::backend::{MSG_TRAY_CMD, MSG_TRAY_SHOW, TrayItem};
 
 pub const HELPER_CLASS: &str = "WinRustTaskMgrTray";
 /// What the shell sends to the helper window about its icon.
 pub const CALLBACK: UINT = WM_APP + 60;
-const MOD_CONTROL_ALT: UINT = 0x0002 | 0x0001; // MOD_CONTROL | MOD_ALT
-const HOTKEY_ID: i32 = 1;
 
 use winrust_common::wide;
 
@@ -55,7 +54,7 @@ pub struct Tray {
 unsafe impl Send for Tray {}
 
 impl Tray {
-    /// The helper window of `main`; with `icon` also the icon in the tray and the hotkey Ctrl+Alt+T. Without it nothing of the
+    /// The helper window of `main`; with `icon` also the icon in the tray. Without it nothing of the
     /// user's desktop is touched: the window only answers the messages it is sent (the self-test sends them).
     pub fn create(main: isize, icon: bool) -> Option<Tray> {
         // SAFETY: a class and a hidden window of ours; the pointer is freed in `Drop`.
@@ -74,13 +73,12 @@ impl Tray {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared as isize);
             if icon {
                 add_icon(hwnd);
-                RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL_ALT, u32::from(b'T'));
             }
             Some(Tray { hwnd, shared, icon })
         }
     }
 
-    /// The window the shell and the hotkey talk to (the self-test sends it their messages by hand).
+    /// The window the shell talks to (the self-test sends it its messages by hand).
     #[must_use]
     pub fn hwnd(&self) -> isize {
         self.hwnd as isize
@@ -110,12 +108,11 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        // SAFETY: our own window, icon and hotkey; the pointer was made in `create`.
+        // SAFETY: our own window and icon; the pointer was made in `create`.
         unsafe {
             if self.icon {
                 let mut nid = base(self.hwnd);
                 Shell_NotifyIconW(NIM_DELETE, &mut nid);
-                UnregisterHotKey(self.hwnd, HOTKEY_ID);
             }
             DestroyWindow(self.hwnd);
             drop(Box::from_raw(self.shared));
@@ -223,7 +220,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) ->
                 }
                 _ => {}
             },
-            WM_HOTKEY if wp as i32 == HOTKEY_ID => tell(MSG_HOTKEY, 0),
             WM_DESTROY => {}
             m if m == s.created && s.icon => add_icon(hwnd),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),

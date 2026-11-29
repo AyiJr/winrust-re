@@ -251,7 +251,7 @@ impl App for Tm {
                 }
                 cx.wake_in(if self.hidden_start { 5000 } else { 1000 });
             }
-            MSG_TRAY_SHOW | MSG_HOTKEY => self.show_window(cx),
+            MSG_TRAY_SHOW => self.show_window(cx),
             MSG_TRAY_CMD => {
                 let act = match wp {
                     1 => Act::ShowWindow,

@@ -1,5 +1,5 @@
 //! What the Task Manager asks of the machine, and what it asks of Windows around its window: reading the system, ending processes,
-//! changing priorities and services and startup entries, the tray icon, the hotkey, the settings file. The window talks to a
+//! changing priorities and services and startup entries, the tray icon, the settings file. The window talks to a
 //! [`Machine`], so a render, a benchmark, a self-test and a test run it on a fake that touches nothing; only [`Real`] ever reads
 //! this computer or changes it.
 use std::sync::Mutex;
@@ -27,14 +27,12 @@ impl TrayItem {
     }
 }
 
-/// Messages the app's helper windows (the tray's, the hotkey's) post to the main one: `App::message` gets them.
+/// Messages the app's helper window (the tray's) posts to the main one: `App::message` gets them.
 pub const MSG_START: u32 = 0x8000 + 1;
 /// The tray icon was clicked: show the window.
 pub const MSG_TRAY_SHOW: u32 = 0x8000 + 2;
 /// An item of the tray menu was chosen: `wp` is its `code`.
 pub const MSG_TRAY_CMD: u32 = 0x8000 + 3;
-/// The hotkey (Ctrl+Alt+T): show the window.
-pub const MSG_HOTKEY: u32 = 0x8000 + 4;
 
 pub trait Machine: Send + Sync {
     // ---- what this computer is doing
@@ -77,7 +75,7 @@ pub trait Machine: Send + Sync {
     fn window_hidden(&self, hwnd: isize) -> bool;
     fn show_window(&self, hwnd: isize);
     fn hide_window(&self, hwnd: isize);
-    /// The tray icon, with the hotkey: only a program that lives in the tray makes them.
+    /// The tray icon: only a program that lives in the tray makes it.
     fn tray_add(&self, hwnd: isize);
     fn tray_menu(&self, items: Vec<TrayItem>);
     fn tray_balloon(&self, msg: &str);
@@ -214,7 +212,7 @@ impl Machine for Real {
         }
     }
     fn tray_remove(&self) {
-        // dropping it takes the icon and the hotkey away
+        // dropping it takes the icon away
         self.tray.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     }
 }
