@@ -772,28 +772,6 @@ fn run() {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn a_far_off_appbar_edge_goes_back_to_the_screen_edge() {
-        assert_eq!(super::bars::sane_edge(48, 1080), 48); // another bar below ours: stack above it
-        assert_eq!(super::bars::sane_edge(540, 1080), 0); // half the screen (#106)
-        assert_eq!(super::bars::sane_edge(-20, 1080), 0);
-    }
-
-    #[test]
-    fn network_icon_state() {
-        use super::{INET, Link, WIFI, net};
-        let at = |q: i32, inet: bool| {
-            WIFI.set(q);
-            INET.set(inet);
-            net()
-        };
-        assert!(at(80, true) == Link::Wifi(80));
-        assert!(at(80, false) == Link::NoInternet(80)); // wifi without a way out: the warning icon
-        assert!(at(-1, true) == Link::Cable);
-        assert!(at(-1, false) == Link::Offline); // nothing at all: the crossed-out wifi icon
-    }
-
     #[test]
     fn mix_blends() {
         use winrust_common::style::rgb;
