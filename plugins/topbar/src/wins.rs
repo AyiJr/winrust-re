@@ -199,18 +199,35 @@ pub(crate) unsafe fn taskview_toggle() {
     });
 }
 
+thread_local! {
+    /// The icons of the other desktops' windows, by window: Start shows them every time it opens, and an icon is a shell lookup.
+    static DESK_ICONS: RefCell<HashMap<isize, Rc<OwnedIcon>>> = RefCell::new(HashMap::new());
+}
+
 /// The tiles of the desktops for Task view and Start: their names and wallpapers, the windows on each (`mini`, from
 /// `vdesk::miniatures_on`) and, for every window that is not shown live (the other desktops'), its app's icon.
 pub(crate) unsafe fn desk_tiles(desks: &[vdesk::Desktop], cur: usize, mini: crate::desks::Tiles) -> Vec<Desk> {
-    desks
+    let mut used: Vec<isize> = Vec::new();
+    let list = desks
         .iter()
         .zip(mini)
         .enumerate()
         .map(|(i, (d, wins))| {
-            let icons = wins.iter().map(|&(w, _)| (i != cur && w != 0 && IsWindow(w as HWND) != 0).then(|| Rc::new(OwnedIcon(wicon(card_icon(w as HWND)))))).collect();
+            let icons = wins
+                .iter()
+                .map(|&(w, _)| {
+                    (i != cur && w != 0 && IsWindow(w as HWND) != 0).then(|| {
+                        used.push(w);
+                        // SAFETY: the window was just seen to exist; the copy belongs to the cache.
+                        DESK_ICONS.with_borrow_mut(|c| Rc::clone(c.entry(w).or_insert_with(|| unsafe { Rc::new(OwnedIcon(wicon(card_icon(w as HWND)))) })))
+                    })
+                })
+                .collect();
             Desk { name: d.name.clone(), current: i == cur, wallpaper: d.wallpaper.clone(), wins, icons }
         })
-        .collect()
+        .collect();
+    DESK_ICONS.with_borrow_mut(|c| c.retain(|w, _| used.contains(w))); // the windows that have come back or closed let theirs go
+    list
 }
 
 /// Task view changed what is on the desktops (a window dropped on another one, a desktop deleted): after a moment it is laid out

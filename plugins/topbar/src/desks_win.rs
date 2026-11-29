@@ -285,6 +285,11 @@ unsafe fn announce_desk() {
 /// Goes to desktop `to`.
 pub(crate) unsafe fn switch(to: usize) -> bool {
     sync();
+    go_to(to)
+}
+
+/// [`switch`] once the model knows what is on the screen.
+unsafe fn go_to(to: usize) -> bool {
     let Some(plan) = with(|m| m.switch(to, now_ms())) else { return false };
     carry(plan);
     changed();
@@ -310,7 +315,7 @@ pub(crate) unsafe fn create_and_go() -> bool {
 pub(crate) unsafe fn remove(i: usize) -> bool {
     sync();
     let was = with(|m| m.cur);
-    let Some(plan) = with(|m| m.delete(i)) else { return false };
+    let Some(plan) = with(|m| m.delete(i, now_ms())) else { return false };
     carry(plan);
     changed();
     if was == i {
@@ -361,7 +366,11 @@ pub(crate) unsafe fn move_to_new(w: HWND) -> bool {
 /// Win+Ctrl+Shift+Left/Right: the window in front goes to the next desktop that way, and the user with it (it stays on the screen
 /// the whole time and keeps the focus).
 unsafe fn take_along(dir: i32) -> bool {
-    let fg = GetForegroundWindow();
+    take_along_window(GetForegroundWindow(), dir)
+}
+
+/// [`take_along`] for window `fg`.
+pub(crate) unsafe fn take_along_window(fg: HWND, dir: i32) -> bool {
     sync();
     let (cur, n) = with(|m| (m.cur as i32, m.desks.len() as i32));
     let to = cur + dir;
@@ -369,7 +378,8 @@ unsafe fn take_along(dir: i32) -> bool {
         return false;
     }
     let id = with(|m| m.carry_along(fg as isize, to as usize));
-    if !switch(to as usize) {
+    // not `switch`: its look at the screen would see the window on the screen and bring it back to the desktop being left
+    if !go_to(to as usize) {
         return false;
     }
     if id.is_some() {

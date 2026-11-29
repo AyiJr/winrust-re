@@ -344,6 +344,16 @@ unsafe fn live(wins: &[(String, isize)]) {
     assert_eq!(visible(&managed), 1);
     assert!(IsWindowVisible(h("owned")) != 0);
 
+    // Win+Ctrl+Shift+Left with 'normal' in front: it comes along to desktop 1 and never leaves the screen
+    assert!(desks_win::take_along_window(h("normal"), -1));
+    settle();
+    println!("live: 'normal' taken along to desktop 1: visible {}, on desktop {:?}, {} managed visible", IsWindowVisible(h("normal")), desks_win::desk_of(h("normal")), visible(&managed));
+    assert_eq!(desks_win::desk_of(h("normal")), Some(0));
+    assert_eq!(visible(&managed), managed.len(), "desktop 1's windows are back, 'normal' with them");
+    assert!(desks_win::switch(1));
+    settle();
+    assert_eq!(visible(&managed), 0, "desktop 2 is empty now");
+
     // the bar dies here: what `--restore` (or the next start) does brings every hidden window back
     let shown = desks_safe::restore_all();
     settle();

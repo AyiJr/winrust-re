@@ -15,8 +15,9 @@ pub(crate) type Tiles = Vec<Vec<(isize, (f32, f32, f32, f32))>>;
 /// As many desktops as the row of tiles in Task view and Start has room for.
 pub(crate) const MAX: usize = 8;
 
-/// How long a window the bar hid may still be seen on the screen before it counts as shown again by its app: the hide is
-/// asynchronous (a busy window's thread carries it out when it gets to it), and a window seen in that time is not "back".
+/// How long a window the bar hid may still be seen on the screen before it counts as shown again by its app, and how long one it
+/// showed may still be missing before it counts as hidden by its app: hiding and showing are asynchronous (a busy window's thread
+/// carries them out when it gets to it).
 pub(crate) const HIDE_GRACE_MS: u64 = 5000;
 
 /// Who a window is: its handle, and what tells a handle given out again to a new window apart from it.
@@ -54,6 +55,8 @@ pub(crate) struct Win {
     pub owned: Vec<WinId>,
     /// Its own app hid it (a window gone to the tray): the bar neither hides nor shows it, and no desktop's picture has it.
     pub away: bool,
+    /// When the bar last showed it again (ms).
+    pub back: Option<u64>,
 }
 
 /// What Windows shows of a window now, for [`Model::seen`].
@@ -246,6 +249,7 @@ impl Model {
                 w.hidden = Some(now);
             } else if w.desk == to_id && w.hidden.is_some() {
                 w.hidden = None;
+                w.back = Some(now);
             }
         }
         self.cur = to;
@@ -300,6 +304,7 @@ impl Model {
             plan.show.push(w.id);
             plan.focus = Some(w.id);
             w.hidden = None;
+            w.back = Some(now);
         }
         w.desk = to_id;
         if plan.hide.len() == 1 {
@@ -323,7 +328,7 @@ impl Model {
     /// Deletes desktop `i`; its windows go to the desktop before it (the next one for the first). When it was the current one,
     /// the neighbour becomes current: its windows come back, and the deleted desktop's, which are on the screen, stay there.
     /// None for the last desktop.
-    pub(crate) fn delete(&mut self, i: usize) -> Option<Plan> {
+    pub(crate) fn delete(&mut self, i: usize, now: u64) -> Option<Plan> {
         if self.desks.len() < 2 || i >= self.desks.len() {
             return None;
         }
@@ -335,14 +340,16 @@ impl Model {
         if gone == cur_id {
             plan.show = self.hidden_on(near_id);
             plan.focus = self.focus_of(gone).or_else(|| self.focus_of(near_id));
-            for w in self.wins.iter_mut().filter(|w| w.desk == near_id) {
+            for w in self.wins.iter_mut().filter(|w| w.desk == near_id && w.hidden.is_some()) {
                 w.hidden = None;
+                w.back = Some(now);
             }
         } else if near_id == cur_id {
             // the deleted desktop's windows join the one on the screen
             plan.show = self.hidden_on(gone);
-            for w in self.wins.iter_mut().filter(|w| w.desk == gone) {
+            for w in self.wins.iter_mut().filter(|w| w.desk == gone && w.hidden.is_some()) {
                 w.hidden = None;
+                w.back = Some(now);
             }
         }
         for w in self.wins.iter_mut().filter(|w| w.desk == gone) {
@@ -381,11 +388,12 @@ impl Model {
                     w.away = false;
                     front.push(w);
                 }
-                None => front.push(Win { id: s.id, desk: cur, frame: s.frame, iconic: s.iconic, hidden: None, owned: Vec::new(), away: false }),
+                None => front.push(Win { id: s.id, desk: cur, frame: s.frame, iconic: s.iconic, hidden: None, owned: Vec::new(), away: false, back: None }),
             }
         }
-        // a window of this desktop that is not on the screen and was not hidden by the bar was hidden by its app
-        for w in self.wins.iter_mut().filter(|w| w.desk == cur && w.hidden.is_none()) {
+        // a window of this desktop that is not on the screen and was not hidden by the bar was hidden by its app (one the bar has
+        // just shown may not be on the screen yet)
+        for w in self.wins.iter_mut().filter(|w| w.desk == cur && w.hidden.is_none() && w.back.is_none_or(|t| now.saturating_sub(t) >= HIDE_GRACE_MS)) {
             w.away = true;
         }
         self.wins.extend(front);
@@ -520,6 +528,17 @@ mod tests {
     }
 
     #[test]
+    fn a_window_the_bar_has_just_shown_is_not_taken_for_one_its_app_hid() {
+        let mut m = three();
+        m.switch(1, 30_000);
+        m.switch(0, 40_000); // 1 and 2 are on their way back
+        m.seen(40_030, &seen(&[]), |_| true);
+        assert_eq!(m.on(0).len(), 2, "not on the screen yet, but not away");
+        m.seen(40_000 + HIDE_GRACE_MS, &seen(&[1]), |_| true);
+        assert_eq!(m.on(0).len(), 1, "2 never came: its app hid it");
+    }
+
+    #[test]
     fn closed_windows_are_forgotten_and_a_handle_given_out_again_is_a_new_window() {
         let mut m = three();
         m.switch(1, 30_000);
@@ -569,7 +588,7 @@ mod tests {
         // the current one: the one before it becomes current, its windows come back, the deleted one's stay
         let mut m = three();
         m.switch(1, 30_000);
-        let p = m.delete(1).unwrap();
+        let p = m.delete(1, 30_000).unwrap();
         assert_eq!(p.show, vec![id(1), id(2)]);
         assert_eq!(p.focus, Some(id(3)), "the window in use stays in use");
         assert_eq!((m.desks.len(), m.cur), (2, 0));
@@ -577,20 +596,20 @@ mod tests {
         assert!(m.hidden().is_empty());
         // another one next to the current one: its windows come here
         let mut m = three();
-        let p = m.delete(1).unwrap();
+        let p = m.delete(1, 30_000).unwrap();
         assert_eq!(p.show, vec![id(3)]);
         assert_eq!(m.cur, 0);
         // the first: its windows go to the next one, which is hidden, and stay hidden
         let mut m = three();
         m.switch(2, 30_000);
-        let p = m.delete(0).unwrap();
+        let p = m.delete(0, 30_000).unwrap();
         assert!(p.show.is_empty());
         assert_eq!(m.desk_of(1), Some(0));
         assert_eq!(m.cur, 1, "the current desktop is still the same one");
         assert_eq!(m.on(0).len(), 3);
         // the last one cannot go
         let mut m = Model::default();
-        assert!(m.delete(0).is_none());
+        assert!(m.delete(0, 0).is_none());
     }
 
     #[test]
