@@ -213,9 +213,19 @@ impl Flow {
         self.follow = true;
     }
 
-    /// The line the output of a block starts at, clamped to what the terminal still keeps.
-    fn start_of(term: &Term, b: &crate::vt::blocks::Block) -> u64 {
-        b.output.unwrap_or(0).max(term.first_line())
+    /// The line the output of a block starts at (after the last clear of the screen it made, or at the top of the screen a full-screen
+    /// program drew on), clamped to what the terminal still keeps. A block that cleared its screen starts at the first line it wrote
+    /// after that, not at the blank rows the clear left above the cursor (`upto`: no later than that line).
+    fn start_of(term: &Term, b: &crate::vt::blocks::Block, upto: u64) -> u64 {
+        let start = b.output_lines().map_or(0, |r| r.start).max(term.first_line());
+        if b.wiped.is_some() && b.screen.is_none() {
+            let mut at = start;
+            while at < upto && blank(term, at) {
+                at += 1;
+            }
+            return at;
+        }
+        start
     }
 
     /// The marks were read into `blocks`: blocks that began get their meta, blocks that ended get what is known at their end.
@@ -237,7 +247,7 @@ impl Flow {
             if b.end.is_some() && !m.done {
                 m.done = true;
                 ch.finished = true;
-                let (start, end) = (Self::start_of(term, b), b.end.unwrap_or(0));
+                let (start, end) = (Self::start_of(term, b, b.end.unwrap_or(0)), b.end.unwrap_or(0));
                 let end = trimmed(term, start, end.max(start));
                 m.warns = (start..end).filter(|l| term.line_text(*l).is_some_and(|t| t.trim_start().starts_with("warning"))).count();
                 let exit = if m.cancelled { None } else { b.exit };
@@ -272,23 +282,32 @@ impl Flow {
     }
 
     /// The blocks as they are shown, the oldest first. `home` is the user's folder, written `~`. `takeover`: the running block has
-    /// the keys (a program that is used by typing to it), so its output runs down to the cursor's line, blank or not, and the cursor
-    /// is shown in it.
+    /// the keys (a program that is used by typing to it), so its output runs down to the cursor's line (where the program waits for
+    /// what is typed) or to the last line it wrote, whichever is lower, and the cursor is shown in it. The screen's untouched rows
+    /// under both are never part of it.
     #[must_use]
     pub fn rows(&self, blocks: &Blocks, term: &Term, home: &str, takeover: bool) -> Vec<Row> {
         let mut out: Vec<Row> = Vec::new();
         let (cr, cc) = term.grid().cursor();
         let cursor_line = term.end_line().saturating_sub(term.grid().rows() as u64) + cr as u64;
         let live_end = (cursor_line + 1).min(term.end_line());
-        for b in blocks.list() {
-            let Some(start) = b.output.map(|_| Self::start_of(term, b)) else { continue };
+        // a full-screen program drew over the rows of the screen it found: the blocks before it keep only the lines above that screen
+        let mut cuts = vec![u64::MAX; blocks.list().len()];
+        let mut cut = u64::MAX;
+        for (i, b) in blocks.list().iter().enumerate().rev() {
+            cuts[i] = cut;
+            cut = cut.min(b.screen.unwrap_or(u64::MAX));
+        }
+        for (b, cut) in blocks.list().iter().zip(cuts) {
+            let running = b.running();
+            let live = running && takeover;
+            let Some(start) = b.output.map(|_| Self::start_of(term, b, if live { cursor_line } else { b.end.unwrap_or(live_end) })) else { continue };
             if b.prompt < self.hidden_before {
                 continue;
             }
             let Some(m) = self.meta.get(&b.prompt) else { continue };
-            let running = b.running();
-            let live = running && takeover;
-            let end = if live { live_end.max(start) } else { trimmed(term, start, b.end.unwrap_or(live_end).max(start)) };
+            let end = if live { live_end.max(trimmed(term, start, term.end_line())).max(start) } else { trimmed(term, start, b.end.unwrap_or(live_end).max(start)) };
+            let end = end.min(cut.max(start));
             let state = if running {
                 State::Running
             } else {

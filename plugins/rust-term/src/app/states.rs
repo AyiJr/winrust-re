@@ -12,9 +12,9 @@ use super::events::Hook;
 use super::model::Terminal;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 30] = [
+pub const STATES: [&str; 31] = [
     "welcome", "blocks", "selected", "running", "completion", "ghost", "search", "long", "interactive", "tui", "colors", "ended", "failed", "profiles", "many-tabs", "light", "large-text", "wsl", "cmd", "menu", "help", "split",
-    "split-live", "find", "find-none", "find-live", "palette", "palette-search", "settings", "welcome-wsl",
+    "split-live", "find", "find-none", "find-live", "palette", "palette-search", "settings", "welcome-wsl", "ssh",
 ];
 
 const BEL: &str = "\x07";
@@ -83,6 +83,22 @@ fn type_and_run(t: &mut Terminal, fake: &Fake, r: &Ran<'_>) {
     fake.feed(0, format!("{}{}", r.out, done(r.code)).as_bytes());
     t.output_all(&mut cx);
     fake.tick(1_000);
+}
+
+/// What a login to an Ubuntu server writes, as the pseudo console passes it on for Windows' `ssh`: lines ended with CR LF, blank lines
+/// drawn as jumps of the cursor (`row` is the screen row the first line is on: the jumps go to rows of the screen), the cursor hidden
+/// while it draws, the window's title, bracketed paste turned on, and the remote prompt with the cursor after it. Sixteen lines; the
+/// host and the addresses are made up.
+#[must_use]
+pub fn ssh_login(row: usize) -> String {
+    let mut s = String::from("Welcome to Ubuntu 24.04.5 LTS (GNU/Linux 6.8.0-49-generic x86_64)\r\n\x1b[?25l\r\n");
+    s += " * Documentation:  https://help.ubuntu.com\r\n * Management:     https://landscape.canonical.com\r\n * Support:        https://ubuntu.com/pro";
+    s += &format!("\x1b[{};1H System information as of Sat Nov 28 09:14:02 UTC 2026", row + 7);
+    s += &format!("\x1b[{};1H  System load:  0.08              Processes:             112\r\n", row + 9);
+    s += "  Usage of /:   23.4% of 24.05GB  Users logged in:       0\r\n  Memory usage: 31%               IPv4 address for eth0: 192.0.2.10\r\n";
+    s += "  Swap usage:   0%\r\n\r\n*** System restart required ***\r\nLast login: Fri Nov 27 21:40:11 2026 from 198.51.100.7\r\n";
+    s += "\x1b[?25h\x1b]0;root@example: ~\x07\x1b[?2004hroot@example:~# ";
+    s
 }
 
 fn git_status() -> String {
@@ -229,6 +245,24 @@ pub fn build(state: &str) -> Terminal {
                 t.submit("python", &mut cx);
                 f.feed(0, echo("python").as_bytes());
                 f.feed(0, "Python 3.12.1 (tags/v3.12.1) [MSC v.1937 64 bit (AMD64)] on win32\r\nType \"help\", \"copyright\", \"credits\" or \"license\" for more information.\r\n>>> print(sum(range(10)))\r\n45\r\n>>> ".as_bytes());
+                t.output_all(&mut cx);
+            }));
+        }
+        "ssh" => {
+            // an ssh session that waits at its remote prompt: the block ends at the prompt, where the cursor is and what is typed goes
+            t.open_tab(None, Some(PathBuf::from(REPO)), &mut cx);
+            t.script = Some(Box::new(move |t| {
+                type_and_run(t, &f, &Ran { cwd: REPO, cmd: "git status", out: &git_status(), code: 0, ms: 120, at: "17:21" });
+                let mut cx = Cx::default();
+                f.feed(0, prompt(REPO).as_bytes());
+                t.output_all(&mut cx);
+                *f.time.lock().unwrap_or_else(|e| e.into_inner()) = "17:23".into();
+                t.submit("ssh root@example.com", &mut cx);
+                f.feed(0, echo("ssh root@example.com").as_bytes());
+                t.output_all(&mut cx);
+                let row = t.tab().map_or(0, |p| p.term.lock().unwrap_or_else(|e| e.into_inner()).grid().cursor().0);
+                f.feed(0, ssh_login(row).as_bytes());
+                f.feed(0, b"uptime\r\n 09:14:31 up 12 days,  3:02,  1 user,  load average: 0.08, 0.05, 0.01\r\nroot@example:~# ");
                 t.output_all(&mut cx);
             }));
         }

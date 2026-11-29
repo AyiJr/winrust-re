@@ -41,7 +41,7 @@ impl T {
         me
     }
 
-    fn grid(&mut self, cols: u16, rows: u16) {
+    pub(super) fn grid(&mut self, cols: u16, rows: u16) {
         self.t.fit(cols, rows);
         self.t.geo.cell = CELL;
         self.t.geo.view = Rect::new(ORIGIN.0, ORIGIN.1, f32::from(cols) * CELL.0, f32::from(rows) * CELL.1);
