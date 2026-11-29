@@ -310,7 +310,7 @@ fn steam_libraries() -> Vec<PathBuf> {
     libs.into_iter().map(|l| l.join(r"steamapps\common")).collect()
 }
 
-/// `"path"		"D:\\SteamLibrary"` lines of libraryfolders.vdf (backslashes are escaped there).
+/// `"path"\t\t"D:\\SteamLibrary"` lines of libraryfolders.vdf (backslashes are escaped there).
 fn parse_vdf_paths(vdf: &str) -> Vec<String> {
     vdf.lines()
         .filter_map(|l| {
@@ -353,7 +353,7 @@ fn strip_block(text: &str) -> String {
 
 fn plan(g: Group) {
     println!("{}", t!("Пробный запуск: ничего не изменяется. Добавьте --apply (нужны права администратора), чтобы применить, или --undo, чтобы откатить.\n", "Dry run: nothing is changed. Add --apply (admin) to do it, --undo to revert.\n", ja: "ドライ ラン: 何も変更されません。--apply (管理者) で適用、--undo で元に戻します。\n", pt: "Simulação: nada é alterado. Adicione --apply (admin) para aplicar ou --undo para reverter.\n", zh: "试运行：不会更改任何内容。加上 --apply（管理员）即可应用，--undo 则回滚。\n"));
-    let (svcs, regs): (Vec<(&str, &str)>, Vec<(&str, &str, u32, &str)>) = match g {
+    let (svcs, regs) = match g {
         Group::Base => (services(), regs()),
         Group::Updaters => (upd_services(), vec![]),
         Group::Ntfs => (vec![], ntfs_regs()),
