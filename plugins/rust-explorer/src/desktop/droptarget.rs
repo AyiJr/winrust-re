@@ -1,0 +1,125 @@
+//! The desktop's drop target: files dragged onto it, or onto one of its folder icons.
+
+use std::{ffi::c_void, path::PathBuf};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::WindowsAndMessaging::*}};
+
+use crate::sh::{Op, fileop, hdrop_paths};
+
+#[implement(IDropTarget)]
+struct DropT { main: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize> }
+
+/// Same drive moves, another drive copies, Ctrl forces a copy, like Explorer.
+fn copies(k: MODIFIERKEYS_FLAGS, from: Option<&PathBuf>, to: &std::path::Path) -> bool {
+    k.0 & 8 != 0 || from.and_then(|p| p.components().next()) != to.components().next() // 8 = MK_CONTROL
+}
+
+/// What a drop onto `to` really has to do: nothing for a folder onto itself, or a move into the folder it is in.
+pub(super) fn to_do(paths: Vec<PathBuf>, to: &std::path::Path, copy: bool) -> Vec<PathBuf> {
+    paths.into_iter().filter(|p| p != to && (copy || p.parent() != Some(to))).collect()
+}
+
+impl DropT {
+    /// The folder a drop at screen point `pt` goes into, lighting what the pointer is over (#187): a folder icon,
+    /// else the folder the desktop shows.
+    fn target(&self, pt: &POINTL) -> Option<PathBuf> {
+        use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
+        let mut p = POINT { x: pt.x, y: pt.y };
+        let list = super::ST.with_borrow(|st| st.list);
+        unsafe { ScreenToClient(list, &mut p) };
+        let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
+        ht.pt = p;
+        let i = super::put(list, super::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| r.dir && !r.hdr).map(|r| st.dir.join(&r.name)));
+        // a folder that is being dragged is no target for itself
+        let row = row.filter(|t| !self.dragged.borrow().contains(t));
+        self.light(if row.is_some() { i } else { -1 });
+        if super::in_zip() { return None; } // nothing can be dropped into an archive
+        Some(row.unwrap_or_else(super::cur_dir))
+    }
+
+    fn light(&self, i: isize) {
+        let old = self.lit.replace(i);
+        if old == i { return; }
+        let list = super::ST.with_borrow(|st| st.list);
+        for (row, state) in [(old, 0), (i, super::LVIS_DROPHILITED)] {
+            if row < 0 { continue; }
+            let mut it: super::LVITEMW = unsafe { std::mem::zeroed() };
+            it.stateMask = super::LVIS_DROPHILITED;
+            it.state = state;
+            super::put(list, super::LVM_SETITEMSTATE, row as usize, &it as *const _ as isize);
+            super::put(list, super::LVM_REDRAWITEMS, row as usize, row);
+        }
+    }
+
+    unsafe fn offer(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) {
+        let to = self.target(pt);
+        unsafe {
+            *e = match to {
+                None => DROPEFFECT_NONE,
+                Some(to) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
+                Some(_) => DROPEFFECT_MOVE,
+            }
+        };
+    }
+}
+
+impl IDropTarget_Impl for DropT_Impl {
+    fn DragEnter(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        *self.dragged.borrow_mut() = o.ok().and_then(hdrop_paths).unwrap_or_default();
+        unsafe { self.offer(k, pt, e) };
+        Ok(())
+    }
+    fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        unsafe { self.offer(k, pt, e) };
+        Ok(())
+    }
+    fn DragLeave(&self) -> Result<()> {
+        self.light(-1);
+        Ok(())
+    }
+    fn Drop(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        let to = self.target(pt);
+        self.light(-1);
+        if super::desk::dragging() {
+            // desktop icons dropped back on the desktop: a move of the icons, not of the files (the dragger finishes it)
+            super::desk::dropped_here((pt.x, pt.y));
+            unsafe { *e = DROPEFFECT_NONE };
+            return Ok(());
+        }
+        let Some(to) = to else { // nothing can be dropped into an archive here
+            unsafe { *e = DROPEFFECT_NONE };
+            return Ok(());
+        };
+        let paths = hdrop_paths(o.ok()?)?;
+        if super::desk() { super::desk::want_near((pt.x, pt.y)); } // the new icons appear at the drop point, on whichever monitor
+        let copy = copies(k, paths.first(), &to);
+        let paths = to_do(paths, &to, copy);
+        if paths.is_empty() {
+            unsafe { *e = DROPEFFECT_NONE };
+            return Ok(());
+        }
+        unsafe { *e = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } };
+        let _ = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
+        unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
+        Ok(())
+    }
+}
+
+pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
+    let t: IDropTarget = DropT { main, dragged: Default::default(), lit: std::cell::Cell::new(-1) }.into();
+    unsafe { RegisterDragDrop(HWND(list), &t) }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_drop_that_changes_nothing_is_skipped() {
+        let p = |s: &str| PathBuf::from(s);
+        let to = p(r"C:\a");
+        let list = || vec![p(r"C:\a"), p(r"C:\a\x.txt"), p(r"C:\b\y.txt")];
+        assert_eq!(super::to_do(list(), &to, false), [p(r"C:\b\y.txt")]);
+        assert_eq!(super::to_do(list(), &to, true), [p(r"C:\a\x.txt"), p(r"C:\b\y.txt")]); // Ctrl: a copy next to it
+    }
+}

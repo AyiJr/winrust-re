@@ -1,7 +1,7 @@
 //! The folder's own menu, painted in the window's palette (glyph, label, check mark, submenus) instead of the grey system one.
 //! Each owner-drawn item starts with an MSAAMENUINFO, so screen readers still read its label.
 #![allow(unsafe_op_in_unsafe_fn)]
-use crate::ui::{fill, font, pal, sc, text, ui_face};
+use super::gdi::{fill, font, pal, sc, text, ui_face};
 use std::cell::RefCell;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::*, WindowsAndMessaging::*}};
 

@@ -20,7 +20,7 @@ pub mod thumbcache;
 #[cfg(test)]
 mod tests;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{env, fs, path::PathBuf, sync::Arc};
 
 use winrust_ui::{
     core::place_path,
@@ -29,6 +29,26 @@ use winrust_ui::{
 
 use backend::Real;
 use model::Fm;
+use windows_sys::Win32::Foundation::RECT;
+
+/// Where the file manager window was when it last closed: %APPDATA%\rust-explorer\window.txt, `max|normal left top right bottom`
+/// (the restored rectangle, so un-maximizing goes back to the size it had).
+fn place_file() -> PathBuf {
+    PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\window.txt")
+}
+fn parse_place(s: &str) -> Option<(bool, RECT)> {
+    let mut it = s.split_whitespace();
+    let max = match it.next()? { "max" => true, "normal" => false, _ => return None };
+    let n: Vec<i32> = it.map(str::parse).collect::<Result<_, _>>().ok()?;
+    let [left, top, right, bottom] = n[..] else { return None };
+    (right - left >= 200 && bottom - top >= 150).then_some((max, RECT { left, top, right, bottom })) // junk or a collapsed window: default size
+}
+/// The saved place, if it is still on a monitor (one may have been unplugged since).
+fn saved_place() -> Option<(bool, RECT)> {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let (max, r) = parse_place(&fs::read_to_string(place_file()).ok()?)?;
+    (!unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_null()).then_some((max, r))
+}
 
 /// Where the window was when it last closed was `%APPDATA%\rust-explorer\window.txt`; the window host keeps its place in its own file.
 /// The old one is read once, so the first start with the new window opens where the last one was.
@@ -36,7 +56,7 @@ fn migrate_place(to: &std::path::Path) {
     if to.exists() {
         return;
     }
-    let Some((max, r)) = crate::saved_place() else { return };
+    let Some((max, r)) = saved_place() else { return };
     if let Some(d) = to.parent() {
         let _ = std::fs::create_dir_all(d);
     }
