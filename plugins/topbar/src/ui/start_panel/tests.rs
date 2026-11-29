@@ -1,0 +1,542 @@
+use super::*;
+use crate::start_demo as demo;
+
+fn panel() -> StartPanel {
+    let mut p = StartPanel::with_data(demo::data("default", 3), Side::Bottom, 56.0);
+    p.fit((1440.0, 900.0));
+    p
+}
+
+fn cell_named(p: &StartPanel, name: &str) -> usize {
+    p.cells
+        .iter()
+        .position(|c| match c {
+            Cell::App(a) => a.name == name,
+            Cell::Folder { name: n, .. } => n == name,
+        })
+        .unwrap_or_else(|| panic!("no cell called {name}"))
+}
+
+fn middle(r: Rect) -> (f32, f32) {
+    (r.cx(), r.cy())
+}
+
+/// Presses the left button at a point the way the frame does: the click, then the first `drag` at the same point.
+fn press(p: &mut StartPanel, (x, y): (f32, f32)) -> Cx {
+    let mut cx = Cx { pointer: Some((x, y)), ..Cx::default() };
+    let id = p.hit(x, y).expect("something is there");
+    p.click(id, Button::Left, &mut cx);
+    p.drag(id, x, y);
+    cx
+}
+
+fn click(p: &mut StartPanel, at: (f32, f32)) -> Cx {
+    let mut cx = press(p, at);
+    p.released(0, &mut cx);
+    cx
+}
+
+fn right_click(p: &mut StartPanel, (x, y): (f32, f32)) {
+    let mut cx = Cx { pointer: Some((x, y)), ..Cx::default() };
+    let id = p.hit(x, y).expect("something is there");
+    p.click(id, Button::Right, &mut cx);
+}
+
+fn type_in(p: &mut StartPanel, text: &str) {
+    let mut cx = Cx::default();
+    text.chars().for_each(|ch| p.text(ch, &mut cx));
+}
+
+/// Chooses the row of the open menu that carries this icon.
+fn choose(p: &mut StartPanel, icon: &str) -> Cx {
+    let rows = p.menu_rows();
+    let i = p.menu.as_ref().expect("a menu is open").rows.iter().position(|r| matches!(r, MenuRow::Item { icon: d, .. } if *d == icon)).expect("the menu has that row");
+    click(p, middle(rows[i].1))
+}
+
+#[test]
+fn everything_stands_where_the_design_has_it_on_its_own_screen() {
+    let l = Lay::new((1440.0, 900.0), Side::Bottom, 56.0, true);
+    assert_eq!((l.area.w, l.area.h, l.cx), (1440.0, 844.0, 720.0));
+    assert_eq!((l.cols, l.rows, l.desks, l.shelf, l.top), (8, 3, true, true, 28.0));
+    let f = l.field();
+    assert_eq!((f.x, f.y, f.w, f.h), (400.0, 170.0, 640.0, 56.0)); // 28 + the desktops' 114 + 28
+    let t = l.tabs_row();
+    assert_eq!((t.x, t.y, t.w, t.h), (272.0, 238.0, 896.0, 44.0));
+    let g = l.grid();
+    assert_eq!((g.x, g.y, g.w, g.h), (272.0, 298.0, 896.0, 336.0));
+    assert_eq!(l.under_grid(false), 646.0); // "Recent": its head of 24, then the cards at 680
+    let foot = l.foot();
+    assert_eq!((foot.x, foot.y, foot.w, foot.h), (300.0, 780.0, 840.0, 48.0)); // `left: 300px; right: 300px; bottom: 16px`
+    let (a, b, c) = (l.cell(0, 0.0), l.cell(1, 0.0), l.cell(8, 0.0));
+    assert_eq!((a.x, a.y, a.w, a.h), (272.0, 298.0, 112.0, 112.0));
+    assert_eq!((b.x - a.x, c.y - a.y), (112.0, 112.0));
+    assert_eq!(l.cell(24, 0.0).x - a.x, 896.0); // the next page is one grid to the right
+    assert_eq!(l.cell(24, 1.0).x, a.x);
+}
+
+#[test]
+fn a_lower_or_narrower_screen_gives_up_what_does_not_fit() {
+    let l = Lay::new((1366.0, 768.0), Side::Bottom, 56.0, true);
+    assert_eq!((l.desks, l.rows, l.shelf), (false, 3, true), "the desktops go first");
+    let l = Lay::new((1280.0, 660.0), Side::Bottom, 56.0, true);
+    assert_eq!((l.desks, l.rows, l.shelf), (false, 2, true), "then a row of apps");
+    let l = Lay::new((1024.0, 520.0), Side::Bottom, 48.0, true);
+    assert_eq!((l.desks, l.rows, l.shelf), (false, 2, false), "then the recent files");
+    assert_eq!(l.cols, 8);
+    let l = Lay::new((800.0, 1280.0), Side::Bottom, 56.0, true);
+    assert_eq!(l.cols, 6, "a narrow screen has fewer columns");
+    assert!(l.top > 28.0, "and a high one has everything a little lower");
+    assert!(l.foot().x >= 0.0 && l.field().w <= 800.0);
+    // a bar at the side: the launcher keeps to the rest of the screen
+    let l = Lay::new((1440.0, 900.0), Side::Left, 56.0, true);
+    assert_eq!((l.area.x, l.area.w, l.cx), (56.0, 1384.0, 748.0));
+    assert_eq!(l.area.h, 900.0);
+}
+
+#[test]
+fn all_apps_lists_every_app_with_its_folders_where_the_design_has_them() {
+    let p = panel();
+    let names: Vec<&str> = p.cells.iter().map(|c| match c { Cell::App(a) => a.name.as_str(), Cell::Folder { name, .. } => name.as_str() }).collect();
+    assert_eq!(&names[..8], ["Claude", "File manager", "Microsoft Edge", "Spotify", "Task Manager", "Outlook", "Discord", "Telegram"]);
+    assert_eq!(&names[8..14], ["Settings", "Terminal", "Photos", "Disk map", "Craft", "Developer"]);
+    assert_eq!(names.last(), Some(&"Utilities"));
+    assert_eq!((names.len(), p.pages()), (22, 1), "an app in a folder is not listed loose");
+    assert!(p.dots().is_empty(), "one page needs no dots");
+}
+
+#[test]
+fn the_pointer_finds_the_field_the_chips_the_apps_and_the_foot_and_the_veil_between_them() {
+    let p = panel();
+    assert_eq!(p.hit(720.0, 198.0), Some(FIELD));
+    assert_eq!(p.hit(p.chip(0).unwrap().cx(), 260.0), Some(TAB));
+    assert_eq!(p.hit(p.chip(2).unwrap().cx(), 260.0), Some(TAB + 2));
+    assert_eq!(p.hit(p.add_rect().cx(), 260.0), Some(TAB_ADD));
+    assert_eq!(p.hit(272.0 + 56.0, 298.0 + 56.0), Some(0));
+    assert_eq!(p.hit(272.0 + 112.0 * 5.0 + 56.0, 298.0 + 112.0 * 2.0 + 56.0), Some(21), "the last app, sixth in the third row");
+    assert_eq!(p.hit(272.0 + 112.0 * 6.0 + 56.0, 298.0 + 112.0 * 2.0 + 56.0), Some(VEIL), "no app there: the veil");
+    assert_eq!(p.hit(100.0, 400.0), Some(VEIL));
+    assert_eq!(p.hit(310.0, 804.0), Some(USER));
+    let [_, settings, power] = p.foot_rects();
+    assert_eq!((p.hit(settings.cx(), settings.cy()), p.hit(power.cx(), power.cy())), (Some(SETTINGS), Some(POWER)));
+    assert_eq!(p.hit(p.shelf_card(1).cx(), p.shelf_card(1).cy()), Some(RECENT + 1));
+    assert_eq!(p.hit(p.show_all_rect().cx(), p.show_all_rect().cy()), Some(SHOW_ALL));
+    let (tiles, add) = p.desk_rects();
+    assert_eq!((tiles.len(), tiles[0].w, tiles[0].y), (3, 160.0, 28.0));
+    assert_eq!(p.hit(tiles[1].cx(), tiles[1].cy()), Some(DESK_ID + 1));
+    assert_eq!(p.hit(add.unwrap().cx(), 70.0), Some(NEW_DESK));
+    assert_eq!(p.hit(720.0, 870.0), None, "the bar's strip of the screen is the bar's");
+    // a click on the veil closes the launcher
+    let mut p = panel();
+    assert!(click(&mut p, (100.0, 400.0)).close_asked());
+}
+
+#[test]
+fn the_arrows_walk_the_grid_eight_to_a_row_and_the_pages_follow() {
+    let mut p = StartPanel::with_data(demo::data("notabs", 1), Side::Bottom, 56.0);
+    p.fit((1440.0, 900.0));
+    assert_eq!((p.cells.len(), p.pages()), (37, 2));
+    assert_eq!(p.nav(None, Dir::Down), Some(0), "the keys start at the page's first app");
+    assert_eq!(p.nav(None, Dir::Up), Some(23), "or at its last");
+    assert!(p.keys.get(), "and the app they are on shows the ring");
+    assert_eq!(p.nav(Some(0), Dir::Right), Some(1));
+    assert_eq!(p.nav(Some(1), Dir::Down), Some(9));
+    assert_eq!(p.nav(Some(0), Dir::Up), Some(0));
+    assert_eq!(p.nav(Some(17), Dir::Down), Some(25), "down from the last row is the next page");
+    assert_eq!(p.nav(Some(30), Dir::Down), Some(36));
+    assert_eq!((p.nav(Some(5), Dir::First), p.nav(Some(5), Dir::Last)), (Some(0), Some(36)));
+    assert_eq!(p.nav(Some(VEIL), Dir::Right), Some(0), "the veil under the pointer is nowhere");
+    let _ = p.hit(300.0, 320.0);
+    assert!(!p.keys.get(), "the pointer takes the hover back");
+    // Page Down and the wheel turn the page; the dots say where it is
+    let mut cx = Cx::default();
+    assert!(p.key(0x22, &mut cx) && p.page == 1);
+    assert_eq!(p.dots().len(), 2);
+    p.wheel(720.0, 400.0, true);
+    assert_eq!(p.page, 0);
+    assert_eq!(p.hit(p.dots()[1].1.cx(), p.dots()[1].1.cy()), Some(DOT + 1));
+    // Ctrl+2 goes to the second desktop, were there one
+    let mut cx = Cx { mods: Mods { ctrl: true, shift: false }, ..Cx::default() };
+    assert!(p.key(0x32, &mut cx) && !cx.close_asked(), "one desktop: nowhere to go");
+}
+
+#[test]
+fn nine_desktops_fit_a_wide_screen_and_scroll_on_a_narrow_one_with_the_current_one_in_view() {
+    let mut desks = demo::desks(9);
+    desks[0].current = false;
+    desks[7].current = true;
+    // 2560 wide: all nine in a row, centred, no "new desktop" at nine
+    let mut p = StartPanel::with_data(Data { desks: demo::desks(9), can_add_desk: false, ..demo::data("default", 9) }, Side::Bottom, 56.0);
+    p.fit((2560.0, 1440.0));
+    let (tiles, add) = p.desk_rects();
+    assert!(add.is_none());
+    assert!(tiles[0].x >= p.desk_row().x && tiles[8].x + tiles[8].w <= p.desk_row().x + p.desk_row().w);
+    assert_eq!(p.desk_offset(), 0.0);
+    // 1440 wide: the row scrolls, the current (eighth) desktop's tile stands in view
+    let mut p = StartPanel::with_data(Data { desks, can_add_desk: false, ..demo::data("default", 9) }, Side::Bottom, 56.0);
+    p.fit((1440.0, 900.0));
+    let (row, (tiles, _)) = (p.desk_row(), p.desk_rects());
+    assert!(p.desks_w() > row.w);
+    assert!(tiles[7].x >= row.x && tiles[7].x + tiles[7].w <= row.x + row.w, "the current desktop is in view");
+    assert_eq!(p.hit(tiles[7].cx(), tiles[7].cy()), Some(DESK_ID + 7));
+    // the wheel over the row scrolls it to its start; a tile cut off by the row's end is not hit
+    for _ in 0..20 {
+        p.wheel(row.cx(), row.y + 40.0, true);
+    }
+    let (tiles, _) = p.desk_rects();
+    assert_eq!(tiles[0].x, row.x);
+    assert_eq!(p.hit(tiles[8].cx(), tiles[8].cy()).filter(|h| *h == DESK_ID + 8), None);
+    // Ctrl+8 goes to the eighth desktop (it is the current one here: nothing to do), Ctrl+9 to the ninth
+    let mut cx = Cx { mods: Mods { ctrl: true, shift: false }, ..Cx::default() };
+    assert!(p.key(0x39, &mut cx) && cx.close_asked());
+}
+
+#[test]
+fn a_click_opens_an_app_and_a_drag_onto_a_chip_adds_it_to_that_tab() {
+    let mut p = panel();
+    let paint = cell_named(&p, "Paint");
+    let from = middle(p.lay.cell(paint, 0.0));
+    // a press and a release in place: the app is opened, the launcher closes
+    assert!(click(&mut p, from).close_asked());
+    // a press, a move of a few pixels: still a click; further: a drag
+    let mut cx = press(&mut p, from);
+    p.drag(paint as i32, from.0 + 3.0, from.1 + 2.0);
+    assert!(!p.drag.as_ref().unwrap().live);
+    let work = middle(p.chip(1).unwrap());
+    p.drag(paint as i32, work.0, work.1);
+    assert_eq!(p.drag.as_ref().map(|d| (d.live, d.over)), Some((true, Some(Drop::Tab(0)))));
+    assert_eq!(p.drop_at(p.chip(0).unwrap().cx(), work.1), None, "All apps takes no drop");
+    assert_eq!(p.drop_at(p.add_rect().cx(), work.1), Some(Drop::NewTab));
+    assert_eq!(p.drop_at(from.0, from.1), None, "nor does the app's own place");
+    assert_eq!(p.drop_at(from.0 + 112.0, from.1), Some(Drop::Cell(paint + 1)));
+    p.released(paint as i32, &mut cx);
+    assert!(!cx.close_asked() && p.drag.is_none());
+    assert!(p.tabs.has(0, "demo:paint"), "Paint is in Work now");
+    assert!(p.toast.as_ref().is_some_and(|t| t.text.contains("Paint") && t.text.contains("Work")));
+    assert_eq!(p.pulse.map(|x| x.0), Some(0), "and the chip says so");
+    // the same drop again: it is there already, and stays there once
+    let n = p.tabs.count(0);
+    press(&mut p, from);
+    p.drag(paint as i32, work.0, work.1);
+    p.released(paint as i32, &mut Cx::default());
+    assert_eq!(p.tabs.count(0), n);
+    assert!(p.toast.as_ref().is_some_and(|t| t.text.contains("уже")));
+}
+
+#[test]
+fn an_app_dropped_on_another_makes_a_folder_that_opens_to_be_named() {
+    let mut p = panel();
+    let (paint, photos) = (cell_named(&p, "Paint"), cell_named(&p, "Photos"));
+    let (from, to) = (middle(p.lay.cell(paint, 0.0)), middle(p.lay.cell(photos, 0.0)));
+    let mut cx = press(&mut p, from);
+    p.drag(paint as i32, to.0, to.1);
+    assert_eq!(p.drag.as_ref().and_then(|d| d.over), Some(Drop::Cell(photos)));
+    p.released(paint as i32, &mut cx);
+    let slot = p.folder.expect("the new folder is open");
+    assert!(matches!(&p.edit, Edit::Folder { name } if name == StartPanel::new_folder_name()) && p.all, "its name is selected, to be typed over");
+    assert_eq!(p.folder_cell(slot).map(|f| f.2.len()), Some(2));
+    assert_eq!(cell_named(&p, StartPanel::new_folder_name()), photos, "it stands where Photos stood");
+    assert!(!p.cells.iter().any(|c| matches!(c, Cell::App(a) if a.name == "Paint")), "Paint is not loose any more");
+    type_in(&mut p, "Pictures");
+    p.enter(None, Mods::default(), &mut cx);
+    assert_eq!(p.folder_cell(slot).map(|f| f.1.to_string()), Some("Pictures".into()));
+    // inside the open folder: its apps answer the pointer, the rest of the launcher is dimmed
+    let (b, cols, _) = p.folder_box(slot).unwrap();
+    let kid = middle(StartPanel::kid_rect(b, cols, 1));
+    assert_eq!(p.hit(kid.0, kid.1), Some(KID + 1));
+    assert_eq!(p.hit(100.0, 400.0), Some(F_DIM));
+    assert_eq!(p.nav(None, Dir::Down), Some(KID), "the arrows walk the folder's apps");
+    // its menu takes an app out again, and the last one takes the folder with it
+    right_click(&mut p, kid);
+    choose(&mut p, G_OUT);
+    assert_eq!(p.folder_cell(slot).map(|f| f.2.len()), Some(1));
+    assert!(p.escape() && p.folder.is_none(), "Esc closes the folder");
+    // a drop on a folder joins it
+    let (maps, craft) = (cell_named(&p, "Maps"), cell_named(&p, "Craft"));
+    let (from, to) = (middle(p.lay.cell(maps, 0.0)), middle(p.lay.cell(craft, 0.0)));
+    press(&mut p, from);
+    p.drag(maps as i32, to.0, to.1);
+    p.released(maps as i32, &mut Cx::default());
+    let Cell::Folder { apps, .. } = &p.cells[cell_named(&p, "Craft")] else { panic!("Craft is a folder") };
+    assert!(apps.iter().any(|a| a.name == "Maps") && p.folder.is_none(), "it joined, and the folder did not open");
+}
+
+#[test]
+fn plus_names_a_tab_and_opens_the_picker_for_it() {
+    let mut p = panel();
+    let n = p.tabs.tabs.len();
+    let add = middle(p.add_rect());
+    click(&mut p, add);
+    assert!(matches!(&p.edit, Edit::NewTab { name, with: None } if name.is_empty()));
+    assert_eq!(p.hit(p.add_rect().cx(), p.add_rect().cy()), Some(EDIT), "the field stands in the chip's place");
+    assert_eq!(p.nav(None, Dir::Down), None, "the arrows are the field's while it is typed in");
+    type_in(&mut p, "Games");
+    let mut cx = Cx::default();
+    p.enter(None, Mods::default(), &mut cx);
+    assert_eq!((p.tabs.tabs.len(), p.tabs.tabs[n].name.as_str()), (n + 1, "Games"));
+    assert_eq!((p.tab, p.picking), (Some(n), Some(n)), "the new tab is shown, in the picker");
+    assert_eq!(p.cells.len(), 37, "the picker lists every app, the ones in folders too");
+    assert_eq!(p.chip_at(p.lay.tabs_row().cx(), 260.0), None, "the chips make room for the picker's head");
+    // a click ticks an app, another unticks it; Done shows the tab
+    let spotify = middle(p.lay.cell(cell_named(&p, "Spotify"), 0.0));
+    assert!(!click(&mut p, spotify).close_asked(), "a click in the picker does not start the app");
+    let discord = middle(p.lay.cell(cell_named(&p, "Discord"), 0.0));
+    click(&mut p, discord);
+    click(&mut p, discord);
+    assert_eq!(p.tabs.count(n), 1);
+    let done = middle(p.pick_done_rect());
+    assert_eq!(p.hit(done.0, done.1), Some(PICK_DONE));
+    click(&mut p, done);
+    assert_eq!((p.picking, p.tab, p.cells.len()), (None, Some(n), 1));
+    // an empty name makes nothing; Esc leaves the field
+    let add = middle(p.add_rect());
+    click(&mut p, add);
+    p.enter(None, Mods::default(), &mut cx);
+    assert_eq!(p.tabs.tabs.len(), n + 1);
+    click(&mut p, add);
+    type_in(&mut p, "x");
+    assert!(p.escape() && matches!(p.edit, Edit::None) && p.tabs.tabs.len() == n + 1);
+    // an app dropped on "+" starts a tab with it
+    p.show_tab(None);
+    let paint = cell_named(&p, "Paint");
+    let (from, add) = (middle(p.lay.cell(paint, 0.0)), middle(p.add_rect()));
+    press(&mut p, from);
+    p.drag(paint as i32, add.0, add.1);
+    p.released(paint as i32, &mut cx);
+    assert!(matches!(&p.edit, Edit::NewTab { with: Some(a), .. } if a.name == "Paint"));
+    type_in(&mut p, "Art");
+    p.enter(None, Mods::default(), &mut cx);
+    assert_eq!((p.tab, p.picking, p.cells.len()), (Some(n + 1), None, 1), "the tab opens with Paint in it, no picker");
+}
+
+#[test]
+fn typing_in_the_picker_narrows_its_apps_and_runs_no_search() {
+    let mut p = panel();
+    let craft = p.tabs.tabs.iter().position(|t| t.name == "Craft").unwrap();
+    p.picking = Some(craft);
+    p.show_tab(Some(craft));
+    let all = p.cells.len();
+    type_in(&mut p, "pho");
+    assert!(!p.searching() && p.rows.is_empty(), "no search results over the picker");
+    assert!(!p.cells.is_empty() && p.cells.len() < all, "the grid narrowed");
+    assert!(p.cells.iter().all(|c| matches!(c, Cell::App(a) if a.name.to_lowercase().contains("pho"))));
+    let before = p.tabs.tabs[craft].clone();
+    p.enter(None, Mods::default(), &mut Cx::default());
+    assert_ne!(p.tabs.tabs[craft], before, "Enter ticked the first app that matches");
+    type_in(&mut p, "zzz");
+    assert!(p.cells.is_empty(), "nothing matches: the grid is empty (the panel says so)");
+    assert!(p.escape() && p.picking == Some(craft), "Esc clears the field first");
+    assert!(p.query.is_empty() && p.cells.len() == all);
+    type_in(&mut p, "pho");
+    assert!(p.escape() && p.escape() && p.picking.is_none(), "then it leaves the picker");
+    assert!(p.query.is_empty() && !p.searching(), "the narrowing did not turn into a search");
+}
+
+#[test]
+fn the_wheel_turns_one_page_per_gesture() {
+    let mut g = super::WheelGate::default();
+    assert!(g.turn(10_000), "the first notch turns a page");
+    // a touchpad swipe: an event every 16 ms for a second, coasting included
+    assert!((1..60).all(|i| !g.turn(10_000 + i * 16)), "the rest of the swipe turns nothing");
+    assert!(g.turn(10_000 + 59 * 16 + 200), "the next swipe, after a pause, turns the next page");
+    // a wheel turned notch by notch, 400 ms apart: every notch is a page
+    let mut g = super::WheelGate::default();
+    assert!((0..5).all(|i| g.turn(20_000 + i * 400)));
+    // notches 200 ms apart: the slide is let finish, every other one turns
+    let mut g = super::WheelGate::default();
+    let turned = (0..6).filter(|&i| g.turn(30_000 + i * 200)).count();
+    assert_eq!(turned, 3);
+}
+
+#[test]
+fn the_picker_matches_every_word_typed() {
+    assert!(super::picks("Visual Studio Code", "code vis"));
+    assert!(super::picks("Paint", ""));
+    assert!(!super::picks("Paint", "pain x"));
+}
+
+#[test]
+fn an_empty_tab_offers_to_choose_its_apps() {
+    let mut p = StartPanel::with_data(demo::data("empty", 3), Side::Bottom, 56.0);
+    p.fit((1440.0, 900.0));
+    let games = p.tabs.tabs.iter().position(|t| t.name == "Games").unwrap();
+    let chip = middle(p.chip(games + 1).unwrap());
+    click(&mut p, chip);
+    assert!(p.tab == Some(games) && p.empty_tab());
+    let b = p.choose_rect();
+    assert_eq!(p.hit(b.cx(), b.cy()), Some(CHOOSE));
+    click(&mut p, middle(b));
+    assert_eq!(p.picking, Some(games));
+    assert!(p.escape() && p.picking.is_none() && p.tab == Some(games), "Esc leaves the picker for the tab");
+}
+
+#[test]
+fn a_tabs_menu_renames_moves_and_deletes_it_and_undo_brings_it_back() {
+    let mut p = panel();
+    let names = |p: &StartPanel| p.tabs.tabs.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&p), ["Work", "Developer", "Craft", "Internet", "System"]);
+    let dev = middle(p.chip(2).unwrap());
+    right_click(&mut p, dev);
+    assert!(p.menu.is_some() && p.hit(100.0, 400.0) == Some(MENU_DIM), "with a menu open the rest only closes it");
+    assert_eq!(p.nav(None, Dir::Down), Some(MENU), "the arrows walk its rows");
+    choose(&mut p, G_LEFT);
+    assert_eq!(names(&p)[..2], ["Developer", "Work"]);
+    // rename: the chip becomes a field with the name selected
+    let dev = middle(p.chip(1).unwrap());
+    right_click(&mut p, dev);
+    choose(&mut p, G_PEN);
+    assert!(matches!(&p.edit, Edit::Rename { tab: 0, .. }) && p.all);
+    type_in(&mut p, "Code");
+    // a click elsewhere takes the name as it is
+    let field = middle(p.lay.field());
+    click(&mut p, field);
+    assert_eq!(names(&p)[0], "Code");
+    // a second click on a chip renames too
+    let work = middle(p.chip(2).unwrap());
+    click(&mut p, work);
+    assert_eq!(p.tab, Some(1));
+    click(&mut p, work);
+    assert!(matches!(&p.edit, Edit::Rename { tab: 1, .. }));
+    assert!(p.escape());
+    assert_eq!(names(&p)[1], "Work", "Esc leaves the name as it was");
+    // delete the tab that is shown: All apps is shown, a toast offers Undo
+    right_click(&mut p, work);
+    choose(&mut p, G_TRASH);
+    assert_eq!((names(&p).len(), p.tab), (4, None));
+    assert!(p.toast.as_ref().is_some_and(|t| t.undo.is_some()));
+    p.undo();
+    assert_eq!((names(&p)[1].as_str(), p.tab, p.tabs.count(1)), ("Work", Some(1), 8));
+    // "Choose apps" opens the picker; the menu of All apps offers a new tab
+    right_click(&mut p, work);
+    choose(&mut p, G_GRID);
+    assert_eq!(p.picking, Some(1));
+    assert!(p.escape());
+    let all = middle(p.chip(0).unwrap());
+    right_click(&mut p, all);
+    choose(&mut p, PLUS);
+    assert!(matches!(p.edit, Edit::NewTab { .. }));
+}
+
+#[test]
+fn an_apps_menu_ticks_the_tabs_it_shows_in_and_stays_open_for_the_next_tick() {
+    let mut p = panel();
+    let paint = middle(p.lay.cell(cell_named(&p, "Paint"), 0.0));
+    right_click(&mut p, paint);
+    let ticked = |p: &StartPanel| p.menu.as_ref().map(|m| m.rows.iter().filter(|r| matches!(r, MenuRow::Item { on: true, .. })).count());
+    assert_eq!(ticked(&p), Some(1), "Paint is in Craft");
+    let rows = p.menu_rows();
+    let internet = p.menu.as_ref().unwrap().rows.iter().position(|r| matches!(r, MenuRow::Item { label, .. } if label == "Internet")).unwrap();
+    click(&mut p, middle(rows[internet].1));
+    assert_eq!(ticked(&p), Some(2), "the menu stays, with the new tick");
+    assert!(p.tabs.has(3, "demo:paint"));
+    assert!(p.escape() && p.menu.is_none());
+    // "New folder with this app" and "New tab with this app"
+    right_click(&mut p, paint);
+    choose(&mut p, G_NEW_FOLDER);
+    assert!(p.folder.is_some() && matches!(p.edit, Edit::Folder { .. }));
+    assert!(p.escape() && p.escape() && p.folder.is_none());
+    let folder = middle(p.lay.cell(cell_named(&p, StartPanel::new_folder_name()), 0.0));
+    right_click(&mut p, folder);
+    choose(&mut p, G_UNPACK);
+    assert!(p.cells.iter().any(|c| matches!(c, Cell::App(a) if a.name == "Paint")), "unpacked: Paint is loose again");
+}
+
+#[test]
+fn the_card_stands_in_for_the_recent_files_until_got_it() {
+    let mut p = StartPanel::with_data(demo::data("welcome", 1), Side::Bottom, 56.0);
+    p.fit((1440.0, 900.0));
+    assert!(p.welcome() && !p.shelf_shown() && !p.tabs.seen);
+    assert!(p.add_label().is_some(), "with no tab yet the plus says what it is for");
+    let got = p.got_it_rect();
+    assert_eq!(p.hit(got.cx(), got.cy()), Some(GOT_IT));
+    assert_eq!(p.hit(p.shelf_card(0).cx(), p.shelf_card(0).cy() + 20.0), Some(VEIL), "there are no recent files under the card");
+    click(&mut p, middle(got));
+    assert!(p.tabs.seen && !p.welcome() && p.shelf_shown());
+    assert_ne!(p.hit(got.cx(), got.cy()), Some(GOT_IT), "the card has gone, and stays gone");
+}
+
+#[test]
+fn typing_searches_and_escape_steps_back_one_thing_at_a_time() {
+    let mut p = panel();
+    let mut cx = Cx::default();
+    type_in(&mut p, "calc");
+    assert_eq!(p.query, "calc");
+    p.text('\u{8}', &mut cx);
+    assert_eq!(p.query, "cal");
+    p.text('\u{1}', &mut cx); // Ctrl+A, then a letter replaces everything
+    p.text('x', &mut cx);
+    assert_eq!(p.query, "x");
+    type_in(&mut p, " y");
+    p.text('\u{7f}', &mut cx); // Ctrl+Backspace drops the last word
+    assert_eq!(p.query, "x ");
+    // what was found stands under the field; its last row runs what was typed
+    assert!(p.searching() && !p.rows.is_empty());
+    let last = p.rows.len() - 1;
+    assert_eq!(p.hit(p.rows[last].cx(), p.rows[last].cy()), Some(RESULT + last as i32));
+    assert_eq!(p.rows[0].x, 408.0);
+    assert!(p.rows[last].y + p.rows[last].h < p.lay.foot().y, "the list ends above the foot");
+    assert_eq!(p.nav(None, Dir::Down), Some(RESULT + 1.min(last) as i32));
+    assert_eq!(p.hit(p.chip(1).map_or(0.0, |r| r.cx()), 260.0), Some(VEIL), "the chips are not there while searching");
+    assert!(p.escape(), "the first Esc clears the field");
+    assert!(p.query.is_empty() && p.rows.is_empty());
+    // the list of recent files, then the search over it, then back out
+    let show = middle(p.show_all_rect());
+    click(&mut p, show);
+    assert!(p.recent_view);
+    let rows = p.recent_rows();
+    assert_eq!(p.hit(rows[0].1.x + 100.0, rows[0].1.cy()), Some(R_OPEN + rows[0].0 as i32));
+    assert_eq!(p.row_buttons(0, rows[0].1).len(), 2, "no terminal installed here: no button for it");
+    assert!(rows[0].2.is_some(), "the first row begins a day");
+    let images = p.filter_rects;
+    let _ = images;
+    p.click(FILTER + 2, Button::Left, &mut cx);
+    assert!(p.recent_indices().iter().all(|&i| recent_kind(&p.recent[i]) == 2) && !p.recent_indices().is_empty());
+    type_in(&mut p, "a");
+    assert!(p.escape() && p.recent_view, "Esc clears the search first");
+    assert!(p.escape() && !p.recent_view, "then leaves the list");
+    assert!(!p.escape(), "the next one closes the launcher");
+}
+
+#[test]
+fn a_long_row_of_tabs_scrolls_and_a_removed_recent_file_goes() {
+    let mut p = StartPanel::with_data(demo::data("many", 3), Side::Bottom, 56.0);
+    p.fit((1440.0, 900.0));
+    let room = p.lay.tabs_row().w - 16.0;
+    assert!(p.chips_w > room, "eleven tabs do not fit the row");
+    assert_eq!(p.chip(0).unwrap().x, 280.0, "the row starts at its left end");
+    assert!(!p.lay.tabs_row().contains(p.add_rect().cx(), 260.0), "the plus is off the row's end");
+    assert_eq!(p.chip_at(p.add_rect().cx(), 260.0), None, "and takes no click there");
+    for _ in 0..12 {
+        p.wheel(720.0, 260.0, false);
+    }
+    assert_eq!(p.tabs_scroll, p.chips_w - room);
+    assert_eq!(p.hit(p.add_rect().cx(), 260.0), Some(TAB_ADD), "scrolled to its end, the plus is there");
+    // the cross on a row of the recent list takes the file off the list
+    let mut cx = Cx::default();
+    p.click(SHOW_ALL, Button::Left, &mut cx);
+    let n = p.recent.len();
+    let first = p.recent[0].name.clone();
+    p.click(R_REMOVE, Button::Left, &mut cx);
+    assert_eq!(p.recent.len(), n - 1);
+    assert!(p.recent[0].name != first && p.toast.is_some());
+}
+
+#[test]
+fn a_popup_of_the_launcher_covers_the_screen_and_draws_every_state() {
+    // SAFETY: COM for WIC on this test thread.
+    unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().ok() };
+    use crate::ui::panel::{Anchor, Popup};
+    let mut g = Gfx::new(1.0).unwrap();
+    let anchor = Anchor { side: Side::Bottom, button: (552, 852, 594, 894), bar: (0, 844, 1440, 900), screen: (1440, 900), origin: (0, 0) };
+    assert_eq!(StartPanel::bar_room(&anchor, 1.0), 56.0);
+    let mut grab = |_x, _y, w: i32, h: i32| Some(vec![0xff10_1010u32; (w * h) as usize]);
+    for state in ["default", "tab", "picker", "newtab", "rename", "drag-tab", "drag-app", "welcome", "empty", "folder", "folder-new", "menu-app", "menu-folder", "menu-tab", "recent", "recent-img", "norecent", "kb", "many", "notabs", "toast"] {
+        let panel = StartPanel::with_data(demo::data(state, 3), Side::Bottom, 56.0).in_state(state);
+        let mut p = Popup::new(&mut g, Box::new(panel), anchor, 0, &mut grab);
+        assert_eq!(p.rect(), (0, 0, 1440, 900), "{state}");
+        let shown = p.frame(&mut g, 0);
+        assert!(shown.busy && !shown.done, "{state}");
+        let shown = p.frame(&mut g, 9000);
+        assert!(shown.scrim.is_none() && !shown.busy, "{state}: nothing moves once it has settled");
+    }
+}

@@ -1,0 +1,302 @@
+//! What the clicks do to the launcher's model: running an app, folders opened, made and merged, tabs started, renamed and
+//! deleted (with undo), an app dropped somewhere, and the menus of chips, apps and folders.
+use super::*;
+
+impl StartPanel {
+    // ---- what the clicks do ----
+
+    pub(super) fn launch(&self, app: App, cx: &mut Cx) {
+        if self.fixed {
+            return cx.close();
+        }
+        cx.close_then(move || apps::launch(&app));
+    }
+
+    /// A click (or Enter) on a cell: the app starts (in the picker: its tick turns), a folder opens.
+    pub(super) fn activate(&mut self, i: usize, cx: &mut Cx) {
+        match self.cells.get(i).cloned() {
+            Some(Cell::App(app)) => match self.picking {
+                Some(t) => {
+                    self.tabs.toggle_app(t, &key_of(&app));
+                }
+                None => self.launch(app, cx),
+            },
+            Some(Cell::Folder { slot, .. }) => self.open_folder(slot, false),
+            None => {}
+        }
+    }
+
+    pub(super) fn open_folder(&mut self, slot: usize, rename: bool) {
+        let Some((_, name, _)) = self.folder_cell(slot) else { return };
+        let name = name.to_string();
+        (self.folder, self.folder_was, self.menu) = (Some(slot), Some(slot), None);
+        if rename {
+            (self.edit, self.all) = (Edit::Folder { name }, true);
+        }
+    }
+
+    pub(super) fn close_folder(&mut self) {
+        if matches!(self.edit, Edit::Folder { .. }) {
+            self.commit();
+        }
+        self.folder = None;
+    }
+
+    pub(super) fn new_folder_name() -> &'static str {
+        t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹")
+    }
+
+    pub(super) fn start_tab(&mut self, with: Option<App>) {
+        (self.edit, self.all, self.menu, self.folder) = (Edit::NewTab { name: String::new(), with }, false, None, None);
+        self.lay_chips();
+        // the field takes the "+" chip's place at the end of the row: a row that is scrolled shows it
+        self.tabs_scroll = (self.chips_w - (self.lay.tabs_row().w - 16.0)).max(0.0);
+    }
+
+    /// Enter in a name's field, or a click beside it: the tab is made or renamed, the folder renamed.
+    pub(super) fn commit(&mut self) {
+        match std::mem::replace(&mut self.edit, Edit::None) {
+            Edit::None => {}
+            Edit::NewTab { name, with } => {
+                if let Some(t) = self.tabs.add_tab(&name) {
+                    let name = self.tabs.tabs[t].name.clone();
+                    match with {
+                        Some(app) => {
+                            self.tabs.add_app(t, &key_of(&app));
+                            self.pulse = Some((t, None));
+                            self.say(tf!("Вкладка «{}» создана, в ней {}", "Tab “{}” created with {}", ja: "タブ「{}」を {} で作成しました", pt: "Aba “{}” criada com {}", zh: "已创建标签页“{}”，包含 {}", name, app.name), None);
+                        }
+                        // a tab made with "+" starts in the picker
+                        None => self.picking = Some(t),
+                    }
+                    self.show_tab(Some(t));
+                }
+            }
+            Edit::Rename { tab, name } => {
+                self.tabs.rename_tab(tab, &name);
+            }
+            Edit::Folder { name } => {
+                if let Some(slot) = self.folder.or(self.folder_was) {
+                    self.tabs.rename_folder(self.place(), slot, &name, t!("Папка", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹"));
+                    self.fill();
+                }
+            }
+        }
+        self.all = false;
+        self.lay_chips();
+    }
+
+    /// An app dropped on a chip, on "+" or on another cell.
+    pub(super) fn drop_on(&mut self, app: App, target: Drop) {
+        let id = key_of(&app);
+        match target {
+            Drop::Tab(t) => {
+                let Some(tab) = self.tabs.tabs.get(t).map(|t| t.name.clone()) else { return };
+                let text = if self.tabs.add_app(t, &id) {
+                    tf!("«{}» теперь во вкладке «{}»", "{} added to {}", ja: "{} を「{}」に追加しました", pt: "{} adicionado a {}", zh: "已将 {} 添加到“{}”", app.name, tab)
+                } else {
+                    tf!("{} уже есть во вкладке «{}»", "{} is already in {}", ja: "{} は既に「{}」にあります", pt: "{} já está em {}", zh: "{} 已在“{}”中", app.name, tab)
+                };
+                self.pulse = Some((t, None));
+                self.say(text, None);
+                self.fill();
+            }
+            Drop::NewTab => self.start_tab(Some(app)),
+            Drop::Cell(i) => self.merge_into(i, app),
+        }
+    }
+
+    /// The app joins the folder in cell `i`, or makes one with the app there (which opens to be named).
+    pub(super) fn merge_into(&mut self, i: usize, app: App) {
+        let (id, place) = (key_of(&app), self.place());
+        match self.cells.get(i).cloned() {
+            Some(Cell::App(target)) => {
+                if let Some(slot) = self.tabs.merge(place, Onto::App(&key_of(&target)), &id, Self::new_folder_name()) {
+                    self.fill();
+                    self.open_folder(slot, true);
+                }
+            }
+            Some(Cell::Folder { slot, name, .. }) if self.tabs.merge(place, Onto::Folder(slot), &id, "").is_some() => {
+                self.say(tf!("{} теперь в папке «{}»", "{} moved to {}", ja: "{} を「{}」に移動しました", pt: "{} movido para {}", zh: "已将 {} 移到“{}”", app.name, name), None);
+                self.fill();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn open_menu(&mut self, of: MenuOf, at: (f32, f32)) {
+        let rows = self.menu_of(&of);
+        self.menu = (!rows.is_empty()).then_some(Menu { of, at, rows });
+        self.keys.set(false);
+    }
+
+    /// The rows of a menu, as the design lists them (the app's keeps what the old Start menu offered: as administrator, the
+    /// file's place, the pin).
+    fn menu_of(&self, of: &MenuOf) -> Vec<MenuRow> {
+        let item = |icon: &'static str, label: &str, act: Act| MenuRow::Item { icon, label: label.to_string(), act, danger: false, on: false };
+        let rename = t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名");
+        let open = t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开");
+        match of {
+            MenuOf::App(app, in_folder) => {
+                let mut v = vec![item(G_OPEN, open, Act::Open(app.clone()))];
+                if !self.fixed && apps::is_file(app) {
+                    v.push(item(G_SHIELD, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行"), Act::Admin(app.clone())));
+                    v.push(item(G_REVEAL, t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置"), Act::Reveal(app.clone())));
+                }
+                if !self.fixed {
+                    let pinned = apps::start_pinned(&key_of(app));
+                    let label = if pinned {
+                        t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除")
+                    } else {
+                        t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单")
+                    };
+                    v.push(item(G_PIN, label, Act::Pin(app.clone())));
+                }
+                if !self.tabs.tabs.is_empty() {
+                    v.push(MenuRow::Rule);
+                    v.push(MenuRow::Head(t!("Показывать во вкладках", "Show in tabs", ja: "タブに表示", pt: "Mostrar nas abas", zh: "显示在标签页中").to_string()));
+                    for (t, tab) in self.tabs.tabs.iter().enumerate() {
+                        v.push(MenuRow::Item { icon: G_TAG, label: tab.name.clone(), act: Act::ToggleTab(t, app.clone()), danger: false, on: self.tabs.has(t, &key_of(app)) });
+                    }
+                }
+                v.push(MenuRow::Rule);
+                match in_folder {
+                    Some(slot) => v.push(item(G_OUT, t!("Убрать из папки", "Remove from folder", ja: "フォルダーから出す", pt: "Remover da pasta", zh: "移出文件夹"), Act::RemoveFromFolder(*slot, app.clone()))),
+                    None => {
+                        let folders: Vec<(usize, &str)> = self.cells.iter().filter_map(|c| if let Cell::Folder { slot, name, .. } = c { Some((*slot, name.as_str())) } else { None }).take(4).collect();
+                        if !folders.is_empty() {
+                            v.push(MenuRow::Head(t!("Переместить в папку", "Move to folder", ja: "フォルダーに移動", pt: "Mover para a pasta", zh: "移到文件夹").to_string()));
+                            v.extend(folders.into_iter().map(|(slot, name)| item(G_FOLDER, name, Act::MoveToFolder(slot, app.clone()))));
+                        }
+                        v.push(item(G_NEW_FOLDER, t!("Новая папка с этим приложением", "New folder with this app", ja: "このアプリで新しいフォルダー", pt: "Nova pasta com este app", zh: "用此应用新建文件夹"), Act::NewFolderWith(app.clone())));
+                    }
+                }
+                v.push(item(PLUS, t!("Новая вкладка с этим приложением", "New tab with this app", ja: "このアプリで新しいタブ", pt: "Nova aba com este app", zh: "用此应用新建标签页"), Act::NewTabWith(app.clone())));
+                v
+            }
+            MenuOf::Folder(slot) => vec![
+                item(G_OPEN, open, Act::OpenFolder(*slot)),
+                item(G_PEN, rename, Act::RenameFolder(*slot)),
+                MenuRow::Rule,
+                item(G_UNPACK, t!("Расформировать папку", "Unpack folder", ja: "フォルダーを解除", pt: "Desfazer pasta", zh: "解散文件夹"), Act::Unpack(*slot)),
+            ],
+            MenuOf::Tab(t) => {
+                let mut v = vec![
+                    item(G_PEN, rename, Act::RenameTab(*t)),
+                    item(G_GRID, t!("Выбрать приложения", "Choose apps", ja: "アプリを選択", pt: "Escolher apps", zh: "选择应用"), Act::ChooseApps(*t)),
+                ];
+                if *t > 0 {
+                    v.push(item(G_LEFT, t!("Сдвинуть влево", "Move left", ja: "左へ移動", pt: "Mover para a esquerda", zh: "左移"), Act::MoveTab(*t, -1)));
+                }
+                if t + 1 < self.tabs.tabs.len() {
+                    v.push(item(G_RIGHT, t!("Сдвинуть вправо", "Move right", ja: "右へ移動", pt: "Mover para a direita", zh: "右移"), Act::MoveTab(*t, 1)));
+                }
+                v.push(MenuRow::Rule);
+                v.push(MenuRow::Item { icon: G_TRASH, label: t!("Удалить вкладку", "Delete tab", ja: "タブを削除", pt: "Excluir aba", zh: "删除标签页").to_string(), act: Act::DeleteTab(*t), danger: true, on: false });
+                v
+            }
+            MenuOf::Tabs => vec![item(PLUS, t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova aba", zh: "新建标签页"), Act::NewTab)],
+            MenuOf::Desk(i) => {
+                let mut v = vec![item(G_PICTURE, super::taskview::choose_label(), Act::DeskWall(*i))];
+                if self.desks.get(*i).is_some_and(|d| d.own_wall) {
+                    v.push(item(G_MAIN_PICTURE, super::taskview::main_label(), Act::DeskMainWall(*i)));
+                }
+                v
+            }
+        }
+    }
+
+    pub(super) fn act(&mut self, act: Act, cx: &mut Cx) {
+        let place = self.place();
+        // a tick in "Show in tabs" leaves the menu open, to tick another
+        let menu = self.menu.take();
+        match act {
+            Act::DeskWall(i) => {
+                let on = self.on_desk.clone();
+                cx.close_then(move || on(DeskPick::Wallpaper(i)));
+            }
+            Act::DeskMainWall(i) => {
+                let on = self.on_desk.clone();
+                cx.close_then(move || on(DeskPick::MainWallpaper(i)));
+            }
+            Act::Open(app) => self.launch(app, cx),
+            Act::Admin(app) => cx.close_then(move || apps::launch_admin(&app)),
+            Act::Reveal(app) => cx.close_then(move || apps::reveal(&app)),
+            Act::Pin(app) => {
+                apps::start_toggle(&key_of(&app));
+                self.update();
+            }
+            Act::ToggleTab(t, app) => {
+                self.tabs.toggle_app(t, &key_of(&app));
+                self.fill();
+                if let Some(m) = menu {
+                    self.open_menu(m.of, m.at);
+                }
+            }
+            Act::MoveToFolder(slot, app) => {
+                if let Some(i) = self.folder_cell(slot).map(|f| f.0) {
+                    self.merge_into(i, app);
+                }
+            }
+            Act::NewFolderWith(app) => {
+                if let Some(slot) = self.tabs.new_folder_with(place, &key_of(&app), Self::new_folder_name()) {
+                    self.fill();
+                    self.open_folder(slot, true);
+                }
+            }
+            Act::NewTabWith(app) => self.start_tab(Some(app)),
+            Act::RemoveFromFolder(slot, app) => {
+                self.tabs.remove_from_folder(place, slot, &key_of(&app));
+                self.fill();
+            }
+            Act::OpenFolder(slot) => self.open_folder(slot, false),
+            Act::RenameFolder(slot) => self.open_folder(slot, true),
+            Act::Unpack(slot) => {
+                self.tabs.unpack(place, slot);
+                self.folder = None;
+                self.fill();
+            }
+            Act::RenameTab(t) => self.rename_tab(t),
+            Act::ChooseApps(t) => {
+                self.picking = Some(t);
+                self.show_tab(Some(t));
+            }
+            Act::MoveTab(t, dir) => {
+                if let Some(to) = self.tabs.move_tab(t, dir) {
+                    // the tab that is shown stays the one that is shown
+                    self.tab = self.tab.map(|cur| if cur == t { to } else if cur == to { t } else { cur });
+                    self.lay_chips();
+                }
+            }
+            Act::DeleteTab(t) => self.delete_tab(t),
+            Act::NewTab => self.start_tab(None),
+        }
+    }
+
+    pub(super) fn rename_tab(&mut self, t: usize) {
+        let Some(name) = self.tabs.tabs.get(t).map(|t| t.name.clone()) else { return };
+        (self.edit, self.all, self.menu) = (Edit::Rename { tab: t, name }, true, None);
+        self.lay_chips();
+    }
+
+    pub(super) fn delete_tab(&mut self, t: usize) {
+        let Some(gone) = self.tabs.delete_tab(t) else { return };
+        let text = tf!("Вкладка «{}» удалена", "Tab “{}” deleted", ja: "タブ「{}」を削除しました", pt: "Aba “{}” excluída", zh: "已删除标签页“{}”", gone.name);
+        self.say(text, Some((t, gone)));
+        let shown = match self.tab {
+            Some(cur) if cur == t => None,
+            Some(cur) if cur > t => Some(cur - 1),
+            cur => cur,
+        };
+        self.picking = None;
+        self.show_tab(shown);
+    }
+
+    pub(super) fn undo(&mut self) {
+        if let Some((at, tab)) = self.toast.take().and_then(|t| t.undo) {
+            let at = self.tabs.restore_tab(at, tab);
+            self.pulse = Some((at, None));
+            self.show_tab(Some(at));
+        }
+    }
+}
