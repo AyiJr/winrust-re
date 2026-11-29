@@ -266,7 +266,7 @@ fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
 }
 
-unsafe fn paint(hw: HWND, k: Kind) {
+pub(crate) unsafe fn paint(hw: HWND, k: Kind) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hw, &mut ps);
     let mut cr: RECT = zeroed();

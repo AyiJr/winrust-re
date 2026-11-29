@@ -201,6 +201,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn network_icon_state() {
+        use super::{INET, Link, WIFI, net};
+        let at = |q: i32, inet: bool| {
+            WIFI.set(q);
+            INET.set(inet);
+            net()
+        };
+        assert!(at(80, true) == Link::Wifi(80));
+        assert!(at(80, false) == Link::NoInternet(80)); // wifi without a way out: the warning icon
+        assert!(at(-1, true) == Link::Cable);
+        assert!(at(-1, false) == Link::Offline); // nothing at all: the crossed-out wifi icon
+    }
+
+    #[test]
     fn the_default_output_is_looked_up_on_a_notification_and_now_and_then_not_on_every_read() {
         assert!(!lookup_due(true, false, 0), "nothing happened: the cached endpoint answers");
         assert!(lookup_due(true, true, 0), "Windows said the default changed");

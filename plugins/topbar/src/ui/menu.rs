@@ -171,6 +171,7 @@ impl MenuPanel {
         Self { items, rows, rules: rule_ys, size: (width, y + PAD), side, place: Place { gap: 8.0, ..Place::default() }, pick: Rc::new(pick) }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn height(&self) -> f32 {
         self.size.1

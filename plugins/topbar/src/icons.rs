@@ -1,0 +1,269 @@
+//! topbar: icons: of files, shortcuts, shell items and windows, as the shell draws them, and the colour of a window indicator
+//! taken from one (split out of main.rs; shares its items through `super::*`).
+use super::*;
+
+/// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
+pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str, px: i32) -> HICON {
+    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), px);
+    if !ic.is_null() {
+        return ic;
+    }
+    let mut icon: HICON = null_mut();
+    if !target.is_empty() {
+        ExtractIconExW(wide(target).as_ptr(), 0, null_mut(), &mut icon, 1);
+    }
+    if icon.is_null() {
+        let mut sfi: SHFILEINFOW = zeroed();
+        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON);
+        icon = sfi.hIcon;
+    }
+    icon
+}
+
+/// Size the bar's app icons are loaded at: the design draws them up to 40 dip, and 1.24 times that when they lift on hover.
+pub(crate) fn bar_icon_px() -> i32 {
+    sc(64)
+}
+
+/// Icon of a file, shortcut (its target's icon, no arrow) or shell item ("shell:AppsFolder\<app id>") rendered by the
+/// shell at exactly `px` pixels, the way Explorer gets its icons. Null if the shell has none.
+pub(crate) unsafe fn item_icon(path: &str, px: i32) -> HICON {
+    use windows::Win32::{
+        Foundation::SIZE,
+        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
+    };
+    let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(path).as_ptr()), None) else { return null_mut() };
+    let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
+    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
+    let color = bmp.0 as HBITMAP;
+    if !bitmap_has_alpha(color) {
+        DeleteObject(color);
+        return sysimage_icon(path);
+    }
+    let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
+    let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+    let ic = CreateIconIndirect(&ii);
+    DeleteObject(mask);
+    DeleteObject(color);
+    ic
+}
+
+/// The picture of an image file as the shell has it cached (the thumbnail Explorer shows), at about `px` pixels, as an icon to draw
+/// covering a box. Null when the shell has none made: the caller falls back to the file's icon, never waiting for one to be made.
+pub(crate) unsafe fn item_thumb(path: &str, px: i32) -> HICON {
+    use windows::Win32::{
+        Foundation::SIZE,
+        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY},
+    };
+    let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(path).as_ptr()), None) else { return null_mut() };
+    let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
+    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY | SIIGBF_BIGGERSIZEOK) else { return null_mut() };
+    let color = bmp.0 as HBITMAP;
+    let mut bm: BITMAP = zeroed();
+    if GetObjectW(color, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+        DeleteObject(color);
+        return null_mut();
+    }
+    let mask = CreateBitmap(bm.bmWidth, bm.bmHeight, 1, 1, null());
+    let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+    let ic = CreateIconIndirect(&ii);
+    DeleteObject(mask);
+    DeleteObject(color);
+    ic
+}
+
+/// Whether a 32-bit bitmap from `IShellItemImageFactory` carries any alpha. Old icons keep their transparency only in the AND
+/// mask, which the factory drops: every alpha byte is 0, and an icon built from such a bitmap would be opaque with a black
+/// background. (A bitmap that cannot be read counts as having alpha: nothing better to do with it.)
+unsafe fn bitmap_has_alpha(bmp: HBITMAP) -> bool {
+    let mut bm: BITMAP = zeroed();
+    if GetObjectW(bmp, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+        return true;
+    }
+    let (w, h) = (bm.bmWidth, bm.bmHeight);
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut bi: BITMAPINFO = zeroed();
+    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..zeroed() };
+    let dc = GetDC(null_mut());
+    let rows = GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
+    ReleaseDC(null_mut(), dc);
+    rows == 0 || px.iter().any(|p| p >> 24 != 0)
+}
+
+/// The icon of `path` from the system image list (48 px, `SHIL_EXTRALARGE`), where the mask of an old icon is kept and
+/// `ILD_TRANSPARENT` turns it into real transparency. Used when the shell item's bitmap has no alpha at all. Null if there is none.
+unsafe fn sysimage_icon(path: &str) -> HICON {
+    use windows_sys::{Win32::UI::Controls::{HIMAGELIST, ILD_TRANSPARENT, ImageList_GetIcon}, core::GUID};
+    let mut sfi: SHFILEINFOW = zeroed();
+    if SHGetFileInfoW(wide(path).as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX) == 0 {
+        return null_mut();
+    }
+    const IID_IIMAGELIST: GUID = GUID { data1: 0x46EB5926, data2: 0x582E, data3: 0x4017, data4: [0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50] };
+    let mut list: *mut core::ffi::c_void = null_mut();
+    if SHGetImageList(SHIL_EXTRALARGE as i32, &IID_IIMAGELIST, &mut list) < 0 || list.is_null() {
+        return null_mut();
+    }
+    let ic = ImageList_GetIcon(list as HIMAGELIST, sfi.iIcon, ILD_TRANSPARENT);
+    // SAFETY: `list` is a COM object; slot 2 of its vtable is IUnknown::Release, dropping the reference SHGetImageList added.
+    let release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32 = std::mem::transmute(*(*list.cast::<*const usize>()).add(2));
+    release(list);
+    ic
+}
+
+thread_local! {
+    static EXE_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new()); // crisp icons of running apps, by exe
+}
+
+/// Icon of a running window for its bar button: its exe's icon at the exact size (cached), else what the window reports.
+/// Apps run by a generic host (Store apps in ApplicationFrameHost, Java games in javaw, scripts in python...) would all
+/// get the host's icon: those keep the window's own icon.
+pub(crate) unsafe fn win_icon(w: HWND) -> HICON {
+    let exe = exe_of(w);
+    let own = |w| {
+        let i = icon_of(w);
+        if i.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { i } // never a blank button (#91)
+    };
+    if exe.is_empty() || is_host(&exe) {
+        // a Store app lives in ApplicationFrameHost: the shell draws the icon of the app id of the frame's CoreWindow
+        if exe.ends_with("applicationframehost.exe") {
+            let ic = store_icon(w);
+            if !ic.is_null() {
+                return ic;
+            }
+        }
+        return own(w);
+    }
+    let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(exe.clone()).or_insert_with(|| item_icon(&exe, bar_icon_px())));
+    if ic.is_null() { own(w) } else { ic }
+}
+
+pub(crate) fn is_host(exe: &str) -> bool {
+    const HOSTS: [&str; 8] = ["applicationframehost.exe", "javaw.exe", "java.exe", "pythonw.exe", "python.exe", "mmc.exe", "rundll32.exe", "dllhost.exe"];
+    HOSTS.iter().any(|h| exe.rsplit('\\').next() == Some(*h))
+}
+
+/// Icon of the Store app behind an ApplicationFrameHost window (cached by app id), null if it cannot be found.
+unsafe fn store_icon(frame: HWND) -> HICON {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    let core = FindWindowExW(frame, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
+    if core.is_null() {
+        return null_mut();
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(core, &mut pid);
+    let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if p.is_null() {
+        return null_mut();
+    }
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
+    CloseHandle(p);
+    if !ok {
+        return null_mut();
+    }
+    let id = format!(r"shell:AppsFolder\{}", wstr_of(&buf));
+    EXE_ICONS.with_borrow_mut(|m| *m.entry(id.clone()).or_insert_with(|| item_icon(&id, bar_icon_px())))
+}
+
+pub(crate) unsafe fn icon_of(h: HWND) -> HICON {
+    for which in [1usize, 2] {
+        // ICON_BIG, ICON_SMALL2
+        let mut r = 0usize;
+        SendMessageTimeoutW(h, WM_GETICON, which, 0, SMTO_ABORTIFHUNG, 40, &mut r);
+        if r != 0 {
+            return r as HICON;
+        }
+    }
+    let c = GetClassLongPtrW(h, GCLP_HICON);
+    (if c != 0 { c } else { GetClassLongPtrW(h, GCLP_HICONSM) }) as HICON
+}
+
+/// The dominant saturated colour of an icon (what its window indicator is painted in), `None` for grey ones.
+unsafe fn dominant(ic: HICON) -> Option<ui::gfx::Rgba> {
+    let mut ii: ICONINFO = zeroed();
+    if GetIconInfo(ic, &mut ii) == 0 {
+        return None;
+    }
+    if !ii.hbmMask.is_null() {
+        DeleteObject(ii.hbmMask);
+    }
+    let color = ii.hbmColor;
+    if color.is_null() {
+        return None;
+    }
+    let mut bm: BITMAP = zeroed();
+    GetObjectW(color, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _);
+    let (w, h) = (bm.bmWidth, bm.bmHeight);
+    let mut px = vec![0u32; (w.max(0) * h.max(0)) as usize];
+    if !px.is_empty() {
+        let mut bi: BITMAPINFO = zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..zeroed() };
+        let dc = GetDC(null_mut());
+        GetDIBits(dc, color, 0, h as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(null_mut(), dc);
+    }
+    DeleteObject(color);
+    let alpha_used = px.iter().any(|p| p >> 24 != 0);
+    // 12 hue buckets, each pixel weighing saturation x brightness: the loudest hue wins over big grey areas
+    let mut bucket = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); 12];
+    for &p in &px {
+        if alpha_used && p >> 24 < 128 {
+            continue;
+        }
+        let (r, g, b) = (((p >> 16) & 255) as f32 / 255.0, ((p >> 8) & 255) as f32 / 255.0, (p & 255) as f32 / 255.0);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        let (sat, d) = (if mx > 0.0 { (mx - mn) / mx } else { 0.0 }, mx - mn);
+        if sat < 0.35 || mx < 0.35 {
+            continue;
+        }
+        let hue = if mx == r { ((g - b) / d).rem_euclid(6.0) } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+        let k = (hue * 2.0) as usize % 12;
+        let wt = sat * mx;
+        let e = &mut bucket[k];
+        *e = (e.0 + wt, e.1 + r * wt, e.2 + g * wt, e.3 + b * wt);
+    }
+    let best = bucket.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    if best.0 < (w * h) as f32 * 0.02 {
+        return None;
+    }
+    let c = ui::gfx::Rgba::new(best.1 / best.0, best.2 / best.0, best.3 / best.0, 1.0);
+    Some(c.mix(ui::gfx::Rgba::pure_white(1.0), 0.12))
+}
+
+thread_local! {
+    static ICON_COLOR: RefCell<HashMap<usize, Option<ui::gfx::Rgba>>> = RefCell::new(HashMap::new());
+}
+
+/// The window indicator colour of an icon: its dominant hue, worked out once per icon; the accent for grey ones.
+pub(crate) unsafe fn icon_color(ic: HICON) -> ui::gfx::Rgba {
+    let c = ICON_COLOR.with_borrow_mut(|m| {
+        if m.len() > 256 {
+            m.clear();
+        }
+        *m.entry(ic as usize).or_insert_with(|| if ic.is_null() { None } else { dominant(ic) })
+    });
+    c.unwrap_or_else(|| ui::gfx::Rgba::colorref(pal().accent))
+}
+
+/// `DestroyIcon` for an icon the renderer may have drawn: its cached bitmaps go first (the handle value will be reused).
+pub(crate) unsafe fn destroy_icon(ic: HICON) {
+    ui::gfx::retire_icon(wicon(ic));
+    DestroyIcon(ic);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_bitmap_without_alpha_is_told_from_one_with_it() {
+        let make = |px: [u32; 4]| unsafe { super::CreateBitmap(2, 2, 1, 32, px.as_ptr().cast()) };
+        // SAFETY: bitmaps made and freed here.
+        unsafe {
+            let (clear, lit) = (make([0x0012_3456; 4]), make([0x0012_3456, 0, 0, 0x8012_3456]));
+            assert!(!super::bitmap_has_alpha(clear), "an old icon: all alpha bytes are 0");
+            assert!(super::bitmap_has_alpha(lit));
+            super::DeleteObject(clear);
+            super::DeleteObject(lit);
+        }
+    }
+}

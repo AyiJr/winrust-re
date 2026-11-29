@@ -3,8 +3,8 @@
 //! .1, `0 16px 40px` shadow. It plays `t2` for 2.4 s: it fades in and settles over the first 12 %, rests until 85 %, then
 //! fades out while it drifts 6 px away; each leg eases with `cubic-bezier(.2,.9,.1,1)`.
 //!
-//! A shared component: any panel or bar action can call [`show`]. [`Toast`] is the windowless core; [`show`] and [`hide`]
-//! drive the one real window (click-through, never active; composed, or layered without DirectComposition), so a panel that is open keeps the focus.
+//! A shared component: any panel or bar action can call [`show`]. [`Toast`] is the windowless core; [`show`]
+//! drives the one real window (click-through, never active; composed, or layered without DirectComposition), so a panel that is open keeps the focus.
 
 use std::cell::RefCell;
 
@@ -86,10 +86,6 @@ impl Toast {
         self.bar = bar;
         self.since = Some(now);
         self.painted = None;
-    }
-
-    pub fn hide(&mut self) {
-        self.since = None;
     }
 
     /// The pill is shown on the monitor `mon` (left, top, width, height, device pixels) from now on.
@@ -242,13 +238,6 @@ pub fn show(text: &str, side: Side, bar: (i32, i32, i32, i32), mon: (i32, i32, i
         h.toast.on(mon);
         h.toast.show(&mut h.gfx, text, side, bar, t);
         h.frame(t);
-    });
-}
-
-pub fn hide() {
-    with(|h| {
-        h.toast.hide();
-        h.frame(now());
     });
 }
 

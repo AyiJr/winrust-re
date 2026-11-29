@@ -1,0 +1,308 @@
+//! topbar: the real taskbar hidden and given back, the strip the bar reserves on its monitor (the work area), and the
+//! maximized windows that follow it (split out of main.rs; shares its items through `super::*`).
+use super::*;
+
+unsafe fn set_state(hwnd: HWND, state: usize) {
+    let mut ab: APPBARDATA = zeroed();
+    ab.cbSize = size_of::<APPBARDATA>() as u32;
+    ab.hWnd = hwnd;
+    ab.lParam = state as isize;
+    SHAppBarMessage(ABM_SETSTATE, &mut ab);
+}
+
+/// Hides the real taskbars (every monitor's) and sets them to auto-hide so Windows gives their work-area strips back. Only a
+/// taskbar that is shown is hidden, and the mode is set only when it is not auto-hide already: doing both on every pass made
+/// Explorer lay its taskbars out and show them again, and the pass came again for the show (see `win_event`).
+pub(crate) unsafe fn hide_taskbar() {
+    let first = tray()[0];
+    if !first.is_null() {
+        let mut ab: APPBARDATA = zeroed();
+        ab.cbSize = size_of::<APPBARDATA>() as u32;
+        ab.hWnd = first;
+        if autohide_needed(SHAppBarMessage(ABM_GETSTATE, &mut ab)) {
+            set_state(first, ABS_AUTOHIDE as usize);
+        }
+    }
+    for t in taskbar_windows().into_iter().filter(|&t| IsWindowVisible(t) != 0) {
+        ShowWindow(t, SW_HIDE);
+    }
+}
+
+fn taskbar_state_file() -> PathBuf {
+    appdata_file("topbar-taskbar-state.txt")
+}
+
+/// The taskbar mode (always on top / auto-hide bits) the user had before the bar hid it. It lives in a file so that
+/// `--restore` (reshell's watchdog after a crash) puts back the user's own mode, not the Windows default.
+pub(crate) fn saved_taskbar_state() -> Option<usize> {
+    std::fs::read_to_string(taskbar_state_file()).ok()?.trim().parse().ok()
+}
+
+pub(crate) fn forget_taskbar_state() {
+    let _ = std::fs::remove_file(taskbar_state_file());
+}
+
+/// At start: the mode to give back later. A file left by a crashed run wins (explorer's current mode is then our own
+/// auto-hide); otherwise the current mode is the user's and is written down. Without explorer's taskbar: the default.
+pub(crate) unsafe fn remember_taskbar_state() -> usize {
+    if let Some(s) = saved_taskbar_state() {
+        return s;
+    }
+    let tb = tray()[0];
+    if tb.is_null() {
+        return ABS_ALWAYSONTOP as usize;
+    }
+    let mut ab: APPBARDATA = zeroed();
+    ab.cbSize = size_of::<APPBARDATA>() as u32;
+    ab.hWnd = tb;
+    let s = SHAppBarMessage(ABM_GETSTATE, &mut ab);
+    let _ = std::fs::write(taskbar_state_file(), s.to_string());
+    s
+}
+
+pub(crate) unsafe fn show_taskbar(state: usize) {
+    set_state(tray()[0], state);
+    for t in taskbar_windows() {
+        ShowWindow(t, SW_SHOWNA);
+    }
+}
+
+/// The "taskman" window is what Explorer's taskbar is to Windows. Without Explorer nobody holds it, Windows treats minimized windows
+/// as loose icons and leaves them as caption stubs on the desktop; holding it (`bar`) makes them hide properly and gets us
+/// HSHELL_GETMINRECT. Explorer must have it whenever it runs as the shell: one lent for a Windows Settings page
+/// (common::settings) that could not take it started without its shell services, and the Settings window stayed cloaked by the
+/// shell (DWM_CLOAKED_SHELL), never on screen. So the bar holds it only while there is no Explorer taskbar and nothing is lent,
+/// lets go as soon as either appears, and takes it back once Explorer is gone (its window, and with it the role, goes away).
+pub(crate) unsafe fn taskman_sync(bar: HWND) {
+    let u = GetModuleHandleW(wide("user32.dll").as_ptr());
+    let (Some(get), Some(set)) = (GetProcAddress(u, c"GetTaskmanWindow".as_ptr().cast()), GetProcAddress(u, c"SetTaskmanWindow".as_ptr().cast())) else { return };
+    let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn() -> HWND>(get);
+    let set = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(HWND) -> i32>(set);
+    let explorer = winrust_common::settings::explorer_lent() || !find_other("Shell_TrayWnd").is_null();
+    let cur = get();
+    if explorer && cur == bar {
+        set(null_mut());
+    } else if !explorer && cur.is_null() && !bar.is_null() {
+        set(bar);
+    }
+}
+
+// explorer re-shows its taskbar on hover / restart; hide it again
+pub(crate) unsafe fn hide_taskbar_if_shown() {
+    if taskbar_windows().into_iter().any(|t| IsWindowVisible(t) != 0) {
+        hide_taskbar();
+    }
+}
+
+/// Reserves the strip the bar takes on its monitor (maximized windows stay clear of it) and draws it in its place.
+pub(crate) unsafe fn place(hwnd: HWND) {
+    let Some(bar) = bars::of(hwnd) else { return };
+    let mon = bar.mon.get();
+    let side = i18n::style::side();
+    let (mut ab, r) = query_strip(&bar);
+    SHAppBarMessage(ABM_SETPOS, &mut ab);
+    bar.strip.set(r);
+    // No explorer (rs-shell / rust-explorer): nobody handles appbars, so set the work area ourselves. Without it maximized
+    // windows slide under the bar and, covering the whole monitor, count as "fullscreen" and hide the bar.
+    // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
+    let w = bars::work_rect(mon.rect, side, r);
+    set_work_area(RECT { left: w.0, top: w.1, right: w.2, bottom: w.3 }, mon.id);
+    // the window in front may have lost its maximized state while the strip was free (the bar restarting): it would run under it
+    remaximize_lost(GetForegroundWindow());
+    // No raise here: the bar is topmost from its creation on. Raising it again (this runs on every display change, which a game
+    // switching into fullscreen causes) put it over the game and knocked that out of fullscreen, in a loop (#197).
+    redraw(hwnd);
+}
+
+/// ABN_POSCHANGED: another appbar moved. A bar is put again only if its strip would now be elsewhere or Explorer touched the
+/// work area of its monitor (see `bars::place_needed`): every `ABM_SETPOS` tells the other appbars, and the main bar used to place
+/// itself on every notice, so that Explorer's taskbar showing and hiding on the same monitor (it does for some seconds at
+/// sign-in) made each bar set the work area, repaint and tell Explorer again, over and over. What is still due after a burst of
+/// `bars::PLACE_BURST` placings in a second waits for timer 13.
+pub(crate) unsafe fn place_if_moved(hwnd: HWND) {
+    let Some(bar) = bars::of(hwnd) else { return };
+    let mon = bar.mon.get();
+    let held = bar.strip.get();
+    let want = bars::work_rect(mon.rect, i18n::style::side(), held);
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let now = if GetMonitorInfoW(mon.id as HMONITOR, &mut mi) != 0 { (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) } else { want };
+    if !bars::place_needed(query_strip(&bar).1, held, now, want) {
+        // nothing moved: only the bar's place in front of Explorer's taskbar may need asking again
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        return;
+    }
+    let (span, ok) = bars::place_budget(bar.placed.get(), now_ms());
+    if ok {
+        bar.placed.set(span);
+        place(hwnd);
+    } else {
+        SetTimer(hwnd, 13, bars::PLACE_SPAN_MS as u32, None);
+    }
+}
+
+/// What `ABM_QUERYPOS` leaves of the strip the bar asks for on its monitor: the request, ready for `ABM_SETPOS`, and the strip.
+unsafe fn query_strip(bar: &bars::BarCx) -> (APPBARDATA, bars::R4) {
+    let mon = bar.mon.get();
+    let side = i18n::style::side();
+    let hwnd = bar.hwnd;
+    let mut ab: APPBARDATA = zeroed();
+    ab.cbSize = size_of::<APPBARDATA>() as u32;
+    ab.hWnd = hwnd;
+    // the bar and its gap to the screen edge (classic: no gap): maximized windows end above it, the dock included;
+    // auto-hide reserves nothing (the bar slides in over the windows)
+    let strip = if i18n::style::autohide() { 0 } else { bar.dp(shape().reserve()) };
+    ab.uEdge = match side {
+        Side::Left => ABE_LEFT,
+        Side::Right => ABE_RIGHT,
+        Side::Bottom => ABE_BOTTOM,
+    };
+    let r = bars::strip_rect(mon.rect, side, strip);
+    ab.rc = RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 };
+    SHAppBarMessage(ABM_QUERYPOS, &mut ab);
+    let r = bars::settle_strip(mon.rect, side, (ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom), strip);
+    ab.rc = RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 };
+    (ab, r)
+}
+
+/// Sets the work area of the monitor `mon` (a handle); `want` is inside it, which is how `SPI_SETWORKAREA` knows which one.
+pub(crate) unsafe fn set_work_area(mut want: RECT, mon: isize) {
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon as HMONITOR, &mut mi) == 0 {
+        return;
+    }
+    let cur = mi.rcWork;
+    if (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom) {
+        // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and post the notice instead.
+        // uiParam TRUE is what Explorer's taskbar passes: Windows then fits the monitor's maximized windows to the new area itself,
+        // the way apps know from the taskbar, posted to each window's own thread (the call returned in about a millisecond, a
+        // maximized Chrome was refitted 20 ms later and stayed maximized). The bar's own pass below stays for any window Windows
+        // leaves; both arrive at the same rectangle, so a window is not moved twice to different places.
+        SystemParametersInfoW(SPI_SETWORKAREA, 1, &mut want as *mut _ as *mut _, 0);
+        PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
+        EnumWindows(Some(fit_maximized), &(want, cur, mon) as *const (RECT, RECT, isize) as isize);
+    }
+}
+
+/// A window that was already maximized keeps its old size when the work area changes: trim it where the area shrank, and
+/// stretch the edges that sat on the old area's edge where it grew (size only, no restore).
+unsafe extern "system" fn fit_maximized(h: HWND, lp: isize) -> i32 {
+    let (want, old, mon) = *(lp as *const (RECT, RECT, isize));
+    // the work area is that of one monitor: a window maximized on another one is not touched
+    if IsWindowVisible(h) == 0 || IsZoomed(h) == 0 || MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) as isize != mon {
+        return 1;
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(h, &mut r);
+    let f = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER); // a maximized window overhangs by its border
+    let n = fit_edges(r, old, want, f);
+    if (n.left, n.top, n.right, n.bottom) != (r.left, r.top, r.right, r.bottom) && n.right > n.left && n.bottom > n.top {
+        SetWindowPos(h, null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    1
+}
+
+/// A maximized window's rectangle `r` (it overhangs the work area by `f`) once the work area went from `old` to `want`: an
+/// edge on the old area's edge follows the new one, an edge past the new area comes in.
+fn fit_edges(r: RECT, old: RECT, want: RECT, f: i32) -> RECT {
+    let lo = |r: i32, old: i32, want: i32| if r == old - f || r < want - f { want - f } else { r };
+    let hi = |r: i32, old: i32, want: i32| if r == old + f || r > want + f { want + f } else { r };
+    RECT { left: lo(r.left, old.left, want.left), top: lo(r.top, old.top, want.top), right: hi(r.right, old.right, want.right), bottom: hi(r.bottom, old.bottom, want.bottom) }
+}
+
+/// Puts back a window that lost its maximized state while it had a maximized window's size on the whole monitor: it then runs
+/// under the bar, and the fits above pass it by because it is not maximized (Brave was seen at -8,-8,2568,1448, not maximized, on a
+/// 2560x1440 monitor whose bar keeps 62 px; a maximized Chrome stays maximized through the bar's release and take of the strip, so
+/// the state is lost some other way, and is repaired here rather than prevented). Only the window in front is put right, so
+/// nothing the user did not pick is activated or raised: it is called with the foreground window when that changes and when the
+/// bar takes its strip. It first gets a restore size inside the work area, or "Restore down" would bring back the size that runs
+/// under the bar, and is then maximized again. Both steps are posted to the window's own thread: a hung window must not hold up
+/// the bar.
+pub(crate) unsafe fn remaximize_lost(h: HWND) {
+    if h.is_null() || IsIconic(h) != 0 || bars::of(h).is_some() {
+        return;
+    }
+    let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let mut r: RECT = zeroed();
+    if GetMonitorInfoW(mon, &mut mi) == 0 || GetWindowRect(h, &mut r) == 0 {
+        return;
+    }
+    // the overhang at the monitor's scale: a window that is not aware of scaling is stretched to it by the system
+    let (mut dx, mut dy) = (96u32, 96u32);
+    windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(mon, 0, &mut dx, &mut dy);
+    let f = windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXFRAME, dx) + windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dx);
+    if !lost_maximize(r, mi.rcMonitor, mi.rcWork, f, GetWindowLongW(h, GWL_STYLE) as u32, IsZoomed(h) != 0) {
+        return;
+    }
+    let n = restore_rect(mi.rcWork);
+    SetWindowPos(h, null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    ShowWindowAsync(h, SW_MAXIMIZE);
+}
+
+/// True for a window with a maximized window's size on the whole monitor `m` that is not maximized: it overhangs every edge by
+/// its resize border `f`, while something keeps a strip of that monitor (`work` is smaller), which the window then covers. Only
+/// framed windows that can be maximized count: F11 and video fullscreen drop the frame, a borderless game sized to the monitor has
+/// none and does not overhang, and an exact match on all four edges is no size a window is dragged to.
+fn lost_maximize(r: RECT, m: RECT, work: RECT, f: i32, style: u32, zoomed: bool) -> bool {
+    let framed = style & WS_CAPTION == WS_CAPTION && style & (WS_THICKFRAME | WS_MAXIMIZEBOX) == (WS_THICKFRAME | WS_MAXIMIZEBOX);
+    let strip = (work.left, work.top, work.right, work.bottom) != (m.left, m.top, m.right, m.bottom);
+    let whole = (r.left, r.top, r.right, r.bottom) == (m.left - f, m.top - f, m.right + f, m.bottom + f);
+    !zoomed && style & (WS_MINIMIZE | WS_CHILD) == 0 && framed && strip && whole && f > 0
+}
+
+/// The restore size `remaximize_lost` gives: three quarters of the work area `w` each way, in its middle (the window's own
+/// restore size is lost with its maximized state).
+fn restore_rect(w: RECT) -> RECT {
+    let (cw, ch) = ((w.right - w.left) * 3 / 4, (w.bottom - w.top) * 3 / 4);
+    let (l, t) = (w.left + (w.right - w.left - cw) / 2, w.top + (w.bottom - w.top - ch) / 2);
+    RECT { left: l, top: t, right: l + cw, bottom: t + ch }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn maximized_windows_follow_the_work_area_both_ways() {
+        let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
+        let t = |r: super::RECT| (r.left, r.top, r.right, r.bottom);
+        // the bar (48 high) went away: a window that filled the old area grows, f = 8 overhang
+        assert_eq!(t(super::fit_edges(rc(-8, -8, 1928, 1032), rc(0, 0, 1920, 1032 - 8 - 8 + 8), rc(0, 0, 1920, 1080), 8)), (-8, -8, 1928, 1088));
+        // the bar came back: it shrinks
+        assert_eq!(t(super::fit_edges(rc(-8, -8, 1928, 1088), rc(0, 0, 1920, 1080), rc(0, 0, 1920, 1032), 8)), (-8, -8, 1928, 1040));
+        // a window that was not filling the old area is left alone
+        assert_eq!(t(super::fit_edges(rc(-8, -8, 1928, 900), rc(0, 0, 1920, 1080), rc(0, 0, 1920, 1080), 8)), (-8, -8, 1928, 900));
+    }
+
+    #[test]
+    fn a_window_that_lost_its_maximized_state_under_the_strip_is_found() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_THICKFRAME};
+        let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
+        let lost = super::lost_maximize;
+        let (m, work) = (rc(0, 0, 2560, 1440), rc(0, 0, 2560, 1378));
+        let brave = 0x16CF_0000; // as seen live: visible, caption, thick frame, minimize and maximize boxes, not maximized
+        assert!(lost(rc(-8, -8, 2568, 1448), m, work, 8, brave, false), "Brave as seen live: under the bar's strip");
+        assert!(!lost(rc(-8, -8, 2568, 1448), m, work, 8, brave, true), "maximized: the fits handle it");
+        assert!(!lost(rc(-8, -8, 2568, 1448), m, m, 8, brave, false), "no strip kept on that monitor: it covers nothing");
+        assert!(!lost(rc(-8, -8, 2568, 1386), m, work, 8, brave, false), "the size of the work area: not under the strip");
+        assert!(!lost(rc(-8, -8, 2568, 1440), m, work, 8, brave, false), "one edge off: a size the user gave it");
+        assert!(!lost(m, m, work, 8, brave & !WS_CAPTION, false), "F11 / video fullscreen: no frame, left alone");
+        assert!(!lost(rc(-8, -8, 2568, 1448), m, work, 8, brave & !WS_CAPTION & !WS_THICKFRAME, false), "a borderless window drawn past the edges");
+        assert!(!lost(rc(-8, -8, 2568, 1448), m, work, 8, brave & !WS_MAXIMIZEBOX, false), "cannot be maximized");
+        assert!(!lost(rc(-8, -8, 2568, 1448), m, work, 8, brave | WS_MINIMIZE, false));
+        assert!(!lost(rc(-8, -8, 2568, 1448), m, work, 8, brave | WS_CHILD, false));
+        // a second monitor left of the primary one, at 150 %: the overhang is the border at that scale
+        let (m2, w2) = (rc(-1920, -204, 0, 876), rc(-1920, -204, 0, 814));
+        assert!(lost(rc(-1932, -216, 12, 888), m2, w2, 12, WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX, false));
+        assert!(!lost(rc(-1928, -212, 8, 884), m2, w2, 12, WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX, false));
+    }
+
+    #[test]
+    fn a_put_right_window_restores_to_the_middle_of_the_work_area() {
+        let t = |r: super::RECT| (r.left, r.top, r.right, r.bottom);
+        assert_eq!(t(super::restore_rect(super::RECT { left: 0, top: 0, right: 2560, bottom: 1378 })), (320, 172, 2240, 1205));
+        // a bar on the left: the work area does not start at the monitor's edge
+        assert_eq!(t(super::restore_rect(super::RECT { left: 62, top: 0, right: 1920, bottom: 1080 })), (294, 135, 1687, 945));
+    }
+}

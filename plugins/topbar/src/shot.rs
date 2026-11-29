@@ -119,7 +119,7 @@ unsafe fn to_clipboard(bmp: HBITMAP, png: Option<&std::path::Path>) -> bool {
     if rows == 0 {
         return false;
     }
-    dib[40..].chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    dib[40..].as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
     // the PNG: the saved file's bytes, or a temporary file's
     let temp = std::env::temp_dir().join(format!("winrust-clip-{}.png", std::process::id()));
     let png_bytes = match png {

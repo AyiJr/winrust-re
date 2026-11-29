@@ -1,7 +1,5 @@
 //! Rendering helpers for the Obsidian bar.
-#![allow(dead_code)] // wired into the renderer in the next step
-#[allow(unused_imports)]
-pub use winrust_ui::{gfx, anim, svg, frame};
+pub use winrust_ui::{gfx, anim};
 /// How many text layouts a generation of each renderer's cache holds. A layout costs ~18 KB of private memory whatever its text,
 /// and the default (2048 a generation, two generations, made for lists of thousands of rows) let the panels' renderer grow to
 /// ~74 MB over a session. A frame of any panel draws and measures under 150 strings; the panels' own renderer, which shows

@@ -1,0 +1,247 @@
+//! topbar: what the bar shows, gathered: the windows and their buttons (on window events and as a safety net) and the status
+//! polled once a second (split out of main.rs; shares its items through `super::*`).
+use super::*;
+
+thread_local! {
+    static EXE_CACHE: RefCell<HashMap<usize, (u32, String)>> = RefCell::new(HashMap::new()); // hwnd -> (pid, exe): refresh runs twice a second
+}
+
+pub(crate) unsafe fn exe_of(h: HWND) -> String {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    if let Some(e) = EXE_CACHE.with_borrow(|c| c.get(&(h as usize)).filter(|(p, e)| *p == pid && !e.is_empty()).map(|(_, e)| e.clone())) {
+        return e;
+    }
+    let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if p.is_null() {
+        return String::new();
+    }
+    let (mut b, mut n) = ([0u16; 520], 520u32);
+    let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n);
+    CloseHandle(p);
+    let exe = if ok == 0 { String::new() } else { String::from_utf16_lossy(&b[..n as usize]).to_lowercase() };
+    EXE_CACHE.with_borrow_mut(|c| {
+        if c.len() > 512 {
+            c.clear(); // closed windows never leave on their own
+        }
+        c.insert(h as usize, (pid, exe.clone()));
+    });
+    exe
+}
+
+pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
+    let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    let mut cloaked = 0u32; // UWP windows that are suspended / on another desktop are visible but cloaked
+    DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4);
+    let mut cls = [0u16; 32];
+    let n = GetClassNameW(h, cls.as_mut_ptr(), 32) as usize;
+    let ours = matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "topbar" | "topbar_extra");
+    let skipped = SKIP.with_borrow(|s| s.contains(&h));
+    // a Store app's frame parked (minimized) on another of the bar's own desktops is still in Windows' lists: not here
+    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !skipped && !desks_win::elsewhere(h) {
+        (*(lp as *mut Vec<HWND>)).push(h);
+    }
+    1
+}
+
+pub(crate) fn refresh_buttons() {
+    let mut wins: Vec<HWND> = Vec::new();
+    unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
+    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut() }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut() })));
+    let mut loose: Vec<HWND> = Vec::new();
+    let explorer = file_explorer_exe();
+    let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
+    for w in wins {
+        let exe = unsafe { exe_of(w) };
+        let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
+        // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin or window without one
+        // takes any window of its exe
+        let pin = PINS.with_borrow(|p| {
+            let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == exe).collect();
+            let id = unsafe { win_meta(w).0 };
+            if mine.is_empty() {
+                return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, &exe, &id));
+            }
+            mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
+        });
+        match pin {
+            Some(i) => btns[1 + i].wins.push(w),
+            None => loose.push(w),
+        }
+    }
+    // EnumWindows lists by z-order, so clicking a window would jump its button to the front: keep the order they first appeared in
+    let mut keys: Vec<String> = vec![String::new(); btns.len()]; // keys[i] belongs to btns[i]; "" matches nothing
+    ORDER.with_borrow_mut(|o| {
+        o.retain(|w| loose.contains(w));
+        o.extend(loose.iter().filter(|w| !o.contains(w)).copied().collect::<Vec<_>>());
+        for &w in o.iter() {
+            // windows of one app share a button (a click then offers the list); generic hosts (Store apps, java...) stay apart (#90)
+            // the window's own AppUserModelID is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
+            let exe = unsafe { exe_of(w) };
+            let key = format!("{exe}|{}", unsafe { win_meta(w).0 });
+            let same = (!exe.is_empty() && !is_host(&exe)).then(|| keys.iter().position(|k| *k == key)).flatten();
+            match same {
+                Some(i) => btns[i].wins.push(w),
+                None => {
+                    btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 } });
+                    keys.push(key);
+                }
+            }
+        }
+    });
+    BTNS.set(btns);
+    unsafe { bars::rebuild_buttons() };
+}
+
+thread_local! {
+    // hwnd -> (pid, when read, AppUserModelID, icon): the AUMID is a COM call and a host app's icon up to two 40 ms
+    // WM_GETICON round trips, too much for every refresh; re-read after META_TTL (apps set both shortly after start)
+    static META: RefCell<HashMap<usize, Meta>> = RefCell::new(HashMap::new());
+}
+
+/// What was read of a window: its process, when, its AppUserModelID, its icon, and how many times it has been read.
+type Meta = (u32, u64, String, HICON, u8);
+
+/// How long what was read of a window stays good, by how many times it was read: the second read comes after 4 s (apps set the id
+/// and the icon shortly after they start), then they are asked again only every 30 s. Re-reading every window every 4 s on each
+/// refresh was ~0.3 ms per window (a COM call and an icon round trip), about a millisecond of CPU a second with a dozen windows.
+fn meta_ttl(reads: u8) -> u64 {
+    if reads < 2 { 4000 } else { 30_000 }
+}
+
+unsafe fn win_meta(w: HWND) -> (String, HICON) {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(w, &mut pid);
+    let now = now_ms();
+    if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < meta_ttl(e.4)).map(|e| (e.2.clone(), e.3))) {
+        return v;
+    }
+    let v = (win_aumid(w), win_icon(w));
+    META.with_borrow_mut(|m| {
+        let reads = m.get(&(w as usize)).filter(|e| e.0 == pid).map_or(0, |e| e.4.saturating_add(1));
+        if m.len() > 512 {
+            m.clear(); // closed windows never leave on their own
+        }
+        m.insert(w as usize, (pid, now, v.0.clone(), v.1, reads));
+    });
+    v
+}
+
+/// A minimized window that Windows left as a caption stub on the desktop (it sits at the bottom left with its restore /
+/// maximize / close buttons) goes off screen, as explorer's taskbar would have done. Restoring it is unaffected.
+unsafe fn hide_stub(w: HWND) {
+    let mut r: RECT = zeroed();
+    if IsIconic(w) != 0 && GetWindowRect(w, &mut r) != 0 && r.left > -30000 {
+        SetWindowPos(w, null_mut(), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+pub(crate) fn refresh() {
+    refresh_windows();
+    refresh_status();
+}
+
+/// The buttons: on window events (win_event) and every few seconds as a safety net.
+pub(crate) fn refresh_windows() {
+    unsafe { desks_win::sync() }; // the bar's own desktops learn of new and closed windows (nothing while Explorer runs)
+    refresh_buttons();
+    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w) }));
+}
+
+/// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.
+pub(crate) fn refresh_status() {
+    let n = TICK.get();
+    TICK.set(n + 1);
+    unsafe {
+        let mut p: SYSTEM_POWER_STATUS = zeroed();
+        let ok = GetSystemPowerStatus(&mut p) != 0 && p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100;
+        BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
+        read_volume();
+        let up = !find_other("Shell_TrayWnd").is_null();
+        let was = EXPLORER_UP.swap(up, Relaxed);
+        if was != up {
+            desks_win::explorer(up); // Windows' desktops while it runs; what the bar hid comes back if it stays
+        }
+        if was && !up {
+            bars::all().iter().for_each(|b| place(b.hwnd)); // Explorer (started for Settings) is gone and took the reserved strips with it
+            // icons that apps put into Explorer's (hidden) tray went with it: ask every app to register again, now with us.
+            // The empty-tray check below misses this when some icons already reached the bar.
+            announce();
+        }
+        if TAPPS.with_borrow(|t| t.is_empty()) && n % 4 == 2 {
+            announce(); // no icons yet (apps started before us, or explorer restarted): ask them to register again
+        }
+        if n.is_multiple_of(3) {
+            read_wifi();
+        }
+    }
+    unsafe {
+        // icons of apps that died without NIM_DELETE
+        TAPPS.with_borrow_mut(|t| {
+            t.retain(|x| {
+                let alive = IsWindow(x.hwnd) != 0;
+                if !alive {
+                    destroy_icon(x.icon);
+                }
+                alive
+            })
+        });
+        // explorer re-raises its own Shell_TrayWnd now and then; ours must stay in front so apps keep finding it first
+        SetWindowPos(HOST.get(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+thread_local! {
+    pub(crate) static WIN_DIRTY: Cell<bool> = const { Cell::new(false) }; // a window refresh is already scheduled (timer 8)
+}
+
+/// Window events (WINEVENT_OUTOFCONTEXT: delivered on the bar's thread inside GetMessageW). Instead of enumerating every
+/// window twice a second, the bar looks again ~30 ms after something that can change a button happened.
+pub(crate) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
+    if id != 0 || child != 0 || w.is_null() {
+        return; // only whole windows (not carets, cursors, parts of controls)
+    }
+    if ev == 0x0017 || ev == 0x8001 { snapshots::remove(w as isize); }
+    let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() {
+        return;
+    }
+    // Explorer's own taskbars (shown for some seconds at sign-in, one per monitor) are no button: a show is undone at once, so the
+    // taskbar over the bar is on screen for one frame, not until the next timer; the hide that follows (ours) and the rest are
+    // not worth a window refresh, which is what kept this loop turning with every show and hide of them.
+    if matches!(ev, 0x8000 | 0x8002 | 0x8003 | 0x8017 | 0x8018) && is_taskbar(w) {
+        if matches!(ev, 0x8000 | 0x8002) {
+            hide_taskbar_if_shown();
+        }
+        return;
+    }
+    let known = || BTNS.with_borrow(|b| b.iter().any(|b| b.wins.contains(&w)));
+    let top = || GetAncestor(w, GA_PARENT) == GetDesktopWindow();
+    let relevant = match ev {
+        0x0003 => {
+            desks_win::focused(w); // the bar's own desktop gives the focus back to this window when the user returns to it
+            remaximize_lost(w); // in front now: a window under the bar's strip that lost its maximized state is put right
+            fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
+            true
+        }
+        0x8001 => known(),           // destroyed: it can no longer be asked anything, but it may be one of ours
+        0x800C => !known() && top(), // title set: a window with no title had no button yet
+        _ => top() || known(),       // created, shown, hidden, cloaked, uncloaked, minimized, restored
+    };
+    if relevant && ev == 0x0016 { snapshots::capture(w, bar); }
+    if relevant && !WIN_DIRTY.replace(true) {
+        SetTimer(bar, 8, 30, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_windows_id_and_icon_are_read_again_once_soon_and_then_rarely() {
+        assert_eq!(super::meta_ttl(0), 4000, "the first read may be too early: apps set both after they start");
+        assert_eq!(super::meta_ttl(1), 4000);
+        assert_eq!(super::meta_ttl(2), 30_000);
+        assert_eq!(super::meta_ttl(255), 30_000);
+    }
+}

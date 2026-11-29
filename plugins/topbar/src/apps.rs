@@ -363,7 +363,7 @@ pub fn warm_icons(paths: impl IntoIterator<Item = Vec<u16>>) {
                     keep_icon(p, ic);
                 }
                 n += 1;
-                if n % 6 == 0 {
+                if n.is_multiple_of(6) {
                     ui::panel::refresh(); // half a page at a time: icons appear while the rest load
                 }
             }
