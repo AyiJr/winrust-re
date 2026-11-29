@@ -205,7 +205,8 @@ thread_local! {
 }
 
 /// The tiles of the desktops for Task view and Start: their names and wallpapers, the windows on each (`mini`, from
-/// `vdesk::miniatures_on`) and, for every window that is not shown live (the other desktops'), its app's icon.
+/// `vdesk::miniatures_on`) and every window's app icon: Start never shows a window live, and Task view draws a current desktop's
+/// window as a miniature too when its tile is not whole on the screen.
 pub(crate) unsafe fn desk_tiles(desks: &[vdesk::Desktop], cur: usize, mini: crate::desks::Tiles) -> Vec<Desk> {
     let mut used: Vec<isize> = Vec::new();
     let list = desks
@@ -216,7 +217,7 @@ pub(crate) unsafe fn desk_tiles(desks: &[vdesk::Desktop], cur: usize, mini: crat
             let icons = wins
                 .iter()
                 .map(|&(w, _)| {
-                    (i != cur && w != 0 && IsWindow(w as HWND) != 0).then(|| {
+                    (w != 0 && IsWindow(w as HWND) != 0).then(|| {
                         used.push(w);
                         // SAFETY: the window was just seen to exist; the copy belongs to the cache.
                         DESK_ICONS.with_borrow_mut(|c| Rc::clone(c.entry(w).or_insert_with(|| unsafe { Rc::new(OwnedIcon(wicon(card_icon(w as HWND)))) })))
