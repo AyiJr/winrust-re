@@ -7,7 +7,7 @@
 //!   rebuilt, the charts moved), `rest` counts the frames in 3 s (one for each tick, none between them), `memory` what 5000 processes take.
 //! * `--selftest tm | window | tray | memory`: pointer, click, keys and messages through the window's procedure: what Windows asks of
 //!   the caption, the pages, the end of a process (nothing is ended until the dialog's red button is pressed, and only in the fake), the
-//!   tray (the helper window made without an icon and without the hotkey: nothing of the user's desktop is touched), "close to tray",
+//!   tray (the helper window made without an icon: nothing of the user's desktop is touched), "close to tray",
 //!   and no growth over 30 openings of a menu and a dialog.
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP};
 use winrust_ui::{
@@ -20,7 +20,7 @@ use winrust_ui::{
 
 use crate::{
     app::*,
-    backend::{MSG_HOTKEY, MSG_TRAY_CMD, MSG_TRAY_SHOW},
+    backend::{MSG_TRAY_CMD, MSG_TRAY_SHOW},
     demo,
     tray::{CALLBACK, Tray},
 };
@@ -348,7 +348,7 @@ fn selftest() -> i32 {
     probe::pump(150);
     rep.check(!has(hwnd, menu0), "Escape closes the menu");
 
-    // the tray: its helper window made without the icon and the hotkey, and the messages it posts to the window
+    // the tray: its helper window made without the icon, and the messages it posts to the window
     let helper = Tray::create(hwnd, false);
     rep.check(helper.is_some(), "the tray's helper window can be made (without an icon)");
     if let Some(t) = &helper {
@@ -357,9 +357,6 @@ fn selftest() -> i32 {
         probe::send(t.hwnd(), CALLBACK, 0, 0x0202);
         probe::pump(100);
         rep.check(fake.shown.load(std::sync::atomic::Ordering::Relaxed) == shown + 1, "a click on the icon shows the window");
-        probe::send(hwnd, MSG_HOTKEY, 0, 0);
-        probe::pump(100);
-        rep.check(fake.shown.load(std::sync::atomic::Ordering::Relaxed) == shown + 2, "the hotkey shows the window");
         probe::send(hwnd, MSG_TRAY_SHOW, 0, 0);
         probe::pump(50);
     }

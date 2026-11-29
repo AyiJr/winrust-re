@@ -2,7 +2,7 @@
 //! a window, so `--render`, `--bench`, `--selftest` and the tests run it with none, on a [`Machine`] that touches nothing. How it is
 //! drawn is `draw.rs`; the numbers it shows, `data.rs`, `model.rs`, `perfview.rs`; what changes the system, `backend.rs`.
 use crate::{
-    backend::{MSG_HOTKEY, MSG_START, MSG_TRAY_CMD, MSG_TRAY_SHOW, Machine, TrayItem},
+    backend::{MSG_START, MSG_TRAY_CMD, MSG_TRAY_SHOW, Machine, TrayItem},
     boost,
     data::*,
     demo::Demo,
@@ -506,7 +506,7 @@ impl Tm {
         self.m.tray_menu(self.tray_items());
     }
 
-    /// The window comes back from the tray (the icon, the hotkey).
+    /// The window comes back from the tray (a click on the icon, or Show in its menu).
     fn show_window(&mut self, cx: &mut Cx) {
         self.m.show_window(self.hwnd);
         self.away = false;
