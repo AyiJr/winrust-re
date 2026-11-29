@@ -85,13 +85,13 @@ Wi-Fi、Bluetooth、夜間モード、音量、再生中のメディア、バッ
 
 ### ブロックで答えるターミナル
 
-入力したコマンドは、フォルダー、ブランチ、時刻、終了コードの付いたブロックとして返り、コピーと再実行のボタンも付きます。打ち間違えれば「Did you mean」が出て、Tab で受け入れられます。
+コマンドはフォルダー、ブランチ、終了コード、「Did you mean」の提案付きのブロックで返ります。ウィンドウをペインに分割し、出力を検索し、どの操作もコマンド パレット（Ctrl+Shift+P）から。
 
 [ソース →](plugins/rust-term)
 
 </td>
 <td width="50%">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="3 つのブロックがあるターミナル。git status、警告 1 件の cargo ビルドとコピー・再実行ボタン、Did you mean cargo test の提案が出た失敗コマンド、その下に入力行"></picture>
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="2 つのペインに分割したターミナル。左は git status、警告 1 件の cargo ビルド、Did you mean cargo test の提案が出た失敗コマンドのブロック、右は自分のペインで動く htop"></picture>
 </td>
 </tr>
 <tr>
@@ -218,7 +218,7 @@ Win+Shift+S で領域・ウィンドウ・画面全体を切り取り、Win+Shif
 - **署名付きの更新**: スケジュール タスクがこのリポジトリのリリースを確認し、ed25519 で署名されたマニフェストと各ファイルの SHA-256 を検証し、古いビルドは決して入れません。
 - **エクスプローラーなしのシェル**: rs-shell がセッション（デスクトップ、スタートアップ、サインイン）を保ち、reshell が Win+D・Win+E・Win+I を動かし、バーが落ちたらタスク バーを戻します。
 - **掃除の道具**: rs-du はキャッシュを 30 日間の検疫付きで片づけます。コマンド ラインでは debloat がテレメトリ・Copilot・Recall・広告をオフに（元に戻せます）、purge が同梱の Store アプリを削除します（元に戻せません。まず一覧を表示）。
-- **次に来るもの**: ターミナルのコマンド パレット、検索、設定、分割ペイン、そして独自の仮想デスクトップを開発中です。
+- **次に来るもの**: 独自の仮想デスクトップを開発中です。
 
 ---
 

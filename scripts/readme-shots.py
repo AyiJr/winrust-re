@@ -40,7 +40,8 @@ RENDERS = [
     ("bar-settings", "topbar.exe", ["settings:main", "floating"], "--render-panel"),
     # the screenshot picker over its made-up desktop
     ("shot", "topbar.exe", ["shot"], "--render-panel"),
-    ("term-selected", "rs-term.exe", ["state=selected"], "--render"),
+    # blocks on the left, htop taking the right-hand pane of a split
+    ("term-split", "rs-term.exe", ["state=split-live"], "--render"),
     ("explorer-images", "rust-explorer.exe", ["state=images"], "--render"),
     ("settings-bt-pair", "rust-settings.exe", ["state=bt-pair-compare"], "--render"),
     ("tm-processes", "rtaskmgr-win32.exe", ["state=processes"], "--render"),
@@ -52,7 +53,7 @@ RENDERS = [
 
 # feature pictures that are one app window: picture name -> render name
 WINDOWS = {
-    "terminal": "term-selected",
+    "terminal": "term-split",
     "explorer": "explorer-images",
     "settings": "settings-bt-pair",
     "taskmgr": "tm-processes",

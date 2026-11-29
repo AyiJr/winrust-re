@@ -85,13 +85,13 @@ Wi-Fi, Bluetooth, luz noturna, som, o que está tocando e a bateria ficam a um c
 
 ### Um terminal em blocos
 
-Cada comando que você digita volta como um bloco com a pasta, o branch, a hora e o código de saída, com Copiar e Executar de novo. Errou o comando? Aparece um "Did you mean" que você aceita com Tab.
+Cada comando volta como um bloco com a pasta, o branch, o código de saída e uma sugestão "Did you mean". Divida a janela em painéis, busque na saída e ache qualquer ação na paleta (Ctrl+Shift+P).
 
 [Código →](plugins/rust-term)
 
 </td>
 <td width="50%">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="O Terminal com três blocos: git status, um build do cargo com um aviso e os botões de copiar e executar de novo, e um comando que falhou com a sugestão Did you mean cargo test, a linha de entrada embaixo"></picture>
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="O Terminal dividido em dois painéis: à esquerda, blocos de git status, de um build do cargo com um aviso e de um comando que falhou com a sugestão Did you mean cargo test; à direita, o htop no seu próprio painel"></picture>
 </td>
 </tr>
 <tr>
@@ -218,7 +218,7 @@ Ligue os programas que quiser, com uma prévia ao vivo de cada um, em um de cinc
 - **Atualizações assinadas**: uma tarefa agendada verifica as versões deste repositório, confere um manifesto assinado com ed25519 e o SHA-256 de cada arquivo, e nunca instala uma build mais antiga.
 - **Um shell sem o Explorer**: o rs-shell mantém a sessão (área de trabalho, inicialização, login) e o reshell mantém Win+D, Win+E e Win+I funcionando e traz a barra de tarefas de volta se a barra cair.
 - **Ferramentas de limpeza**: o rs-du limpa caches com quarentena de 30 dias; na linha de comando, o debloat desliga telemetria, Copilot, Recall e anúncios (reversível) e o purge remove os apps da Store que vêm com o Windows (irreversível, lista primeiro).
-- **Em breve**: a paleta de comandos, a busca, as configurações e os painéis divididos do Terminal, e áreas de trabalho virtuais próprias.
+- **Em breve**: áreas de trabalho virtuais próprias.
 
 ---
 

@@ -85,13 +85,13 @@ Wi-Fi、蓝牙、夜间模式、声音、正在播放的媒体和电池，在任
 
 ### 以块呈现的终端
 
-你输入的每条命令都以一个块返回，带有文件夹、分支、时间和退出码，还有复制和重新运行按钮。命令打错了，会出现可以按 Tab 接受的 "Did you mean"。
+每条命令都以块的形式返回，附带文件夹、分支、退出码和 "Did you mean" 建议。把窗口拆分成多个窗格，在输出中查找，所有操作都能在命令面板（Ctrl+Shift+P）中找到。
 
 [源码 →](plugins/rust-term)
 
 </td>
 <td width="50%">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="有三个块的终端：git status、带一条警告和复制、重新运行按钮的 cargo 构建，以及一条失败的命令和 Did you mean cargo test 建议，下方是输入行"></picture>
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="拆分为两个窗格的终端：左边是 git status、带一条警告的 cargo 构建和带 Did you mean cargo test 建议的失败命令等块，右边是在自己窗格中运行的 htop"></picture>
 </td>
 </tr>
 <tr>
@@ -218,7 +218,7 @@ Wi-Fi、蓝牙、夜间模式、声音、正在播放的媒体和电池，在任
 - **签名更新**：计划任务检查本仓库的发布版本，验证 ed25519 签名的清单和每个文件的 SHA-256，绝不安装更旧的版本。
 - **不需要资源管理器的外壳**：rs-shell 维持会话（桌面、自启动、登录），reshell 让 Win+D、Win+E 和 Win+I 照常工作，并在任务栏崩溃时恢复系统任务栏。
 - **清理工具**：rs-du 清理缓存并隔离 30 天；在命令行中，debloat 关闭遥测、Copilot、Recall 和广告（可撤销），purge 删除预装的 Store 应用（不可撤销，会先列出）。
-- **即将推出**：终端的命令面板、查找、设置和分屏窗格，以及我们自己的虚拟桌面，正在开发中。
+- **即将推出**：我们自己的虚拟桌面，正在开发中。
 
 ---
 

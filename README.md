@@ -85,13 +85,13 @@ Wi-Fi, Bluetooth, night light, sound, what is playing and the battery are one cl
 
 ### A terminal in blocks
 
-Each command you type comes back as a block with its folder, branch, time and exit status, with Copy and Run again. A mistyped command gets a "Did you mean" you accept with Tab.
+Each command comes back as a block with its folder, branch, exit status and a "Did you mean" fix. Split the window into panes, find in output, and reach every action from the palette (Ctrl+Shift+P).
 
 [Source →](plugins/rust-term)
 
 </td>
 <td width="50%">
-<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="The Terminal with three blocks: git status, a cargo build with one warning and its copy and run-again buttons, and a failed command with a Did you mean cargo test suggestion, the input line below"></picture>
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/terminal-light.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="The Terminal split into two panes: on the left, blocks for git status, a cargo build with one warning and a failed command with a Did you mean cargo test suggestion; on the right, htop running in a pane of its own"></picture>
 </td>
 </tr>
 <tr>
@@ -218,7 +218,7 @@ Switch on the programs you want, with a live preview of each, in one of five lan
 - **Signed updates**: a scheduled task checks this repository's releases, verifies an ed25519-signed manifest and every file's SHA-256, and never installs an older build.
 - **A shell without Explorer**: rs-shell keeps the session (desktop, autostart, sign-in) and reshell keeps Win+D, Win+E and Win+I working and brings the taskbar back if the bar ever dies.
 - **Clean-up tools**: rs-du clears caches into a 30-day quarantine; on the command line, debloat turns off telemetry, Copilot, Recall and ads (reversible) and purge removes the bundled Store apps (irreversible, it lists first).
-- **Coming next**: the Terminal's command palette, find, settings and split panes, and virtual desktops of our own.
+- **Coming next**: virtual desktops of our own.
 
 ---
 
