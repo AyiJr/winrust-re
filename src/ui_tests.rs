@@ -1,8 +1,8 @@
 //! The installer window's model and message flow, driven with no window (see `ui/`): the app is fed the calls a pointer and a keyboard
 //! would make, over a backend that changes nothing (`ui_fake.rs`); a few tests draw it for real, off the screen.
-#![allow(dead_code, unused_imports)]
 
 #[path = "selection.rs"]
+#[allow(dead_code)] // the command line's name lookup
 mod selection;
 #[path = "ui/mod.rs"]
 mod ui;
@@ -15,13 +15,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fake::Fake;
-use ui::app::{ID_BACK, ID_CANCEL, ID_INSTALL, ID_LANG, ID_NEWER, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SIGN_OUT, ID_UPDATE, Installer, MSG_JOB, Phase};
-use ui::catalog::{ROWS, index_of};
+use ui::app::{ID_BACK, ID_CANCEL, ID_INSTALL, ID_LANG, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SIGN_OUT, ID_UPDATE, Installer, MSG_JOB, Phase};
+use ui::catalog::index_of;
 use winrust_common::Lang;
 use winrust_ui::core::{App, Core, Nc};
 use winrust_ui::frame::{Button, Cx, Req, WIN_CLOSE};
 use winrust_ui::gfx::{Gfx, Surface};
-use winrust_ui::widgets::overlay::OvKey;
 
 fn com() {
     // SAFETY: COM for WIC (the preview pictures) on this test's thread.

@@ -7,18 +7,18 @@ use winrust_common::Lang;
 
 use crate::ui::{Backend, ModInfo};
 
-/// The plugins of `PLUGINS` in main.rs, in its order: name, part of "install everything", can be installed.
-const NAMES: [(&str, bool, bool); 10] = [
-    ("rust-search", true, true),
-    ("rtaskmgr-win32", true, true),
-    ("topbar", true, true),
-    ("rust-explorer", true, true),
-    ("winrust-disk", true, true),
-    ("photoview", true, true),
-    ("rust-settings", true, true),
-    ("rs-term", true, true),
-    ("debloat", false, true),
-    ("purge", false, true),
+/// The plugins of `PLUGINS` in main.rs, in its order: name and part of "install everything".
+const NAMES: [(&str, bool); 10] = [
+    ("rust-search", true),
+    ("rtaskmgr-win32", true),
+    ("topbar", true),
+    ("rust-explorer", true),
+    ("winrust-disk", true),
+    ("photoview", true),
+    ("rust-settings", true),
+    ("rs-term", true),
+    ("debloat", false),
+    ("purge", false),
 ];
 
 pub struct Fake {
@@ -61,7 +61,7 @@ impl Default for Fake {
 impl Backend for Fake {
     fn mods(&self) -> Vec<ModInfo> {
         let inst = self.installed.lock().unwrap();
-        NAMES.iter().enumerate().map(|(i, &(name, bulk, can))| ModInfo { name, installed: inst[i], bulk, can }).collect()
+        NAMES.iter().enumerate().map(|(i, &(name, bulk))| ModInfo { name, installed: inst[i], bulk }).collect()
     }
 
     fn install(&self, m: usize) -> Result<String, String> {

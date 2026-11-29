@@ -9,10 +9,6 @@ pub enum Source {
     /// Installed together with another row's plugin (rs-shell comes with the file manager, the hotkeys with the bar): it shows
     /// "Included" in place of a switch.
     With(&'static str),
-    /// Nothing to install yet: the row says "Soon". No row is right now (the terminal was the last); the next module shown before it
-    /// can be installed uses it again.
-    #[allow(dead_code)]
-    Soon,
 }
 
 /// The picture of a row's tile.

@@ -1,10 +1,9 @@
 //! Command line: list / install / update / uninstall / rollback (see README).
 use crate::*;
 
-// ---------- command line ----------
-//
 //   plugin-launcher list
 //   plugin-launcher install <plugin>... --yes   (several names, or `all` for the defaults; without --yes it only prints warnings)
+//   plugin-launcher update <plugin>|all         (from payload\ next to this exe, else the embedded copies)
 //   plugin-launcher uninstall <plugin>
 //   plugin-launcher rollback --yes
 //   plugin-launcher autoupdate               (what the WinRust-update task runs as SYSTEM: src/update)
@@ -59,7 +58,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
     let result = match words.as_slice() {
         ["list"] => {
             for p in PLUGINS {
-                say(&format!("{:<16}{}", p.name, if p.actions.is_none() { t!("заглушка", "stub", ja: "未実装", pt: "esboço", zh: "占位") } else if (p.installed)() { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装") } else { t!("не установлен", "not installed", ja: "未インストール", pt: "não instalado", zh: "未安装") }));
+                say(&format!("{:<16}{}", p.name, if (p.installed)() { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装") } else { t!("не установлен", "not installed", ja: "未インストール", pt: "não instalado", zh: "未安装") }));
             }
             return 0;
         }
@@ -104,7 +103,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         ["update", "all"] => {
             USE_DISK_PAYLOAD.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut failed = false;
-            for i in (0..PLUGINS.len()).filter(|&i| PLUGINS[i].actions.is_some() && (PLUGINS[i].installed)()) {
+            for i in (0..PLUGINS.len()).filter(|&i| (PLUGINS[i].installed)()) {
                 match install_plugin(i) {
                     Ok(m) => say(&m),
                     Err(e) => {

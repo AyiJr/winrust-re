@@ -16,8 +16,6 @@ pub struct ModInfo {
     pub installed: bool,
     /// Part of "install everything"; the ones that are not (debloat, purge) change the system and only go in on request.
     pub bulk: bool,
-    /// It has an install and an uninstall.
-    pub can: bool,
 }
 
 /// Everything the window asks of the machine. The real one is in `main.rs`; the one of `--render` and the tests changes nothing.
@@ -110,7 +108,7 @@ pub fn run_job(be: &dyn Backend, job: &Mutex<Job>, notify: &dyn Fn()) {
 /// The switches.
 pub struct Model {
     pub mods: Vec<ModInfo>,
-    /// For each row of the table: the plugin it installs, when it is a plugin of its own that can be installed.
+    /// For each row of the table: the plugin it installs, when it is a plugin of its own.
     own: Vec<Option<usize>>,
     /// For each row: the row whose plugin carries it (`Source::With`).
     with: Vec<Option<usize>>,
@@ -121,7 +119,7 @@ pub struct Model {
 impl Model {
     #[must_use]
     pub fn new(mods: Vec<ModInfo>) -> Self {
-        let own = ROWS.iter().map(|r| if let Source::Plugin(n) = r.source { mods.iter().position(|m| m.name == n && m.can) } else { None }).collect();
+        let own = ROWS.iter().map(|r| if let Source::Plugin(n) = r.source { mods.iter().position(|m| m.name == n) } else { None }).collect();
         let with = ROWS.iter().map(|r| if let Source::With(n) = r.source { ROWS.iter().position(|o| o.source == Source::Plugin(n)) } else { None }).collect();
         let mut m = Self { mods, own, with, sel: vec![false; ROWS.len()] };
         m.reset_selection();
@@ -264,7 +262,7 @@ impl Model {
     /// Something is installed.
     #[must_use]
     pub fn any_installed(&self) -> bool {
-        self.mods.iter().any(|m| m.installed && m.can)
+        self.mods.iter().any(|m| m.installed)
     }
 
     /// The button asks for something that cannot be undone by a click, or that takes a part of Windows away: it is confirmed first.
@@ -287,7 +285,7 @@ mod tests {
     fn mods(installed: &[&str]) -> Vec<ModInfo> {
         [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("rust-settings", true), ("rs-term", true), ("debloat", false), ("purge", false)]
             .iter()
-            .map(|&(name, bulk)| ModInfo { name, installed: installed.contains(&name), bulk, can: true })
+            .map(|&(name, bulk)| ModInfo { name, installed: installed.contains(&name), bulk })
             .collect()
     }
 

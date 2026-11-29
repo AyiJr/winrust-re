@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use winrust_common::Lang;
 use winrust_ui::core::App;
-use winrust_ui::frame::Id;
 
-use crate::ui::app::{ID_INSTALL, ID_REMOVE_ALL, Installer, Phase};
+use crate::ui::Installer;
+use crate::ui::app::{ID_INSTALL, ID_REMOVE_ALL, Phase};
 use crate::ui::catalog::{ROWS, index_of};
 use crate::ui::model::{Backend, Job, Step};
 

@@ -117,8 +117,10 @@ pub fn run(on: bool) -> i32 {
             let _ = fs::remove_file(scheme_file());
         }
         marker(false);
-        if let Some(hz) = fs::read_to_string(hz_file()).ok().and_then(|s| s.trim().parse().ok()) {
-            if set_hz(hz) { let _ = fs::remove_file(hz_file()); }
+        if let Some(hz) = fs::read_to_string(hz_file()).ok().and_then(|s| s.trim().parse().ok())
+            && set_hz(hz)
+        {
+            let _ = fs::remove_file(hz_file());
         }
         return 0;
     }
