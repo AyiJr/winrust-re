@@ -474,7 +474,7 @@ fn raw(rgb: u32) -> Rgba {
 
 /// What a key does to the text of a field: a letter joins it (replacing all of it after Ctrl+A), backspace takes one off,
 /// Ctrl+Backspace a word; no more than `max` characters.
-fn edit_text(text: &mut String, all: &mut bool, ch: char, max: usize) {
+pub(super) fn edit_text(text: &mut String, all: &mut bool, ch: char, max: usize) {
     let was_all = std::mem::replace(all, false);
     match ch {
         '\u{1}' => *all = !text.is_empty(),
@@ -1467,11 +1467,9 @@ impl StartPanel {
                     None => c.gradient_angle(r, 10.0, 150.0, &[(0.0, raw(0x233352)), (1.0, raw(0x0b0d14))]),
                 }
                 c.clipped(r, |c| {
-                    for &(_, (x, y, w, h)) in &d.wins {
+                    for (k, &(_, (x, y, w, h))) in d.wins.iter().enumerate() {
                         let m = Rect::new((r.x + x * r.w).round(), (r.y + y * r.h).round(), (w * r.w).max(8.0).round(), (h * r.h).max(6.0).round());
-                        c.fill(m.inset(-1.0), 5.0, Rgba::new(0.0, 0.0, 0.0, 0.45));
-                        c.fill(m, 4.0, Rgba::css(29, 30, 36, 1.0));
-                        c.clipped(Rect::new(m.x, m.y, m.w, 7.0_f32.min(m.h)), |c| c.fill(m, 4.0, Rgba::css(38, 39, 47, 1.0)));
+                        super::taskview::draw_mini(c, m, 4.0, 7.0, d.icons.get(k).and_then(Option::as_ref));
                     }
                 });
                 // the bar at the tile's foot

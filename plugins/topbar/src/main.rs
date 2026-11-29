@@ -41,8 +41,9 @@ mod filemenu_demo;
 mod recent;
 mod ui;
 mod vdesk;
-#[allow(dead_code)]
 mod desks;
+mod desks_safe;
+mod desks_win;
 #[cfg(test)]
 mod desks_probe;
 mod wins;
@@ -141,6 +142,7 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
 const TILE_WINDOWS: u32 = WM_APP + 23; // posted by the keyboard hook: Ctrl+Alt+W = the gear menu's "Tile the windows", Ctrl+Alt+T = the terminal (run::ctrl_alt)
+const DESK_KEY: u32 = WM_APP + 24; // posted by the keyboard hook without Explorer: Win+Ctrl+Left/Right/D/F4, Win+Ctrl+Shift+Left/Right (desks_win::key)
 const SYNC_BARS: u32 = WM_APP + 22; // posted by a bar when its monitor's scale changed: the main bar makes the bars match the monitors
 const WIN_NUM: u32 = WM_APP + 15; // posted by the keyboard hook: Win+1..9 (wp 0..8) = the n-th button of the bar
 const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our power-user menu (start_menu)
@@ -1294,6 +1296,7 @@ fn refresh() {
 
 /// The buttons: on window events (win_event) and every few seconds as a safety net.
 fn refresh_windows() {
+    unsafe { desks_win::sync() }; // the bar's own desktops learn of new and closed windows (nothing while Explorer runs)
     refresh_buttons();
     BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w) }));
 }
@@ -1308,7 +1311,11 @@ fn refresh_status() {
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
         read_volume();
         let up = !find_other("Shell_TrayWnd").is_null();
-        if EXPLORER_UP.swap(up, Relaxed) && !up {
+        let was = EXPLORER_UP.swap(up, Relaxed);
+        if was != up {
+            desks_win::explorer(up); // Windows' desktops while it runs; what the bar hid comes back if it stays
+        }
+        if was && !up {
             bars::all().iter().for_each(|b| place(b.hwnd)); // Explorer (started for Settings) is gone and took the reserved strips with it
             // icons that apps put into Explorer's (hidden) tray went with it: ask every app to register again, now with us.
             // The empty-tray check below misses this when some icons already reached the bar.
@@ -1771,6 +1778,7 @@ unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HW
     let top = || GetAncestor(w, GA_PARENT) == GetDesktopWindow();
     let relevant = match ev {
         0x0003 => {
+            desks_win::focused(w); // the bar's own desktop gives the focus back to this window when the user returns to it
             remaximize_lost(w); // in front now: a window under the bar's strip that lost its maximized state is put right
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
             true
@@ -2162,6 +2170,7 @@ unsafe fn jump_list(h: i32) {
         Left,
         Right,
         Start,
+        Desk(usize),
     }
     if ui::panel::is_open(ui::panel::Id::Jump) && JL_KEY.get() == Some(h) && bars::cur().is_some_and(|b| bars::lit(&b)) {
         return ui::panel::close(); // the same button again
@@ -2214,6 +2223,14 @@ unsafe fn jump_list(h: i32) {
         );
     }
 
+    // the bar's own desktops: the app's windows on this one can go to another (the first three others, for a short menu)
+    if vdesk::can_move() && !wins.is_empty() {
+        let (desks, cur) = vdesk::desktops();
+        for (i, d) in desks.iter().enumerate().filter(|&(i, _)| i != cur).take(3) {
+            add(A::Desk(i), "M3 5h18v11H3zM8 20h8M12 16v4M8.5 10.5h6M12 8l2.5 2.5L12 13", &tf!("Переместить на «{}»", "Move to {}", ja: "{} に移動", pt: "Mover para {}", zh: "移动到{}", d.name));
+        }
+    }
+
     // the app's own recent files, if Windows keeps a list for it: by its AppUserModelID (the window's, else the shortcut's),
     // else by the exe path. An app without a list shows no block.
     let aumid = wins.first().map(|&w| win_aumid(w)).filter(|a| !a.is_empty()).or_else(|| (!lnk.is_empty()).then(|| lnk_aumid(&wide(&lnk))).filter(|a| !a.is_empty()));
@@ -2263,6 +2280,9 @@ unsafe fn jump_list(h: i32) {
                     }
                 }
                 Some(A::Start) => apps::start_toggle(&launch),
+                Some(A::Desk(i)) => wins.iter().for_each(|&w| {
+                    vdesk::move_window(w, i);
+                }),
                 None => {}
             },
             Pick::CloseAll => wins.iter().for_each(|&w| close_window(w)),
@@ -2496,12 +2516,12 @@ pub(crate) unsafe fn start_toggle() {
         thread::spawn(apps::load); // apps installed since the last open show up
         // the desktops stand in a row at the launcher's top; a single one that cannot get a neighbour is not worth the row
         let (desks, cur) = vdesk::desktops();
-        let can_add = EXPLORER_UP.load(Relaxed) && desks.len() < 8;
+        let can_add = vdesk::can_add(desks.len());
         let list: Vec<ui::taskview::Desk> = if desks.len() < 2 && !can_add {
             Vec::new()
         } else {
-            let mini = vdesk::miniatures(&desks, cur);
-            desks.iter().zip(mini).enumerate().map(|(i, (d, wins))| ui::taskview::Desk { name: d.name.clone(), current: i == cur, wallpaper: d.wallpaper.clone(), wins }).collect()
+            let mini = vdesk::miniatures_on(&desks, cur, a.origin, a.screen);
+            wins::desk_tiles(&desks, cur, mini)
         };
         let room = ui::start_panel::StartPanel::bar_room(&a, SCALE.get());
         let panel = ui::start_panel::StartPanel::new(a.side, room, list, can_add, move |p| {
@@ -2895,6 +2915,8 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == 9 => preview_tick(hwnd),
         WM_TIMER if wp == 10 => reopen(hwnd),
         WM_TIMER if wp == 11 => vdesk::step(hwnd),
+        WM_TIMER if wp == desks_win::FOCUS_TIMER => desks_win::focus_tick(hwnd),
+        WM_TIMER if wp == desks_win::EXPLORER_TIMER => desks_win::explorer_stayed(hwnd),
         WM_TIMER if wp == 6 => hide_tip(hwnd), // the volume readout after a wheel turn
         WM_TIMER if wp == 3 => fs_update(hwnd),
         WM_TIMER if wp == 7 => {
@@ -3130,6 +3152,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             bars::sync();
         }
         TILE_WINDOWS => run::ctrl_alt(wp),
+        DESK_KEY => desks_win::key(wp),
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {
@@ -3139,6 +3162,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_DESTROY if hwnd != BAR.load(Relaxed) as HWND => bars::destroyed(hwnd), // another bar's window went
         WM_DESTROY => {
+            desks_win::show_everything(); // the windows of the bar's other desktops come back before it goes
             pacing::set(hwnd as isize, false);
             bars::destroy_extra(); // the other bars, with their strips
             let mut ab: APPBARDATA = zeroed();
@@ -3163,6 +3187,12 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 
 fn main() {
     winrust_common::crash::install("topbar"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
+    // and then the windows the bar hid for its desktops come back: after the abort nothing of the bar could show them
+    let logged = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        logged(info);
+        desks_safe::restore_all();
+    }));
     run();
     quit(0);
 }
@@ -3181,6 +3211,7 @@ fn quit(code: u32) -> ! {
 fn run() {
     unsafe {
         if std::env::args().any(|a| a == "--restore") {
+            desks_safe::restore_all(); // the windows a killed bar had hidden for its desktops
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));
             forget_taskbar_state();
             for m in bars::monitors() {
@@ -3245,6 +3276,8 @@ fn run() {
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
             return; // already running
         }
+        // windows a bar that died had hidden for its desktops come back on this one: which desktop they were on did not survive it
+        desks_safe::restore_all();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // Without explorer nobody hides minimized windows: they sit as small caption stubs at the bottom left of the screen.
         // ARW_HIDE moves them off screen (this session only: fWinIni 0 does not touch the saved setting).

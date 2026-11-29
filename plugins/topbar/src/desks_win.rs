@@ -1,0 +1,490 @@
+//! topbar: the bar's own desktops on the screen (the rules are in `desks`, the record that keeps hidden windows from being lost
+//! in `desks_safe`). Used only while Explorer is not running (`vdesk::own`); with Explorer, Windows' own desktops are shown.
+//!
+//! How a desktop's windows leave the screen was measured (`desks_probe`, on a desktop of its own that is never shown):
+//! `ShowWindowAsync(SW_HIDE)` and `(SW_SHOWNA)`. They return at once (tens of microseconds) and never wait for the window's
+//! thread: the synchronous ShowWindow blocked for the whole 3.8 s a test window's thread hung. A hidden window keeps its
+//! minimized or maximized state, and windows shown back to front keep their z-order. DWM's cloak, what Explorer uses, is refused
+//! for another process's windows (E_ACCESSDENIED); a window moved off screen stays in every window list, a maximized one stays
+//! zoomed at -32000, and the app sees the move (and may save it as its place). Windows a process of higher integrity owns refuse
+//! all three (UIPI, error 5): a bar without its elevated task cannot hide an elevated window, which then stays on every desktop.
+//!
+//! Left alone, on every desktop: the bar's own windows, the desktop (Progman / WorkerW, rust-explorer's rs-desktop), tool windows,
+//! windows kept on top, Store app frames (their content is another process's window), windows whose app took them off the taskbar,
+//! cloaked ones, and windows that refuse. Owned windows (dialogs, palettes) go and come with their owner. Windows of other
+//! sessions are never seen (EnumWindows lists this desktop's).
+use super::*;
+use crate::desks::{Model, Plan, Seen, WinId};
+
+/// Timer on the bar: gives the focus to the window the desktop reached had last, once Windows shows it.
+pub(crate) const FOCUS_TIMER: usize = 21;
+/// Timer on the bar: Explorer has been running for a while (started for a Settings page and kept): what the bar hid comes back.
+pub(crate) const EXPLORER_TIMER: usize = 22;
+
+thread_local! {
+    static MODEL: RefCell<Option<Model>> = const { RefCell::new(None) };
+    /// Windows that refused to be hidden (a window of higher integrity): on every desktop from then on, like the topmost ones.
+    static REFUSED: RefCell<Vec<WinId>> = const { RefCell::new(Vec::new()) };
+    /// The window to give the focus to (None: the desktop) and how many more ticks to wait for it to be shown.
+    static FOCUS: Cell<(Option<WinId>, u8)> = const { Cell::new((None, 0)) };
+}
+
+/// The classes of windows that are never moved between desktops.
+const LEAVE: [&str; 7] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "ApplicationFrameWindow", "Windows.UI.Core.CoreWindow", "Ghost"];
+
+fn file() -> PathBuf {
+    appdata_file("topbar-desktops.txt")
+}
+
+/// The model, read from its file the first time.
+pub(crate) fn with<R>(f: impl FnOnce(&mut Model) -> R) -> R {
+    MODEL.with_borrow_mut(|m| f(m.get_or_insert_with(|| Model::load(&std::fs::read_to_string(file()).unwrap_or_default()))))
+}
+
+fn save() {
+    let text = with(|m| m.save());
+    let _ = std::fs::write(file(), text);
+}
+
+/// When the process that owns `pid` started (a FILETIME), 0 where Windows will not say. Read afresh every time: a process id
+/// is given out again once its process ends, and a stale start would make a window look like another.
+unsafe fn born(pid: u32) -> u64 {
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if p.is_null() {
+        return 0;
+    }
+    let (mut c, mut e, mut k, mut u): (FILETIME, FILETIME, FILETIME, FILETIME) = (zeroed(), zeroed(), zeroed(), zeroed());
+    let ok = GetProcessTimes(p, &mut c, &mut e, &mut k, &mut u);
+    CloseHandle(p);
+    if ok == 0 { 0 } else { u64::from(c.dwHighDateTime) << 32 | u64::from(c.dwLowDateTime) }
+}
+
+pub(crate) unsafe fn id_of(h: HWND) -> WinId {
+    let mut pid = 0;
+    let tid = GetWindowThreadProcessId(h, &mut pid);
+    WinId { hwnd: h as isize, pid, tid, born: born(pid) }
+}
+
+/// The window is there and still belongs to the thread and process that had it: enough within one run of the bar, where a handle
+/// is not given out again to the same thread.
+unsafe fn alive(w: &WinId) -> bool {
+    let h = w.hwnd as HWND;
+    let mut pid = 0;
+    IsWindow(h) != 0 && GetWindowThreadProcessId(h, &mut pid) == w.tid && pid == w.pid
+}
+
+/// The window is still the one that was hidden, also across runs of the bar and reboots (its process started at the same moment).
+pub(crate) unsafe fn same(w: &WinId) -> bool {
+    alive(w) && born(w.pid) == w.born
+}
+
+unsafe fn class_of(h: HWND) -> String {
+    let mut c = [0u16; 64];
+    let n = GetClassNameW(h, c.as_mut_ptr(), 64).max(0) as usize;
+    String::from_utf16_lossy(&c[..n])
+}
+
+/// A window that moves between desktops: one the bar would give a button (see `collect`), and not one of those left alone.
+unsafe fn managed(h: HWND) -> bool {
+    if IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() || GetWindowTextLengthW(h) == 0 {
+        return false;
+    }
+    let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TOPMOST != 0 || (ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0) {
+        return false;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, &mut pid);
+    if pid == std::process::id() || SKIP.with_borrow(|s| s.contains(&h)) {
+        return false;
+    }
+    let mut cloaked = 0u32;
+    DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4); // DWMWA_CLOAKED
+    if cloaked != 0 || LEAVE.contains(&class_of(h).as_str()) {
+        return false;
+    }
+    !REFUSED.with_borrow(|r| r.iter().any(|w| w.hwnd == h as isize))
+}
+
+unsafe extern "system" fn all_windows(h: HWND, lp: LPARAM) -> i32 {
+    (*(lp as *mut Vec<HWND>)).push(h);
+    1
+}
+
+/// Every top-level window of this desktop, front to back.
+unsafe fn top_level() -> Vec<HWND> {
+    let mut v = Vec::new();
+    EnumWindows(Some(all_windows), &mut v as *mut _ as LPARAM);
+    v
+}
+
+/// Where a window is (a minimized one: where it comes back to), device pixels.
+unsafe fn frame(h: HWND) -> (i32, i32, i32, i32) {
+    if IsIconic(h) != 0 {
+        let mut p: WINDOWPLACEMENT = zeroed();
+        p.length = size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(h, &mut p) != 0 {
+            let r = p.rcNormalPosition;
+            return (r.left, r.top, r.right, r.bottom);
+        }
+    }
+    ui::live::frame_of(h as isize)
+}
+
+/// The managed windows on the screen, back to front. A window the model knows keeps its id (its process start is not read again).
+unsafe fn on_screen_now() -> Vec<Seen> {
+    let known: Vec<WinId> = with(|m| m.wins.iter().map(|w| w.id).collect());
+    top_level()
+        .into_iter()
+        .rev()
+        .filter(|&h| managed(h))
+        .map(|h| {
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(h, &mut pid);
+            let id = known.iter().copied().find(|k| k.hwnd == h as isize && k.pid == pid && k.tid == tid).unwrap_or_else(|| id_of(h));
+            Seen { id, frame: frame(h), iconic: IsIconic(h) != 0 }
+        })
+        .collect()
+}
+
+/// The model learns what is on the screen: new windows are on the current desktop, closed ones are forgotten. On every window
+/// refresh of the bar, and before any change.
+pub(crate) unsafe fn sync() {
+    if !vdesk::own() {
+        return;
+    }
+    let seen = on_screen_now();
+    let now = now_ms();
+    with(|m| m.seen(now, &seen, |w| unsafe { alive(w) }));
+}
+
+/// The window in front changed: the current desktop remembers it.
+pub(crate) fn focused(h: HWND) {
+    if vdesk::own() && MODEL.with_borrow(Option::is_some) {
+        with(|m| m.focused(h as isize));
+    }
+}
+
+/// The windows on the screen that `owner` owns, directly or through another owned window, front to back.
+unsafe fn owned_by(owner: HWND) -> Vec<HWND> {
+    top_level()
+        .into_iter()
+        .filter(|&h| {
+            if IsWindowVisible(h) == 0 {
+                return false;
+            }
+            let mut o = GetWindow(h, GW_OWNER);
+            for _ in 0..8 {
+                if o.is_null() {
+                    return false;
+                }
+                if o == owner {
+                    return true;
+                }
+                o = GetWindow(o, GW_OWNER);
+            }
+            false
+        })
+        .collect()
+}
+
+/// Carries out a plan: the windows to hide are written down first (with the ones they own, and the ones about to be shown, so a
+/// crash at any point leaves nothing out of the record), the windows to show come back back to front over the ones about to
+/// go, then those go; a window that refuses stays on the screen and on the current desktop. The focus follows once Windows has
+/// shown its window.
+unsafe fn carry(plan: Plan) {
+    let mut going: Vec<(WinId, Vec<HWND>)> = Vec::new();
+    for &w in &plan.hide {
+        let owned = owned_by(w.hwnd as HWND);
+        with(|m| m.hid_owned(w, owned.iter().map(|&o| unsafe { id_of(o) }).collect()));
+        going.push((w, owned));
+    }
+    let mut record = with(|m| m.hidden());
+    for w in &plan.show {
+        record.push(*w);
+        record.extend(with(|m| m.owned_of(*w)));
+    }
+    let recorded = desks_safe::write(&record);
+    for &w in &plan.show {
+        let owned = with(|m| m.take_owned(w));
+        if !same(&w) {
+            continue;
+        }
+        ShowWindowAsync(w.hwnd as HWND, SW_SHOWNA);
+        for o in owned.iter().rev().filter(|o| unsafe { same(o) }) {
+            ShowWindowAsync(o.hwnd as HWND, SW_SHOWNA);
+        }
+    }
+    let mut stays = Vec::new();
+    for (w, owned) in going {
+        let h = w.hwnd as HWND;
+        // a hung window would carry the hide out whenever it wakes, after the model has given up waiting for it: it stays
+        if !recorded || IsHungAppWindow(h) != 0 {
+            stays.push(w);
+            continue;
+        }
+        if ShowWindowAsync(h, SW_HIDE) == 0 {
+            if GetLastError() == ERROR_ACCESS_DENIED {
+                REFUSED.with_borrow_mut(|r| r.push(w));
+            }
+            stays.push(w);
+            continue;
+        }
+        for o in owned {
+            ShowWindowAsync(o, SW_HIDE);
+        }
+    }
+    with(|m| m.not_hidden(&stays));
+    desks_safe::write(&with(|m| m.hidden()));
+    FOCUS.set((plan.focus, 15));
+    SetTimer(BAR.load(Relaxed) as HWND, FOCUS_TIMER, 20, None);
+}
+
+/// `FOCUS_TIMER`: the window the desktop had in use gets the focus once it is on the screen again (the show is asynchronous);
+/// a desktop with nothing to give it to gives it to the desktop window, so typing does not go to a window that has just left.
+pub(crate) unsafe fn focus_tick(bar: HWND) {
+    let (target, left) = FOCUS.get();
+    let ready = target.is_none_or(|w| unsafe { IsWindowVisible(w.hwnd as HWND) != 0 });
+    if !ready && left > 0 {
+        FOCUS.set((target, left - 1));
+        return;
+    }
+    KillTimer(bar, FOCUS_TIMER);
+    match target.filter(|w| unsafe { alive(w) && IsWindowVisible(w.hwnd as HWND) != 0 }) {
+        Some(w) => force_fg(w.hwnd as HWND),
+        None => {
+            let desk = GetShellWindow();
+            if !desk.is_null() {
+                force_fg(desk);
+            }
+        }
+    }
+}
+
+/// What a change did: the file of desktops is written, the buttons are looked at again.
+unsafe fn changed() {
+    save();
+    refresh_windows();
+    bars::invalidate_all();
+}
+
+/// The name of desktop `i` as it is shown.
+fn name_of(m: &Model, i: usize) -> String {
+    m.desks.get(i).map_or_else(String::new, |d| if d.name.is_empty() { vdesk::default_name(i + 1) } else { d.name.clone() })
+}
+
+/// The desktop's name stands over the bar for a moment: the switch is otherwise only the windows changing.
+unsafe fn announce_desk() {
+    let text = with(|m| name_of(m, m.cur));
+    if let Some(a) = anchor_main(NONE) {
+        ui::toast::show(&text, a.side, a.bar, (a.origin.0, a.origin.1, a.screen.0, a.screen.1));
+    }
+}
+
+/// Goes to desktop `to`.
+pub(crate) unsafe fn switch(to: usize) -> bool {
+    sync();
+    let Some(plan) = with(|m| m.switch(to, now_ms())) else { return false };
+    carry(plan);
+    changed();
+    announce_desk();
+    true
+}
+
+/// One desktop to the left (-1) or right (+1); none past the ends, as Windows does.
+pub(crate) unsafe fn step(dir: i32) -> bool {
+    let (cur, n) = with(|m| (m.cur as i32, m.desks.len() as i32));
+    let to = cur + dir;
+    (0..n).contains(&to) && switch(to as usize)
+}
+
+/// A new desktop, and the user is taken to it (Win+Ctrl+D, "New desktop").
+pub(crate) unsafe fn create_and_go() -> bool {
+    let Some(i) = with(Model::create) else { return false };
+    save();
+    switch(i)
+}
+
+/// Deletes desktop `i`; its windows go to its neighbour.
+pub(crate) unsafe fn remove(i: usize) -> bool {
+    sync();
+    let was = with(|m| m.cur);
+    let Some(plan) = with(|m| m.delete(i)) else { return false };
+    carry(plan);
+    changed();
+    if was == i {
+        announce_desk();
+    }
+    true
+}
+
+/// Puts window `w` on desktop `to` (Task view's drag, the app button's menu).
+pub(crate) unsafe fn move_window(w: HWND, to: usize) -> bool {
+    sync();
+    let Some(plan) = with(|m| m.move_to(w as isize, to, now_ms())) else { return false };
+    carry(plan);
+    changed();
+    true
+}
+
+/// Gives desktop `i` a name; the default name (or nothing) keeps it unnamed, so it follows its place and the language.
+pub(crate) unsafe fn rename(i: usize, name: &str) -> bool {
+    let name = name.trim();
+    let default = vdesk::default_name(i + 1);
+    let ok = with(|m| m.rename(i, if name == default { "" } else { name }));
+    if ok {
+        save();
+    }
+    ok
+}
+
+/// Moves desktop `from` to the place of `to`; the current one stays current.
+pub(crate) unsafe fn reorder(from: usize, to: usize) -> bool {
+    let ok = with(|m| m.reorder(from, to));
+    if ok {
+        save();
+    }
+    ok
+}
+
+/// Puts window `w` on a new desktop (dropped on Task view's "New desktop"); the user stays where they are.
+pub(crate) unsafe fn move_to_new(w: HWND) -> bool {
+    let Some(i) = with(Model::create) else { return false };
+    move_window(w, i) || {
+        save();
+        bars::invalidate_all();
+        true
+    }
+}
+
+/// Win+Ctrl+Shift+Left/Right: the window in front goes to the next desktop that way, and the user with it (it stays on the screen
+/// the whole time and keeps the focus).
+unsafe fn take_along(dir: i32) -> bool {
+    let fg = GetForegroundWindow();
+    sync();
+    let (cur, n) = with(|m| (m.cur as i32, m.desks.len() as i32));
+    let to = cur + dir;
+    if !(0..n).contains(&to) {
+        return false;
+    }
+    let id = with(|m| m.carry_along(fg as isize, to as usize));
+    if !switch(to as usize) {
+        return false;
+    }
+    if id.is_some() {
+        with(|m| m.focused(fg as isize));
+        FOCUS.set((id, 15));
+    }
+    true
+}
+
+/// The keyboard's desktop keys, posted by the hook (only while Explorer is not running; it has its own then).
+pub(crate) const KEY_LEFT: WPARAM = 0;
+pub(crate) const KEY_RIGHT: WPARAM = 1;
+pub(crate) const KEY_NEW: WPARAM = 2;
+pub(crate) const KEY_CLOSE: WPARAM = 3;
+pub(crate) const KEY_TAKE_LEFT: WPARAM = 4;
+pub(crate) const KEY_TAKE_RIGHT: WPARAM = 5;
+
+/// A fullscreen window (a game, a video) is in front: the desktop keys do nothing, a game must not lose its screen to them.
+unsafe fn fullscreen_in_front() -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION {
+        return false;
+    }
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let mut r: RECT = zeroed();
+    GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
+        && GetWindowRect(fg, &mut r) != 0
+        && r.left <= mi.rcMonitor.left
+        && r.top <= mi.rcMonitor.top
+        && r.right >= mi.rcMonitor.right
+        && r.bottom >= mi.rcMonitor.bottom
+}
+
+/// `DESK_KEY` from the keyboard hook.
+pub(crate) unsafe fn key(wp: WPARAM) {
+    if !vdesk::own() || fullscreen_in_front() {
+        return;
+    }
+    let _ = match wp {
+        KEY_LEFT => step(-1),
+        KEY_RIGHT => step(1),
+        KEY_NEW => create_and_go(),
+        KEY_CLOSE => remove(with(|m| m.cur)),
+        KEY_TAKE_LEFT => take_along(-1),
+        KEY_TAKE_RIGHT => take_along(1),
+        _ => false,
+    };
+}
+
+/// Every window the bar hid comes back (the bar ends, or Explorer is back and keeps its own desktops): from the model, with the
+/// windows they own, then whatever else the record holds.
+pub(crate) unsafe fn show_everything() {
+    if MODEL.with_borrow(Option::is_some) {
+        let show: Vec<WinId> = with(|m| m.wins.iter().filter(|w| w.hidden.is_some()).map(|w| w.id).collect());
+        for &w in &show {
+            let owned = with(|m| m.take_owned(w));
+            if same(&w) {
+                ShowWindowAsync(w.hwnd as HWND, SW_SHOWNA);
+            }
+            for o in owned.iter().rev().filter(|o| unsafe { same(o) }) {
+                ShowWindowAsync(o.hwnd as HWND, SW_SHOWNA);
+            }
+        }
+        with(Model::all_shown);
+    }
+    desks_safe::restore_all();
+}
+
+/// Explorer's taskbar came (`up`) or went: while it runs the bar shows Windows' desktops. Explorer is often only lent for a
+/// Settings page, so what the bar hid waits a minute before it is shown; Explorer gone again in that time, nothing changes.
+pub(crate) unsafe fn explorer(up: bool) {
+    let bar = BAR.load(Relaxed) as HWND;
+    if up {
+        SetTimer(bar, EXPLORER_TIMER, 60_000, None);
+    } else {
+        KillTimer(bar, EXPLORER_TIMER);
+    }
+}
+
+/// `EXPLORER_TIMER`: Explorer stayed.
+pub(crate) unsafe fn explorer_stayed(bar: HWND) {
+    KillTimer(bar, EXPLORER_TIMER);
+    if !vdesk::own() {
+        show_everything();
+        refresh_windows();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// what the panels show
+
+/// The desktops in order (as `vdesk` lists them) and the current one.
+pub(crate) fn desktops() -> (Vec<vdesk::Desktop>, usize) {
+    // SAFETY: the system's wallpaper is a plain query.
+    let system = unsafe { vdesk::system_wallpaper() };
+    with(|m| {
+        let list = (0..m.desks.len())
+            .map(|i| {
+                let d = &m.desks[i];
+                vdesk::Desktop { id: vdesk::own_id(d.id), name: name_of(m, i), wallpaper: if d.wallpaper.is_empty() { system.clone() } else { d.wallpaper.clone() } }
+            })
+            .collect();
+        (list, m.cur)
+    })
+}
+
+/// The desktop window `w` is on.
+pub(crate) fn desk_of(w: HWND) -> Option<usize> {
+    with(|m| m.desk_of(w as isize))
+}
+
+/// The windows of each desktop as rectangles in fractions of the monitor at `origin` of size `screen`, back to front: the
+/// current desktop's as they are now, the others' where they were when the bar hid them (no live picture of a hidden window).
+pub(crate) unsafe fn miniatures(origin: (i32, i32), screen: (i32, i32)) -> crate::desks::Tiles {
+    sync();
+    with(|m| m.tiles(origin, screen))
+}

@@ -8,6 +8,10 @@
 //! Windows and tells the model what it saw. The desktops and their names are kept in `topbar-desktops.txt`; which window is on
 //! which desktop lasts as long as the windows do, a session.
 
+/// The windows of each desktop for its tile: per desktop, back to front, the window and its rectangle in fractions of the monitor
+/// (left, top, width, height).
+pub(crate) type Tiles = Vec<Vec<(isize, (f32, f32, f32, f32))>>;
+
 /// As many desktops as the row of tiles in Task view and Start has room for.
 pub(crate) const MAX: usize = 8;
 
@@ -72,6 +76,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.hide.is_empty() && self.show.is_empty() && self.focus.is_none()
     }
@@ -162,6 +167,25 @@ impl Model {
         self.wins.iter().filter(|w| w.desk == d.id && !w.away && (w.hidden.is_some() != current)).collect()
     }
 
+    /// The windows of each desktop as rectangles in fractions of the monitor at `origin` of size `screen`, back to front, for the
+    /// tiles of Task view and Start: where each window is now, or was when the bar hid it. Minimized and tiny windows have no
+    /// rectangle, nor windows whose middle is on another monitor.
+    pub(crate) fn tiles(&self, origin: (i32, i32), screen: (i32, i32)) -> Tiles {
+        let (sw, sh) = (screen.0.max(1) as f32, screen.1.max(1) as f32);
+        (0..self.desks.len())
+            .map(|i| {
+                self.on(i)
+                    .iter()
+                    .filter(|w| !w.iconic && w.frame.2 - w.frame.0 >= 40 && w.frame.3 - w.frame.1 >= 40)
+                    .filter_map(|w| {
+                        let (l, t, r, b) = w.frame;
+                        crate::vdesk::on_screen((l - origin.0, t - origin.1, r - origin.0, b - origin.1), sw, sh).map(|f| (w.id.hwnd, f))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Every window the bar has hidden now, with the ones that went with it: what the safety record must hold.
     pub(crate) fn hidden(&self) -> Vec<WinId> {
         self.wins.iter().filter(|w| w.hidden.is_some()).flat_map(|w| std::iter::once(w.id).chain(w.owned.iter().copied())).collect()
@@ -247,6 +271,11 @@ impl Model {
         }
     }
 
+    /// The windows that went with `id` when the bar hid it.
+    pub(crate) fn owned_of(&self, id: WinId) -> Vec<WinId> {
+        self.wins.iter().find(|w| w.id == id).map(|w| w.owned.clone()).unwrap_or_default()
+    }
+
     /// The windows that go with `id` when it is shown again (taken: they are shown now).
     pub(crate) fn take_owned(&mut self, id: WinId) -> Vec<WinId> {
         self.wins.iter_mut().find(|w| w.id == id).map(|w| std::mem::take(&mut w.owned)).unwrap_or_default()
@@ -280,6 +309,15 @@ impl Model {
             plan.focus = self.focus_of(cur);
         }
         Some(plan)
+    }
+
+    /// Window `h` of the current desktop goes to desktop `to` without leaving the screen: the user goes there with it next. Its id,
+    /// None when it is not a window of the current desktop on the screen.
+    pub(crate) fn carry_along(&mut self, h: isize, to: usize) -> Option<WinId> {
+        let (cur, to_id) = (self.cur_id(), self.desks.get(to)?.id);
+        let w = self.wins.iter_mut().find(|w| w.id.hwnd == h && w.desk == cur && w.hidden.is_none() && !w.away)?;
+        w.desk = to_id;
+        Some(w.id)
     }
 
     /// Deletes desktop `i`; its windows go to the desktop before it (the next one for the first). When it was the current one,
@@ -515,6 +553,18 @@ mod tests {
     }
 
     #[test]
+    fn the_window_in_front_can_come_along_to_the_next_desktop() {
+        let mut m = three();
+        assert_eq!(m.carry_along(2, 1), Some(id(2)));
+        let p = m.switch(1, 30_000).unwrap();
+        assert_eq!(p.hide, vec![id(1)], "it stays on the screen");
+        assert_eq!(m.desk_of(2), Some(1));
+        assert_eq!(m.on(1).len(), 2);
+        assert_eq!(m.carry_along(1, 2), None, "a window of another desktop, hidden, does not come along");
+        assert_eq!(m.carry_along(77, 0), None);
+    }
+
+    #[test]
     fn deleting_a_desktop_gives_its_windows_to_the_neighbour() {
         // the current one: the one before it becomes current, its windows come back, the deleted one's stay
         let mut m = three();
@@ -593,6 +643,18 @@ mod tests {
         assert_eq!(m.hidden(), vec![id(1), id(11)], "the owned window that went with 1 is to be shown with it");
         assert_eq!(m.take_owned(id(1)), vec![id(11)]);
         assert!(m.take_owned(id(1)).is_empty());
+    }
+
+    #[test]
+    fn the_tiles_draw_each_desktop_where_its_windows_were() {
+        let mut m = three();
+        m.wins.iter_mut().for_each(|w| w.frame = (100, 50, 600, 300));
+        m.wins[0].frame = (-750, 0, -250, 250); // window 3, on the second desktop, is on the monitor to the left
+        let t = m.tiles((0, 0), (1000, 500));
+        assert_eq!(t[0], vec![(1, (0.1, 0.1, 0.5, 0.5)), (2, (0.1, 0.1, 0.5, 0.5))]);
+        assert!(t[1].is_empty() && t[2].is_empty());
+        // seen from the left monitor, it is there
+        assert_eq!(m.tiles((-1000, 0), (1000, 500))[1], vec![(3, (0.25, 0.0, 0.5, 0.5))]);
     }
 
     #[test]

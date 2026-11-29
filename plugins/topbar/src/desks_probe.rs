@@ -6,6 +6,11 @@
 //! measures from a thread attached to that desktop: hiding and showing with ShowWindow and ShowWindowAsync, DWM's cloak,
 //! moving off screen, the hung window, and a process of low integrity trying the same (UIPI: what a bar without its elevated
 //! task meets with an elevated window). The windows and the desktop are gone when it ends.
+//!
+//! `desks_probe::switch_live` runs the bar's own switching (`desks_win`) against the same windows: switch away and back, a window
+//! moved to another desktop, a desktop deleted, and the safety record shown again as `--restore` does after a crash. It works on
+//! a scratch `%APPDATA%` and `%LOCALAPPDATA%`, so the user's desktops file and record are never read or written, and it never
+//! gives the focus (that path may press Alt, which would reach the user's own desktop).
 use std::time::{Duration, Instant};
 use std::{path::PathBuf, ptr::{null, null_mut}};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -237,9 +242,8 @@ unsafe fn states(name: &str, h: HWND) -> String {
     format!("{name}: visible {} iconic {} zoomed {}", IsWindowVisible(h), IsIconic(h), IsZoomed(h))
 }
 
-#[test]
-#[ignore]
-fn measure() {
+/// Makes the probe desktop and its host's windows, runs `f` on a thread attached to that desktop, and takes everything down.
+fn on_probe_desktop(f: fn(&[(String, isize)])) {
     let d = dir();
     let _ = std::fs::create_dir_all(&d);
     let _ = std::fs::remove_file(d.join("host.txt"));
@@ -254,17 +258,114 @@ fn measure() {
         let text = std::fs::read_to_string(d.join("host.txt")).unwrap_or_default();
         let wins: Vec<(String, isize)> = text.lines().filter_map(|l| l.split_once(' ')).map(|(n, h)| (n.to_string(), h.parse().unwrap_or(0))).collect();
         let desk_n = desk as isize;
-        let d2 = d.clone();
-        std::thread::spawn(move || run(desk_n as HANDLE, &wins, &d2)).join().unwrap();
+        let done = std::thread::spawn(move || {
+            assert!(SetThreadDesktop(desk_n as HANDLE) != 0, "SetThreadDesktop: {}", GetLastError());
+            f(&wins);
+        })
+        .join();
         let _ = std::fs::remove_file(d.join("run"));
         WaitForSingleObject(host, 10_000);
         CloseHandle(host);
         CloseDesktop(desk);
+        let _ = std::fs::remove_dir_all(&d);
+        done.unwrap();
     }
 }
 
-unsafe fn run(desk: HANDLE, wins: &[(String, isize)], _d: &std::path::Path) {
-    assert!(SetThreadDesktop(desk) != 0, "SetThreadDesktop: {}", GetLastError());
+#[test]
+#[ignore]
+fn measure() {
+    on_probe_desktop(|wins| unsafe { run(wins) });
+}
+
+/// The bar's own switching against the host's windows (see the module's text).
+#[test]
+#[ignore]
+fn switch_live() {
+    // a scratch profile: the desktops file and the safety record of this run are its own
+    let scratch = std::env::temp_dir().join("winrust-desks-live");
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = std::fs::create_dir_all(&scratch);
+    // SAFETY: set before any other thread of this test reads them; the test runs on its own (`--exact`).
+    unsafe {
+        std::env::set_var("APPDATA", &scratch);
+        std::env::set_var("LOCALAPPDATA", &scratch);
+    }
+    on_probe_desktop(|wins| unsafe { live(wins) });
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+unsafe fn live(wins: &[(String, isize)]) {
+    use crate::{desks_safe, desks_win};
+    let h = |n: &str| wins.iter().find(|w| w.0 == n).map_or(null_mut(), |w| w.1 as HWND);
+    let managed: Vec<HWND> = wins.iter().filter(|w| matches!(w.0.as_str(), "normal" | "maximized" | "minimized" | "more" | "hung")).map(|w| w.1 as HWND).collect();
+    let visible = |v: &[HWND]| v.iter().filter(|&&w| IsWindowVisible(w) != 0).count();
+    let settle = || Sleep(150);
+    let record = || desks_safe::parse(&std::fs::read_to_string(desks_safe::path()).unwrap_or_default()).len();
+    crate::EXPLORER_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+    desks_win::sync();
+    let before = z_order(&managed);
+    println!("live: {} managed windows seen on desktop 1: {}", managed.len(), desks_win::with(|m| m.on(0).len()));
+    assert_eq!(desks_win::with(|m| m.on(0).len()), managed.len());
+
+    // a new desktop: everything managed leaves, with the popup its owner owns; the topmost and the tool window stay
+    assert!(desks_win::create_and_go());
+    settle();
+    let (left, owned, kept) = (visible(&managed), IsWindowVisible(h("owned")), IsWindowVisible(h("topmost")) + IsWindowVisible(h("tool")));
+    println!("live: after Win+Ctrl+D: {left} managed visible, owned popup visible {owned}, topmost + tool visible {kept}; record holds {}", record());
+    assert_eq!((left, owned, kept), (0, 0, 2));
+    assert_eq!(record(), managed.len() + 1, "every hidden window, the owned popup too, is in the record");
+
+    // back: all of them, in their z-order, minimized and maximized as they were
+    assert!(desks_win::switch(0));
+    settle();
+    println!(
+        "live: back on desktop 1: {} managed visible, owned popup visible {}, z-order kept {}, {} / {}, record holds {}",
+        visible(&managed),
+        IsWindowVisible(h("owned")),
+        before == z_order(&managed),
+        states("minimized", h("minimized")),
+        states("maximized", h("maximized")),
+        record()
+    );
+    assert_eq!(visible(&managed), managed.len());
+    assert!(IsWindowVisible(h("owned")) != 0 && IsIconic(h("minimized")) != 0 && IsZoomed(h("maximized")) != 0);
+    assert_eq!(before, z_order(&managed));
+    assert_eq!(record(), 0);
+
+    // one window to desktop 2: it goes (with its popup); going there shows it alone
+    assert!(desks_win::move_window(h("normal"), 1));
+    settle();
+    println!("live: 'normal' moved to desktop 2: visible {}, its popup visible {}", IsWindowVisible(h("normal")), IsWindowVisible(h("owned")));
+    assert!(IsWindowVisible(h("normal")) == 0 && IsWindowVisible(h("owned")) == 0);
+    assert!(desks_win::switch(1));
+    settle();
+    println!("live: on desktop 2: {} managed visible ('normal' {}, popup {})", visible(&managed), IsWindowVisible(h("normal")), IsWindowVisible(h("owned")));
+    assert_eq!(visible(&managed), 1);
+    assert!(IsWindowVisible(h("owned")) != 0);
+
+    // the bar dies here: what `--restore` (or the next start) does brings every hidden window back
+    let shown = desks_safe::restore_all();
+    settle();
+    println!("live: restore_all after a 'crash': asked {shown} windows, {} managed visible, record holds {}", visible(&managed), record());
+    assert_eq!(visible(&managed), managed.len());
+    assert_eq!(record(), 0);
+
+    // a fresh model again (the bar restarted): deleting the current desktop brings its neighbour's windows
+    desks_win::with(|m| m.all_shown());
+    desks_win::sync();
+    assert!(desks_win::switch(0));
+    settle();
+    let hidden_now = managed.len() - visible(&managed);
+    assert!(desks_win::remove(0));
+    settle();
+    println!("live: desktop 1 deleted while current ({hidden_now} windows were on desktop 2): {} managed visible, desktops left {}", visible(&managed), desks_win::with(|m| m.desks.len()));
+    assert_eq!(visible(&managed), managed.len());
+    assert_eq!(desks_win::with(|m| m.desks.len()), 1);
+    println!("live: desktops file: {:?}", std::fs::read_to_string(crate::appdata_file("topbar-desktops.txt")).unwrap_or_default().lines().skip(1).collect::<Vec<_>>());
+}
+
+unsafe fn run(wins: &[(String, isize)]) {
     let h = |n: &str| wins.iter().find(|w| w.0 == n).map_or(null_mut(), |w| w.1 as HWND);
     let all: Vec<HWND> = wins.iter().filter(|w| w.0 != "hung").map(|w| w.1 as HWND).collect();
     let managed: Vec<HWND> = wins.iter().filter(|w| matches!(w.0.as_str(), "normal" | "maximized" | "minimized" | "more")).map(|w| w.1 as HWND).collect();

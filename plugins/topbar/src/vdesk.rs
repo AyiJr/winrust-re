@@ -6,7 +6,8 @@
 //! which is ours). The list and the current desktop are in the registry where Explorer keeps them (`...\Explorer\VirtualDesktops`:
 //! `VirtualDesktopIDs`, `CurrentVirtualDesktop`, and per desktop a `Name` and a `Wallpaper`); the windows of the other desktops
 //! are the ones DWM cloaks for the shell; switching is what Explorer's own shortcuts do (Win+Ctrl+Left/Right, Win+Ctrl+D), which
-//! we press. Without Explorer (rs-shell) there are no virtual desktops at all: the list is one desktop, nothing can be switched.
+//! we press. Without Explorer (rs-shell) Windows has no virtual desktops at all, so the bar has its own (`desks`, `desks_win`):
+//! every function here answers from them then, so the callers (Start, Task view, the keys) have one interface for both.
 use super::*;
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW};
@@ -67,8 +68,31 @@ fn guid_text(id: &Id) -> String {
     format!("{{{d1:08X}-{d2:04X}-{d3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}", id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15])
 }
 
+/// The bar's own desktops are in use: Explorer, which keeps Windows' desktops, is not running.
+pub(crate) fn own() -> bool {
+    !EXPLORER_UP.load(Relaxed)
+}
+
+/// One of the bar's own desktops as an [`Id`]: its number and a mark no GUID of Windows' could be mistaken for.
+pub(crate) fn own_id(n: u32) -> Id {
+    let mut id = [0u8; 16];
+    id[..4].copy_from_slice(&n.to_le_bytes());
+    id[4..8].copy_from_slice(b"WRdk");
+    id
+}
+
+/// A desktop can be added: as many as the row of tiles has room for, with Windows' desktops or the bar's own.
+pub(crate) fn can_add(n: usize) -> bool {
+    n < desks::MAX
+}
+
+/// Windows can be moved between desktops from the bar: only the bar's own (Windows moves only a program's own windows).
+pub(crate) fn can_move() -> bool {
+    own()
+}
+
 /// "Desktop 2" in the user's language.
-fn default_name(n: usize) -> String {
+pub(crate) fn default_name(n: usize) -> String {
     tf!("Рабочий стол {}", "Desktop {}", ja: "デスクトップ {}", pt: "Área de Trabalho {}", zh: "桌面 {}", n)
 }
 
@@ -82,8 +106,11 @@ pub(crate) unsafe fn system_wallpaper() -> String {
 
 /// The desktops in order and the index of the current one. One unnamed desktop when Windows keeps no list.
 pub(crate) unsafe fn desktops() -> (Vec<Desktop>, usize) {
+    if own() {
+        return desks_win::desktops();
+    }
     let ids: Vec<Id> = reg_value(VD_KEY, "VirtualDesktopIDs").map(|b| b.as_chunks::<16>().0.to_vec()).unwrap_or_default();
-    if ids.is_empty() || !EXPLORER_UP.load(Relaxed) {
+    if ids.is_empty() {
         return (vec![Desktop { id: [0; 16], name: default_name(1), wallpaper: system_wallpaper() }], 0);
     }
     let cur = reg_value(VD_KEY, "CurrentVirtualDesktop").and_then(|b| <Id>::try_from(b.as_slice()).ok());
@@ -105,6 +132,9 @@ pub(crate) unsafe fn desktops() -> (Vec<Desktop>, usize) {
 
 /// The desktop a window is on (None where Windows cannot say).
 pub(crate) unsafe fn desktop_of(w: HWND) -> Option<Id> {
+    if own() {
+        return desks_win::desk_of(w).and_then(|i| desks_win::with(|m| m.desks.get(i).map(|d| own_id(d.id))));
+    }
     let g = manager()?.GetWindowDesktopId(whwnd(w)).ok()?;
     let mut id = [0u8; 16];
     id[..4].copy_from_slice(&g.data1.to_le_bytes());
@@ -114,10 +144,16 @@ pub(crate) unsafe fn desktop_of(w: HWND) -> Option<Id> {
     Some(id)
 }
 
-/// Every window that sits on a desktop's surface, as rectangles in fractions of the screen, back to front, one list per desktop
-/// (`cur` is the current one): for the miniatures of Task view. The windows DWM cloaks for the shell are on another desktop:
-/// Windows names which one when it answers, and with two desktops it can only be the other one.
-pub(crate) unsafe fn miniatures(desks: &[Desktop], cur: usize) -> Vec<Vec<(isize, (f32, f32, f32, f32))>> {
+/// Every window that sits on a desktop's surface, as rectangles in fractions of the monitor at `origin` of size `screen` (the one
+/// the panel is on), back to front, one list per desktop (`cur` is the current one): for the miniatures of Task view and Start.
+/// The windows DWM cloaks for the shell are on another desktop: Windows names which one when it answers, and with two desktops it
+/// can only be the other one. The bar's own desktops draw a hidden window where it was when the bar hid it.
+pub(crate) unsafe fn miniatures_on(desks: &[Desktop], cur: usize, origin: (i32, i32), screen: (i32, i32)) -> desks::Tiles {
+    if own() {
+        let mut v = desks_win::miniatures(origin, screen);
+        v.resize(desks.len(), Vec::new());
+        return v;
+    }
     struct Acc(Vec<HWND>);
     unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> i32 {
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
@@ -128,10 +164,11 @@ pub(crate) unsafe fn miniatures(desks: &[Desktop], cur: usize) -> Vec<Vec<(isize
     }
     let mut acc = Acc(Vec::new());
     EnumWindows(Some(each), &mut acc as *mut _ as LPARAM);
-    let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN) as f32, GetSystemMetrics(SM_CYSCREEN) as f32);
+    let (sw, sh) = (screen.0.max(1) as f32, screen.1.max(1) as f32);
     let mut out = vec![Vec::new(); desks.len()];
     for &h in acc.0.iter().rev() {
         let (l, t, r, b) = ui::live::frame_of(h as isize);
+        let (l, t, r, b) = (l - origin.0, t - origin.1, r - origin.0, b - origin.1);
         if r - l < 40 || b - t < 40 {
             continue;
         }
@@ -167,8 +204,12 @@ thread_local! {
     static STEPS: Cell<i32> = const { Cell::new(0) };
 }
 
-/// Switches to desktop `to` from `from` the way the shortcut does, one press per tick of timer 11.
+/// Switches to desktop `to` from `from`: the bar's own at once; Windows' the way the shortcut does, one press per tick of timer 11.
 pub(crate) unsafe fn go(from: usize, to: usize) {
+    if own() {
+        desks_win::switch(to);
+        return;
+    }
     STEPS.set(to as i32 - from as i32);
     SetTimer(BAR.load(Relaxed) as HWND, 11, 90, None);
 }
@@ -184,13 +225,49 @@ pub(crate) unsafe fn step(bar: HWND) {
     keys(&[VK_LWIN, 0x11, if n > 0 { 0x27 } else { 0x25 }]); // Win+Ctrl+Right / Left
 }
 
-/// A new desktop, and Windows switches to it (Win+Ctrl+D).
+/// A new desktop, and the user goes to it (Windows': Win+Ctrl+D).
 pub(crate) unsafe fn add() {
+    if own() {
+        desks_win::create_and_go();
+        return;
+    }
     keys(&[VK_LWIN, 0x11, 0x44]);
+}
+
+/// Puts window `w` on desktop `i` (the bar's own desktops only, see [`can_move`]).
+pub(crate) unsafe fn move_window(w: HWND, i: usize) -> bool {
+    own() && desks_win::move_window(w, i)
+}
+
+/// Puts window `w` on a new desktop at the end, staying where the user is (the bar's own desktops only).
+pub(crate) unsafe fn move_to_new(w: HWND) -> bool {
+    own() && desks_win::move_to_new(w)
+}
+
+/// Gives desktop `i` a name ("" for the default one; the bar's own desktops only).
+pub(crate) unsafe fn rename(i: usize, name: &str) -> bool {
+    own() && desks_win::rename(i, name)
+}
+
+/// Moves desktop `from` to the place of `to` (the bar's own desktops only).
+pub(crate) unsafe fn reorder(from: usize, to: usize) -> bool {
+    own() && desks_win::reorder(from, to)
+}
+
+/// Deletes desktop `i`; its windows go to its neighbour (the bar's own desktops only).
+pub(crate) unsafe fn remove(i: usize) -> bool {
+    own() && desks_win::remove(i)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn our_own_ids_are_told_apart_from_windows_guids() {
+        let a = super::own_id(3);
+        assert_eq!(&a[..8], &[3, 0, 0, 0, b'W', b'R', b'd', b'k']);
+        assert_ne!(super::own_id(3), super::own_id(4));
+    }
+
     #[test]
     fn windows_of_other_monitors_stay_off_the_tile() {
         let s = |f: (i32, i32, i32, i32)| super::on_screen(f, 1000.0, 500.0);
@@ -207,7 +284,7 @@ mod tests {
             let (list, cur) = super::desktops();
             assert!(!list.is_empty() && cur < list.len());
             println!("{} desktops, current {}: {:?}", list.len(), cur, list.iter().map(|d| (&d.name, &d.wallpaper)).collect::<Vec<_>>());
-            let mini = super::miniatures(&list, cur);
+            let mini = super::miniatures_on(&list, cur, (0, 0), (1920, 1080));
             println!("miniatures per desktop: {:?}", mini.iter().map(Vec::len).collect::<Vec<_>>());
             assert_eq!(mini.len(), list.len());
         }
