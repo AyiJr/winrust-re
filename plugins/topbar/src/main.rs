@@ -490,7 +490,7 @@ pub(crate) unsafe fn bring(w: HWND) {
     }
     force_fg(w);
     if IsIconic(w) != 0 {
-        ShowWindow(w, SW_RESTORE);
+        ShowWindowAsync(w, SW_RESTORE); // a busy app is restored when it can; the bar does not wait for it
     }
 }
 
