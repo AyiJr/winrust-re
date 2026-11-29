@@ -6,6 +6,8 @@
 //! no window, so it is safe to run next to the user's desktop. `<element>` is a name (gear, search, taskview, start, chevron,
 //! lang, wifi, volume, battery, restart, power, clock) or the number of an app button (1..).
 //! `drag=<app>,<app>,<t>` shows an app button (0..) picked up and carried `t` (0..1) of the way to another's place.
+//! `desk=<n>` shows the buttons as they are on desktop `n` (1..) of the bar's own demo desktops (`desks_demo`): the pinned apps
+//! stay, each with the windows it has on that desktop.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -164,9 +166,11 @@ pub(crate) unsafe fn render(args: &[String]) {
     let mut desk_on = false; // `deskon`: the windows are away, the show-desktop button is lit
     let (mut second, mut same) = (false, false); // a bar on another monitor (1920x1080): the lighter one, or with `same` the whole one
     let mut drag = None::<(usize, usize, f32)>; // `drag=<app>,<app>,<t>`: an app button carried `t` (0..1) of the way to another's place
+    let mut desk = None::<usize>; // `desk=<n>`: the buttons of the demo's desktop n
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
+            Some(("desk", v)) => desk = v.parse::<usize>().ok().and_then(|n| n.checked_sub(1)),
             Some(("hover", v)) => hover = key_of(v),
             Some(("press", v)) => press = key_of(v),
             Some(("open", v)) => open = Box::leak(v.to_string().into_boxed_str()),
@@ -202,7 +206,8 @@ pub(crate) unsafe fn render(args: &[String]) {
     let apps: Vec<barui::AppView> = (0..n_apps)
         .map(|i| {
             let (_, color, wins, exe) = APPS[i % APPS.len()];
-            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color) }
+            let wins = desk.map_or(wins, |d| crate::desks_demo::windows_of(i, d));
+            barui::AppView { icon: icon(exe), wins, active: i == 1 && wins > 0, flash: false, color: ui::gfx::Rgba::hex(color) }
         })
         .collect();
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();
@@ -452,7 +457,9 @@ fn parse_date(v: &str) -> Option<(i32, i32, i32)> {
 /// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
 /// files are the machine's. `jumplist` and `preview` belong to app button `at`
 /// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
-/// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
+/// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show). With
+/// `own`, `taskview` and `start` show the bar's own demo desktops instead (`desks_demo`; `taskview own drag=<card>,<tile>`
+/// carries a window card onto a tile, `hover=2001` shows a tile's cross).
 pub(crate) unsafe fn render_panel(args: &[String]) {
     use ui::panel::{Anchor, Popup};
     ui::qs_order::headless(); // a picture is not the user's panel: the order they saved is neither read nor changed
@@ -756,7 +763,13 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             apps::set_demo(crate::start_demo::apps().into_iter().map(|a| (a.name, a.path)).collect()); // what typing finds
             ui::search_panel::set_files(&query, crate::start_demo::files_for(&query));
             let room = ui::start_panel::StartPanel::bar_room(&anchor, scale);
-            Box::new(ui::start_panel::StartPanel::with_data(crate::start_demo::data(state, desks), side, room).in_state(state).typed(&query))
+            let mut data = crate::start_demo::data(state, desks);
+            if args.iter().any(|a| a == "own") {
+                // `own`: the bar's own demo desktops (desks_demo), through the same model and tiles as the live bar
+                data.desks = crate::desks_demo::tiles(&icon);
+                data.can_add_desk = vdesk::can_add(data.desks.len());
+            }
+            Box::new(ui::start_panel::StartPanel::with_data(data, side, room).in_state(state).typed(&query))
         } else if what == "start" || what == "search" {
             apps::load(); // the machine's apps, synchronously, with the icons of what is pinned
             if args.iter().any(|a| a == "builtins") {
@@ -806,6 +819,10 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             demo_jump(side, n_wins, recent, &icon, at)
         } else if what == "preview" {
             demo_preview(n_wins, &icon, at)
+        } else if what == "taskview" && args.iter().any(|a| a == "own") {
+            // the bar's own demo desktops; `drag=<card>,<tile>`: a window card carried onto a desktop's tile
+            let drag = args.iter().find_map(|a| a.strip_prefix("drag=")).and_then(|v| v.split_once(',')).and_then(|(c, t)| Some((c.parse().ok()?, t.parse().ok()?)));
+            crate::desks_demo::taskview(scale, (sw, sh), &icon, drag)
         } else if what == "taskview" {
             demo_taskview(scale, (sw, sh), n_wins, n_desks, &icon)
         } else if what == "switcher" {

@@ -44,6 +44,7 @@ mod vdesk;
 mod desks;
 mod desks_safe;
 mod desks_win;
+mod desks_demo;
 #[cfg(test)]
 mod desks_probe;
 mod wins;
