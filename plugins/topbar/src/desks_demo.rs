@@ -176,7 +176,7 @@ pub(crate) unsafe fn taskview(scale: f32, screen: (i32, i32), icon: &dyn Fn(&str
         })
         .collect();
     let desks = tiles(icon, n);
-    let tv = TaskView::new(scale, screen, desks, vdesk::can_add(m.desks.len()), cards, false, |_| {}).movable(true).wallpapers(true);
+    let tv = TaskView::new(scale, screen, desks, vdesk::can_add(m.desks.len()), cards, false, |_| {}).movable(true).removable(true).wallpapers(true);
     let tv = match menu {
         Some(i) => tv.menu_open(i),
         None => tv,

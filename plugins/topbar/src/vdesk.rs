@@ -238,6 +238,195 @@ pub(crate) unsafe fn add() {
     keys(&[VK_LWIN, 0x11, 0x44]);
 }
 
+/// The number of Windows' desktops and the index of the current one, from the registry where Explorer keeps them (None where it
+/// keeps none or the current one is not in the list). Windows' desktops only.
+unsafe fn registry_state() -> Option<(usize, usize)> {
+    let ids: Vec<Id> = reg_value(VD_KEY, "VirtualDesktopIDs")?.as_chunks::<16>().0.to_vec();
+    let cur = <Id>::try_from(reg_value(VD_KEY, "CurrentVirtualDesktop")?.as_slice()).ok()?;
+    Some((ids.len(), ids.iter().position(|i| *i == cur)?))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Closing one of Windows' own desktops. Explorer closes only the CURRENT desktop (Win+Ctrl+F4; its windows go to the neighbour),
+// so the bar goes to the one that is to be closed, presses that, and goes back to where the user was. It never trusts a key to
+// have worked: after every step it looks at the registry and sends the next key only when the list says it is time.
+// `Closer` is the plan and the waiting as plain data (no keys, no registry); `close_windows` and `close_step` are its driver.
+
+/// What closing desktop `target` of `n` takes when `cur` is the current one: the presses to get there (+ right, - left) and the
+/// index, in the list after the closing, of the desktop the user was on (None: it was that very desktop, and Explorer's choice stays).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ClosePlan {
+    pub go: i32,
+    pub back: Option<usize>,
+}
+
+/// None when there is nothing to close: the last desktop stays, and an index out of the list is a stale tile.
+pub(crate) fn plan_close(n: usize, cur: usize, target: usize) -> Option<ClosePlan> {
+    if n < 2 || cur >= n || target >= n {
+        return None;
+    }
+    let back = (target != cur).then(|| if target < cur { cur - 1 } else { cur });
+    Some(ClosePlan { go: target as i32 - cur as i32, back })
+}
+
+/// What the driver does on a tick.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum Act {
+    Wait,
+    Left,
+    Right,
+    /// Win+Ctrl+F4: only ever sent when the registry says the desktop in front is the one to close.
+    Close,
+    /// The sequence is over (true: as planned).
+    Done(bool),
+}
+
+/// Timer ticks (90 ms) a switch or a closing is waited for before the sequence gives up.
+const WAIT_TICKS: u32 = 20;
+
+/// One stretch of the way: the desktop to be on at its end, the presses still to send (known at its first tick) and how long
+/// the arrival has been waited for.
+struct Leg {
+    goal: usize,
+    left: Option<i32>,
+    waited: u32,
+}
+
+enum Walk {
+    Arrived,
+    Do(Act),
+    TimedOut,
+}
+
+impl Leg {
+    fn new(goal: usize) -> Self {
+        Self { goal, left: None, waited: 0 }
+    }
+
+    fn walk(&mut self, cur: usize) -> Walk {
+        let left = *self.left.get_or_insert(self.goal as i32 - cur as i32);
+        if left != 0 {
+            self.left = Some(left - left.signum());
+            return Walk::Do(if left > 0 { Act::Right } else { Act::Left });
+        }
+        if cur == self.goal {
+            return Walk::Arrived;
+        }
+        self.waited += 1;
+        if self.waited > WAIT_TICKS { Walk::TimedOut } else { Walk::Do(Act::Wait) }
+    }
+}
+
+enum Phase {
+    /// To the desktop that is to go.
+    Forward,
+    /// Win+Ctrl+F4 is sent: waiting for the list to be one shorter.
+    Closing,
+    /// Back to where the user was.
+    Back,
+}
+
+pub(crate) struct Closer {
+    /// How many desktops the list has now (a different number means somebody else changed it: the sequence stops).
+    count: usize,
+    orig: usize,
+    back: Option<usize>,
+    phase: Phase,
+    leg: Leg,
+    waited: u32,
+    /// The closing happened as planned (false after a give-up).
+    ok: bool,
+}
+
+impl Closer {
+    pub(crate) fn new(n: usize, cur: usize, target: usize) -> Option<Self> {
+        let plan = plan_close(n, cur, target)?;
+        Some(Self { count: n, orig: cur, back: plan.back, phase: Phase::Forward, leg: Leg::new(target), waited: 0, ok: true })
+    }
+
+    /// The next thing to do, given the registry's `(desktops, current)` (None: it could not be read).
+    pub(crate) fn tick(&mut self, now: Option<(usize, usize)>) -> Act {
+        let Some((count, cur)) = now else { return Act::Done(false) };
+        match self.phase {
+            Phase::Forward => {
+                if count != self.count {
+                    return Act::Done(false);
+                }
+                match self.leg.walk(cur) {
+                    Walk::Do(a) => a,
+                    Walk::Arrived => {
+                        self.phase = Phase::Closing;
+                        Act::Close
+                    }
+                    // never got there: no F4 (it would close whatever desktop we are on); go back to where the user was
+                    Walk::TimedOut => {
+                        (self.ok, self.phase, self.leg) = (false, Phase::Back, Leg::new(self.orig));
+                        Act::Wait
+                    }
+                }
+            }
+            Phase::Closing => {
+                if count + 1 == self.count {
+                    self.count = count;
+                    return match self.back {
+                        Some(b) => {
+                            (self.phase, self.leg) = (Phase::Back, Leg::new(b));
+                            Act::Wait
+                        }
+                        None => Act::Done(true),
+                    };
+                }
+                self.waited += 1;
+                if count != self.count || self.waited > WAIT_TICKS { Act::Done(false) } else { Act::Wait }
+            }
+            Phase::Back => {
+                if count != self.count {
+                    return Act::Done(false);
+                }
+                match self.leg.walk(cur) {
+                    Walk::Do(a) => a,
+                    Walk::Arrived => Act::Done(self.ok),
+                    Walk::TimedOut => Act::Done(false),
+                }
+            }
+        }
+    }
+}
+
+thread_local! {
+    static CLOSER: RefCell<Option<Closer>> = const { RefCell::new(None) };
+}
+
+pub(crate) const CLOSE_TIMER: usize = 15;
+
+/// Starts closing Windows' desktop `target` (false: nothing to do, or one closing is under way already). The caller has closed
+/// Task view, which does not survive the switching; [`close_step`] opens it again at the end.
+pub(crate) unsafe fn close_windows(target: usize) -> bool {
+    if own() || CLOSER.with_borrow(Option::is_some) {
+        return false;
+    }
+    let Some(c) = registry_state().and_then(|(n, cur)| Closer::new(n, cur, target)) else { return false };
+    CLOSER.set(Some(c));
+    SetTimer(BAR.load(Relaxed) as HWND, CLOSE_TIMER, 90, None);
+    true
+}
+
+/// The close timer: the next key of the sequence, or its end.
+pub(crate) unsafe fn close_step(bar: HWND) {
+    let act = CLOSER.with_borrow_mut(|c| c.as_mut().map(|c| c.tick(registry_state())));
+    match act {
+        Some(Act::Wait) => {}
+        Some(Act::Left) => keys(&[VK_LWIN, 0x11, 0x25]),
+        Some(Act::Right) => keys(&[VK_LWIN, 0x11, 0x27]),
+        Some(Act::Close) => keys(&[VK_LWIN, 0x11, 0x73]), // Win+Ctrl+F4
+        Some(Act::Done(_)) | None => {
+            KillTimer(bar, CLOSE_TIMER);
+            CLOSER.set(None);
+            wins::taskview_again(); // the tiles as they are now
+        }
+    }
+}
+
 /// Puts window `w` on desktop `i` (the bar's own desktops only, see [`can_move`]).
 pub(crate) unsafe fn move_window(w: HWND, i: usize) -> bool {
     own() && desks_win::move_window(w, i)
@@ -265,6 +454,123 @@ pub(crate) unsafe fn remove(i: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::Act;
+
+    /// What Explorer does, as far as the sequence can tell: the keys move the current desktop (not past the ends), F4 closes it
+    /// and lands on its left neighbour (the first desktop: the one that takes its place); the registry answers `lag` ticks late.
+    struct Fake {
+        n: usize,
+        cur: usize,
+        lag: usize,
+        seen: Vec<(usize, usize)>,
+        closed: Vec<usize>,
+        presses: usize,
+    }
+
+    impl Fake {
+        fn apply(&mut self, a: Act) {
+            match a {
+                Act::Left => self.cur = self.cur.saturating_sub(1),
+                Act::Right => self.cur = (self.cur + 1).min(self.n - 1),
+                Act::Close => {
+                    self.closed.push(self.cur);
+                    self.n -= 1;
+                    self.cur = self.cur.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+
+        /// The registry as the bar sees it this tick.
+        fn registry(&mut self) -> (usize, usize) {
+            self.seen.push((self.n, self.cur));
+            let at = self.seen.len().saturating_sub(1 + self.lag);
+            self.seen[at]
+        }
+    }
+
+    /// Runs the sequence to its end against the fake (`stuck`: Explorer ignores the arrows); returns the desktops that were closed,
+    /// where the user ends up (an index in the list after), how it ended and how many keys were sent.
+    fn run(n: usize, cur: usize, target: usize, lag: usize, stuck: bool) -> (Vec<usize>, usize, bool, usize) {
+        let mut x = Fake { n, cur, lag, seen: Vec::new(), closed: Vec::new(), presses: 0 };
+        let mut c = super::Closer::new(n, cur, target).expect("a plan");
+        for _ in 0..200 {
+            let now = x.registry();
+            match c.tick(Some(now)) {
+                Act::Done(ok) => return (x.closed, x.cur, ok, x.presses),
+                Act::Wait => {}
+                a => {
+                    x.presses += 1; // a key sent
+                    if !stuck || a == Act::Close {
+                        x.apply(a);
+                    }
+                }
+            }
+        }
+        panic!("the sequence never ended");
+    }
+
+    #[test]
+    fn the_plan_goes_to_the_desktop_and_comes_back() {
+        use super::{ClosePlan, plan_close};
+        assert_eq!(plan_close(4, 2, 2), Some(ClosePlan { go: 0, back: None }), "the current one: Explorer's choice stays");
+        assert_eq!(plan_close(4, 2, 1), Some(ClosePlan { go: -1, back: Some(1) }), "left of the current: it shifts one down");
+        assert_eq!(plan_close(4, 1, 2), Some(ClosePlan { go: 1, back: Some(1) }), "right of it: the index stays");
+        assert_eq!(plan_close(4, 3, 0), Some(ClosePlan { go: -3, back: Some(2) }), "the first from the last");
+        assert_eq!(plan_close(4, 0, 3), Some(ClosePlan { go: 3, back: Some(0) }), "the last from the first");
+        assert_eq!(plan_close(1, 0, 0), None, "the last desktop stays");
+        assert_eq!(plan_close(3, 0, 3), None, "a tile that is not in the list");
+        assert_eq!(plan_close(3, 5, 1), None, "a current one that is not in the list");
+    }
+
+    #[test]
+    fn closing_the_current_desktop_presses_only_f4() {
+        let (closed, now, ok, presses) = run(3, 1, 1, 0, false);
+        assert_eq!((closed, ok, presses), (vec![1], true, 1));
+        assert!(now < 2);
+    }
+
+    #[test]
+    fn a_desktop_left_or_right_of_the_current_closes_and_the_user_comes_back() {
+        for lag in [0, 3] {
+            let (closed, now, ok, _) = run(4, 2, 1, lag, false); // left of the current one
+            assert_eq!((closed, now, ok), (vec![1], 1, true), "the user was on 2, which is 1 now (lag {lag})");
+            let (closed, now, ok, _) = run(4, 1, 2, lag, false); // right of it
+            assert_eq!((closed, now, ok), (vec![2], 1, true), "(lag {lag})");
+        }
+    }
+
+    #[test]
+    fn the_first_and_the_last_desktop_close() {
+        for (n, cur, target, user_ends_on) in [(4, 3, 0, 2), (4, 0, 3, 0), (4, 2, 0, 1), (2, 1, 0, 0), (2, 0, 1, 0)] {
+            let (closed, now, ok, _) = run(n, cur, target, 1, false);
+            assert_eq!((closed, ok, now), (vec![target], true, user_ends_on), "{n} desktops, on {cur}, closing {target}");
+        }
+    }
+
+    #[test]
+    fn the_only_desktop_is_never_closed() {
+        assert!(super::Closer::new(1, 0, 0).is_none());
+    }
+
+    #[test]
+    fn a_switch_that_never_happens_sends_no_f4() {
+        let (closed, _, ok, presses) = run(4, 2, 0, 0, true);
+        assert!(closed.is_empty(), "F4 would have closed the wrong desktop");
+        assert!(!ok);
+        assert_eq!(presses, 2, "it tried the two arrows it needed, and nothing else");
+        // a registry that cannot be read ends it at once, with no key
+        let mut c = super::Closer::new(4, 2, 0).unwrap();
+        assert_eq!(c.tick(None), Act::Done(false));
+    }
+
+    #[test]
+    fn somebody_else_changing_the_list_stops_the_sequence() {
+        let mut c = super::Closer::new(4, 2, 0).unwrap();
+        assert_eq!(c.tick(Some((4, 2))), Act::Left);
+        assert_eq!(c.tick(Some((5, 1))), Act::Done(false), "a desktop was added meanwhile: nothing is closed");
+    }
+
     #[test]
     fn our_own_ids_are_told_apart_from_windows_guids() {
         let a = super::own_id(3);
