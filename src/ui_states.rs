@@ -61,15 +61,15 @@ fn apply_state(app: &mut Installer, state: &str) {
             }
         }
         "sel-none" => app.model.sel.iter_mut().for_each(|s| *s = false),
-        "p-explorer" | "p-term" | "p-keys" | "p-tree" | "p-purge" => {
+        // `p-<row id>`: that row's preview (`p-keys` and `p-tree` are the design's names of two of them)
+        b if b.starts_with("p-") => {
             rec(app);
-            app.peek = index_of(match base {
-                "p-term" => "term",
-                "p-keys" => "reshell",
-                "p-tree" => "disk",
-                "p-purge" => "purge",
-                _ => "explorer",
+            app.peek = index_of(match &b[2..] {
+                "keys" => "reshell",
+                "tree" => "disk",
+                id => id,
             })
+            .or(index_of("explorer"))
             .unwrap_or(0);
         }
         "installing" | "done" | "failed" => {

@@ -22,7 +22,8 @@ pub enum Tile {
     Pulse,
 }
 
-/// The preview picture of a row: a PNG embedded in the exe.
+/// The preview of a row: a frame the program drew of itself on its demo machine (`--render`), embedded in the exe. All of them are
+/// made again from the built exes by `python scripts\installer-previews.py`; two modules have no window and get a drawn card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shot {
     Bar,
@@ -39,14 +40,55 @@ pub enum Shot {
     Purge,
 }
 
+/// Every picture's size in pixels: the design's card (518 × 322) twice over. The card keeps this shape and never shows a picture
+/// larger than this.
+pub const PIC_W: f32 = 1036.0;
+pub const PIC_H: f32 = 644.0;
+
+/// The card of a module with no window (the design's `isList`): six lines and what happens to each.
+pub struct ListCard {
+    pub rows: [[&'static str; 5]; 6],
+    pub value: [&'static str; 5],
+    /// The value's colour and the glow behind the list.
+    pub ink: u32,
+    pub glow: u32,
+}
+
+static DEBLOAT_CARD: ListCard = ListCard {
+    rows: [
+        ["Telemetry", "Телеметрия", "テレメトリ", "Telemetria", "遥测"],
+        ["Copilot", "Copilot", "Copilot", "Copilot", "Copilot"],
+        ["Recall", "Recall", "Recall", "Recall", "Recall"],
+        ["Ads in Start", "Реклама в «Пуске»", "スタートの広告", "Anúncios no Iniciar", "开始菜单广告"],
+        ["Suggested apps", "Предлагаемые приложения", "おすすめアプリ", "Apps sugeridos", "推荐应用"],
+        ["Bing in search", "Bing в поиске", "検索の Bing", "Bing na pesquisa", "搜索中的 Bing"],
+    ],
+    value: ["Off", "Выкл.", "オフ", "Desativado", "关"],
+    ink: 0x4cc38a,
+    glow: 0x3a1e24,
+};
+
+static PURGE_CARD: ListCard = ListCard {
+    rows: [
+        ["Clipchamp", "Clipchamp", "Clipchamp", "Clipchamp", "Clipchamp"],
+        ["News", "Новости", "ニュース", "Notícias", "新闻"],
+        ["Weather", "Погода", "天気", "Clima", "天气"],
+        ["Xbox overlays", "Xbox-оверлеи", "Xbox オーバーレイ", "Sobreposições do Xbox", "Xbox 覆盖层"],
+        ["Teams", "Teams", "Teams", "Teams", "Teams"],
+        ["Telemetry tasks", "Задачи телеметрии", "テレメトリ タスク", "Tarefas de telemetria", "遥测任务"],
+    ],
+    value: ["Remove", "Удалить", "削除", "Remover", "移除"],
+    ink: 0xffb877,
+    glow: 0x3a2a1a,
+};
+
 impl Shot {
-    /// The PNG, ~520 × 340, for the dark or the light mode (most pictures are the same in both).
+    /// The picture, `PIC_W` × `PIC_H`, dark in both modes like the programs' own default; `None` for a drawn card.
     #[must_use]
-    pub fn png(self, light: bool) -> &'static [u8] {
-        match self {
+    pub fn png(self) -> Option<&'static [u8]> {
+        Some(match self {
             Shot::Bar => include_bytes!("../../assets/installer/bar.png"),
             Shot::Desk => include_bytes!("../../assets/installer/desk.png"),
-            Shot::Keys if light => include_bytes!("../../assets/installer/keys-light.png"),
             Shot::Keys => include_bytes!("../../assets/installer/keys.png"),
             Shot::Explorer => include_bytes!("../../assets/installer/explorer.png"),
             Shot::Search => include_bytes!("../../assets/installer/search.png"),
@@ -55,18 +97,17 @@ impl Shot {
             Shot::Set => include_bytes!("../../assets/installer/set.png"),
             Shot::Photo => include_bytes!("../../assets/installer/photo.png"),
             Shot::Tree => include_bytes!("../../assets/installer/tree.png"),
-            Shot::Debloat => include_bytes!("../../assets/installer/debloat.png"),
-            Shot::Purge => include_bytes!("../../assets/installer/purge.png"),
-        }
+            Shot::Debloat | Shot::Purge => return None,
+        })
     }
 
-    /// CSS `object-position` y of the picture in its card (0 top, 1 bottom).
+    /// The drawn card of the modules that have no window.
     #[must_use]
-    pub fn pos_y(self) -> f32 {
+    pub fn list(self) -> Option<&'static ListCard> {
         match self {
-            Shot::Bar => 1.0,
-            Shot::Search => 0.4,
-            _ => 0.5,
+            Shot::Debloat => Some(&DEBLOAT_CARD),
+            Shot::Purge => Some(&PURGE_CARD),
+            _ => None,
         }
     }
 }
@@ -419,11 +460,17 @@ mod tests {
     }
 
     #[test]
-    fn every_picture_decodes_as_a_png() {
+    fn every_row_has_a_picture_of_one_size_or_a_drawn_card() {
         for r in &ROWS {
-            for light in [false, true] {
-                let b = r.shot.png(light);
-                assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n", "{} is not a PNG", r.id);
+            match (r.shot.png(), r.shot.list()) {
+                (Some(b), None) => {
+                    assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n", "{} is not a PNG", r.id);
+                    // IHDR: the width and the height, big-endian, at 16 and 20
+                    let px = |at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as f32;
+                    assert_eq!((px(16), px(20)), (PIC_W, PIC_H), "{}: run scripts\\installer-previews.py", r.id);
+                }
+                (None, Some(card)) => assert!(card.rows.iter().flatten().chain(&card.value).all(|s| !s.is_empty()), "{}", r.id),
+                _ => panic!("{} has a picture or a card, one of them", r.id),
             }
         }
     }

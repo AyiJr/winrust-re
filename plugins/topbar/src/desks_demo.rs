@@ -39,7 +39,7 @@ pub(crate) fn bmp_file(w: u32, h: u32, px: impl Fn(u32, u32) -> (u8, u8, u8)) ->
 }
 
 /// The colour of picture `name` at a point (fractions of its width and height).
-fn picture_at(name: &str, x: f32, y: f32) -> (u8, u8, u8) {
+pub(crate) fn picture_at(name: &str, x: f32, y: f32) -> (u8, u8, u8) {
     let mix = |a: (f32, f32, f32), b: (f32, f32, f32), t: f32| {
         let t = t.clamp(0.0, 1.0);
         ((a.0 + (b.0 - a.0) * t) as u8, (a.1 + (b.1 - a.1) * t) as u8, (a.2 + (b.2 - a.2) * t) as u8)
