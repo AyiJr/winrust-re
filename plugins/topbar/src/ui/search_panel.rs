@@ -482,17 +482,74 @@ fn split_command(cmd: &str, exists: impl Fn(&str) -> bool) -> (String, String) {
     }
 }
 
+/// How a typed command is started.
+#[derive(Debug, PartialEq, Eq)]
+enum Start {
+    /// Handed to the bar's `open`, which starts everything with the user's normal token.
+    Open(String),
+    /// A program with arguments, with the user's normal token (the bar itself may run elevated, and must not pass that on).
+    User(String, Vec<String>),
+    /// Asked for by name (Ctrl+Shift+Enter): elevated, through the UAC prompt.
+    Admin(String, String),
+}
+
+/// Elevation is only ever what the user asked for: a command with arguments is no reason for it.
+fn start_of(target: String, args: &str, admin: bool) -> Start {
+    if admin {
+        Start::Admin(target, args.to_string())
+    } else if args.is_empty() {
+        Start::Open(target)
+    } else {
+        Start::User(target, split_args(args))
+    }
+}
+
+/// The arguments of a typed command one by one: split at spaces, a part in double quotes kept whole (without the quotes).
+fn split_args(args: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    for ch in args.chars() {
+        match ch {
+            '"' => (quoted, any) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
 /// Runs a command the way the Run box does: environment variables expanded, a bare name looked up on PATH, the arguments passed on.
 fn run_command(cmd: &str, admin: bool) {
-    // SAFETY: shell calls with NUL-terminated strings.
-    unsafe {
-        let (exe, args) = split_command(&crate::expand_env(cmd), |p| std::path::Path::new(p).exists());
-        let target = crate::resolve_cmd(&exe);
-        if !args.is_empty() || admin {
+    let (exe, args) = split_command(&crate::expand_env(cmd), |p| std::path::Path::new(p).exists());
+    // SAFETY: a lookup on PATH.
+    let target = unsafe { crate::resolve_cmd(&exe) };
+    match start_of(target, &args, admin) {
+        // SAFETY: `open` hands the path to the shell with the user's token.
+        Start::Open(target) => unsafe { crate::open(&crate::wide(&target)) },
+        Start::User(target, argv) => {
+            use winrust_common::proc::spawn_as_user;
+            // not a program the system can start by itself (a script, a document): through `cmd /c start`, still as the user.
+            // When neither can be given the user's token, nothing starts: never with the bar's own.
+            if spawn_as_user(std::path::Path::new(&target), &argv).is_err() {
+                let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\cmd.exe");
+                let line: Vec<String> = ["/c", "start", ""].into_iter().map(str::to_string).chain([target]).chain(argv).collect();
+                let _ = spawn_as_user(&cmd, &line);
+            }
+        }
+        Start::Admin(target, args) => {
             let params = crate::wide(&args);
-            crate::ShellExecuteW(crate::null_mut(), crate::wide(if admin { "runas" } else { "open" }).as_ptr(), crate::wide(&target).as_ptr(), if args.is_empty() { crate::null() } else { params.as_ptr() }, crate::null(), crate::SW_SHOWNORMAL);
-        } else {
-            crate::open(&crate::wide(&target));
+            // SAFETY: a shell call with NUL-terminated strings.
+            unsafe { crate::ShellExecuteW(crate::null_mut(), crate::wide("runas").as_ptr(), crate::wide(&target).as_ptr(), if args.is_empty() { crate::null() } else { params.as_ptr() }, crate::null(), crate::SW_SHOWNORMAL) };
         }
     }
 }
@@ -798,6 +855,18 @@ mod tests {
         let p = SearchPanel::with_query(900.0, "", Vec::new(), Vec::new());
         assert!(TOP + p.max_height() <= 900.0, "{}", p.max_height());
         assert_eq!(p.max_rows, 10);
+    }
+
+    #[test]
+    fn a_typed_command_is_elevated_only_when_asked_and_its_arguments_are_passed_one_by_one() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // with arguments and no Ctrl+Shift: the user's own token, never the shell's "open" with the bar's
+        assert_eq!(start_of("ping.exe".into(), "1.1.1.1 -n 3", false), Start::User("ping.exe".into(), s(&["1.1.1.1", "-n", "3"])));
+        assert_eq!(start_of("cmd.exe".into(), "", false), Start::Open("cmd.exe".into()));
+        assert_eq!(start_of("cmd.exe".into(), "/k dir", true), Start::Admin("cmd.exe".into(), "/k dir".into()));
+        assert_eq!(start_of("cmd.exe".into(), "", true), Start::Admin("cmd.exe".into(), String::new()));
+        assert_eq!(split_args(r#"-a  "C:\My Files\a b.txt" x"y z" """#), s(&["-a", r"C:\My Files\a b.txt", "xy z", ""]));
+        assert_eq!(split_args("   "), Vec::<String>::new());
     }
 
     #[test]

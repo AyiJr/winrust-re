@@ -71,8 +71,9 @@ impl Content for StartPanel {
         if settled {
             self.reread_at = 0;
         }
-        if self.searching() && (settled || (!self.fixed && find::files_changed(&self.files_seen))) {
-            self.found();
+        // (the list is made again, and what the keys are on is found in it again: its place may have changed)
+        if self.searching() && (settled || (!self.fixed && (find::files_changed(&self.files_seen) || results::command_changed(self.cmd_seen)))) {
+            self.refound();
         }
         // the keys moved the hover to an app on another page, or to another row of what was found: the pages follow, and
         // what Enter opens follows the pointer or the keys when they move, not while they rest

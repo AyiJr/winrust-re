@@ -126,7 +126,8 @@ impl Switch {
     fn read(self) -> Option<bool> {
         match self {
             Self::Bluetooth => crate::quick::bluetooth(),
-            Self::Wifi => Some(crate::WIFI.get() >= 0),
+            // the radio itself: a radio that is on and connected to nothing is on
+            Self::Wifi => crate::quick::wifi_radio_on(),
             Self::Airplane => crate::quick::airplane(),
             Self::Saver => Some(crate::quick::energy_saver()),
             Self::Dark => Some(!style::light()),
@@ -190,6 +191,100 @@ fn page_extra(uri: &str) -> (u32, &'static str, Option<Switch>) {
     }
 }
 
+impl Do {
+    /// What it is, whatever place of the list it stands at: the list is made again while it is shown, and what the keys are
+    /// on is found again by this.
+    pub(super) fn id(&self) -> String {
+        match self {
+            Self::App(a) => format!("app:{}", key_of(a)),
+            Self::File { path, .. } => format!("file:{path}"),
+            Self::Page(uri) => format!("page:{uri}"),
+            Self::Switch(sw, ..) => format!("switch:{sw:?}"),
+            Self::Sys(sys) => format!("sys:{sys:?}"),
+            Self::Run(_) => "run".to_string(),
+            Self::Web(_) => "web".to_string(),
+            Self::Claude(_) => "claude".to_string(),
+        }
+    }
+}
+
+/// What is known of the word a typed command begins with: the word, and whether the shell would run it (`None`: being asked).
+static COMMAND: std::sync::Mutex<(String, Option<bool>)> = std::sync::Mutex::new((String::new(), None));
+static COMMAND_ASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Counts the answers: a launcher that sees it change makes its list again.
+static COMMAND_DONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The word of what was typed that would be the program: the first one, or all of a part in double quotes (without them).
+pub(super) fn command_word(q: &str) -> Option<String> {
+    let q = q.trim();
+    let word = match q.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(""),
+        None => q.split_whitespace().next().unwrap_or(""),
+    };
+    (!word.trim().is_empty()).then(|| word.trim().to_string())
+}
+
+/// Would the shell run it? Its name is on PATH, or it is a path that exists. This looks at the disk, and at the network for a
+/// share or a mapped drive, which can take as long as a dead server likes: only ever off the bar's thread (`ask_command`).
+fn runnable(word: &str) -> bool {
+    let plain = crate::expand_env(word);
+    if plain.contains(['\\', '/', ':']) {
+        return std::path::Path::new(&plain).exists();
+    }
+    // SAFETY: a lookup on PATH.
+    unsafe { crate::resolve_cmd(word) != plain }
+}
+
+/// Finds out, off the bar's thread and after a short pause in the typing, whether what is typed begins with a command; the
+/// launcher is painted again when it is known (its "Run" chip appears then).
+pub(super) fn ask_command(q: &str) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(word) = command_word(q) else { return };
+    {
+        let mut known = COMMAND.lock().unwrap();
+        if known.0 == word {
+            return; // asked already: the arguments typed after it change nothing, and do not call the asking off
+        }
+        *known = (word.clone(), None);
+    }
+    let turn = COMMAND_ASK.fetch_add(1, Relaxed) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if COMMAND_ASK.load(Relaxed) != turn {
+            let mut known = COMMAND.lock().unwrap();
+            if known.0 == word && known.1.is_none() {
+                known.0.clear(); // typed on: whoever asks for this word again starts anew
+            }
+            return;
+        }
+        let yes = runnable(&word);
+        let mut known = COMMAND.lock().unwrap();
+        if known.0 == word {
+            known.1 = Some(yes);
+            drop(known);
+            COMMAND_DONE.fetch_add(1, Relaxed);
+            super::super::panel::refresh();
+        }
+    });
+}
+
+/// What `ask_command` has found out about what is typed; `None`: nothing yet.
+pub(super) fn command_known(q: &str) -> Option<bool> {
+    let known = COMMAND.lock().unwrap();
+    command_word(q).filter(|w| *w == known.0).and(known.1)
+}
+
+/// An answer has come since the list was made at count `seen`.
+pub(super) fn command_changed(seen: u32) -> bool {
+    COMMAND_DONE.load(std::sync::atomic::Ordering::Relaxed) != seen
+}
+
+/// Says what the answer about a word is (the tests: nothing is looked up).
+#[cfg(test)]
+pub(super) fn set_command(word: &str, yes: bool) {
+    *COMMAND.lock().unwrap() = (word.to_string(), Some(yes));
+}
+
 /// `q` with everything but letters and digits written as `%XX`, for an address.
 fn escaped(q: &str) -> String {
     q.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
@@ -248,7 +343,11 @@ impl StartPanel {
         let settings = title_of(Some(Kind::Setting));
         for p in find::PAGES {
             let (tint, kw, switch) = page_extra(p.5);
-            let what = switch.map_or(Do::Page(p.5), |s| Do::Switch(s, self.switch_on(s), p.5));
+            // Wi-Fi is a switch only while its radio's state is known: turning a radio "on" on a guess could turn it off
+            let what = match switch.map(|s| (s, self.switch_on(s))) {
+                Some((Switch::Wifi, None)) | None => Do::Page(p.5),
+                Some((s, on)) => Do::Switch(s, on, p.5),
+            };
             let volume = if self.fixed { 64 } else { crate::VOL.get().0 };
             let extra = if p.5 == "ms-settings:sound" && volume >= 0 { format!("{volume}%") } else { String::new() };
             let name = t!(p.0, p.1, ja: p.2, pt: p.3, zh: p.4);
@@ -284,22 +383,13 @@ impl StartPanel {
         v
     }
 
-    /// Is what was typed a command the shell would run ("ping 1.1.1.1", "%appdata%", a path)? Its first word is on PATH or is
-    /// a path that exists. The made-up machine knows a few by name.
+    /// Is what was typed a command the shell would run ("ping 1.1.1.1", "%appdata%", a path)? What `ask_command` has found out
+    /// about its first word so far: until it has answered, it is not. The made-up machine knows a few by name.
     fn is_command(&self, q: &str) -> bool {
-        let Some(first) = q.split_whitespace().next() else { return false };
         if self.fixed {
-            return ["git", "npm", "ping", "cmd", "ipconfig", "winget", "cargo", "python"].contains(&first.to_lowercase().as_str());
+            return command_word(q).is_some_and(|w| ["git", "npm", "ping", "cmd", "ipconfig", "winget", "cargo", "python"].contains(&w.to_lowercase().as_str()));
         }
-        let plain = crate::expand_env(first);
-        if plain.starts_with(r"\\") {
-            return true; // a share: asking whether it is there can hang on a machine that is not
-        }
-        if plain.contains(['\\', '/', ':']) {
-            return std::path::Path::new(&plain).exists();
-        }
-        // SAFETY: a lookup on PATH.
-        unsafe { crate::resolve_cmd(first) != plain }
+        command_known(q) == Some(true)
     }
 
     /// The chips of the query itself: run it (`forced`: it was typed after `>`, or it is a command), search the web for it,
@@ -331,6 +421,7 @@ impl StartPanel {
             return;
         }
         self.files_seen = find::files(&q.to_lowercase()).1;
+        self.cmd_seen = COMMAND_DONE.load(std::sync::atomic::Ordering::Relaxed);
         let (hits, tail) = match q.strip_prefix('>') {
             Some(cmd) => (Vec::new(), self.tail(cmd.trim(), true)),
             None => {
@@ -352,6 +443,14 @@ impl StartPanel {
             apps::warm_icons(self.found.flat.iter().filter_map(|h| if let Do::App(a) = &h.what.what { Some(a.path.clone()) } else { None }));
         }
         self.lay_list();
+    }
+
+    /// Makes the list again for the same query (the file service has answered, a switch has settled, the app list changed):
+    /// things may stand elsewhere now, and the keys stay on the thing they were on, not on its old place. Gone: the first.
+    pub(super) fn refound(&mut self) {
+        let was = self.found.flat.get(self.sel).map(|h| h.what.what.id());
+        self.found();
+        self.sel = was.and_then(|id| self.found.flat.iter().position(|h| h.what.what.id() == id)).unwrap_or(0);
     }
 
     /// Keeps the list to one kind (`None`: everything), from its first item.
@@ -592,14 +691,8 @@ impl StartPanel {
             Do::App(a) => match self.art(a) {
                 art @ Art::Tile(..) => Self::draw_art(c, art, (cx, cy), size),
                 art @ Art::Icon(_) => Self::draw_art(c, art, (cx, cy), size * 1.06),
-                // the icon thread has not come to it yet: what is found is a few things, their icons are looked up now
-                // (and kept: the next frame finds them ready)
-                Art::Wait if !self.fixed => {
-                    let icon = apps::icon(&a.path);
-                    if !icon.is_invalid() {
-                        Self::draw_art(c, Art::Icon(icon), (cx, cy), size * 1.06);
-                    }
-                }
+                // the icon thread has not come to it yet (`found` asked it to): the place stays empty until it has, and the
+                // panel is painted again then. Never looked up here: a shortcut to a dead share would stop the bar's thread.
                 Art::Wait => {}
             },
             Do::File { path, dir } => match (!self.fixed).then(|| apps::image(path)).flatten() {

@@ -345,6 +345,8 @@ pub struct StartPanel {
     list_h: f32,
     list_scroll: f32,
     files_seen: String,
+    /// The count of answers about typed commands the list was made at (see `results::ask_command`).
+    cmd_seen: u32,
     sel: usize,
     /// The query as the other keyboard layout has it, when that is what was found ("еуд": "tel").
     alt: Option<String>,
@@ -555,6 +557,7 @@ impl StartPanel {
             list_h: 0.0,
             list_scroll: 0.0,
             files_seen: String::new(),
+            cmd_seen: 0,
             sel: 0,
             alt: None,
             claude: false,
@@ -647,7 +650,7 @@ impl StartPanel {
         self.index = self.base.iter().enumerate().map(|(i, a)| (key_of(a).to_lowercase(), i)).collect();
         self.fill();
         if self.searching() {
-            self.found();
+            self.refound();
         }
     }
 
@@ -749,6 +752,7 @@ impl StartPanel {
             }
             apps::find_loose_exes(&self.query);
             find::ask_files(&self.query);
+            results::ask_command(&self.query);
         }
         self.found();
     }

@@ -755,6 +755,59 @@ fn a_list_taller_than_its_window_scrolls_with_the_wheel_and_follows_the_keys() {
 }
 
 #[test]
+fn the_keys_stay_on_the_thing_they_were_on_when_the_list_is_made_again() {
+    let mut p = panel();
+    type_in(&mut p, "s");
+    p.sel = 1;
+    assert_eq!(shown(&p)[..2], ["Store", "Spotify"]);
+    // the file service answers (here: a file called just "s" turns up) and everything moves down a place
+    let file = |name: &str| apps::Recent { name: name.to_string(), path: format!(r"C:\{name}"), when: String::new(), day: 0, dir: false };
+    p.recent.insert(0, file("s"));
+    p.refound();
+    assert_eq!(shown(&p)[..3], ["s", "Store", "Spotify"]);
+    assert_eq!((p.sel, p.found.flat[p.sel].name.as_str()), (2, "Spotify"), "Enter still opens Spotify, not what stands in its old place");
+    // a switch is found again too, and turning it turns that one
+    let mut p = panel();
+    type_in(&mut p, "b");
+    let bt = p.found.flat.iter().position(|h| h.name == "Bluetooth").expect("Bluetooth among what b finds");
+    p.sel = bt;
+    p.recent.insert(0, file("b"));
+    p.refound();
+    assert!(p.sel != bt && p.found.flat[p.sel].name == "Bluetooth");
+    let mut cx = Cx::default();
+    p.enter(None, Mods::default(), &mut cx);
+    assert!(matches!(p.found.flat[p.sel].what.what, results::Do::Switch(results::Switch::Bluetooth, Some(false), _)) && !cx.close);
+    // what the keys were on is gone: they are on the first thing, not on whatever took its place
+    p.sel = 0;
+    assert_eq!(p.found.flat[0].name, "b");
+    p.recent.remove(0);
+    p.refound();
+    assert_eq!(p.sel, 0);
+    p.sel = p.found.flat.len() - 1;
+    let last = p.found.flat[p.sel].what.what.id();
+    p.refound();
+    assert_eq!(p.found.flat[p.sel].what.what.id(), last, "the query's own chips are found again as well");
+}
+
+#[test]
+fn whether_a_typed_word_is_a_command_is_never_looked_up_while_typing() {
+    // the word that would be the program: the first, or a quoted part whole, with the quotes off
+    assert_eq!(results::command_word("ping 1.1.1.1 -n 3").as_deref(), Some("ping"));
+    assert_eq!(results::command_word(r#"  "C:\My Tools\x.exe" -f"#).as_deref(), Some(r"C:\My Tools\x.exe"));
+    assert_eq!(results::command_word(r#""\\server\share\tool.exe" a"#).as_deref(), Some(r"\\server\share\tool.exe"), "a quoted share is seen as the share it is");
+    assert_eq!(results::command_word(r#""unclosed path"#).as_deref(), Some("unclosed path"));
+    assert_eq!((results::command_word("   "), results::command_word(r#""""#)), (None, None));
+    // nothing is known until the worker has answered, and then only about that very word
+    assert_eq!(results::command_known("zzlstool --help"), None);
+    results::set_command("zzlstool", true);
+    assert_eq!(results::command_known("zzlstool --help"), Some(true));
+    assert_eq!(results::command_known(r#""zzlstool" x"#), Some(true));
+    assert_eq!(results::command_known("zzlstool2"), None);
+    results::set_command("zzlstool", false);
+    assert_eq!(results::command_known("zzlstool"), Some(false));
+}
+
+#[test]
 fn tab_goes_round_the_filters_and_escape_clears_the_query_and_the_filter() {
     const VK_TAB: u32 = 0x09;
     let mut p = panel();
