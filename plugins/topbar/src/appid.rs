@@ -410,6 +410,10 @@ impl Resolved {
     /// What the windows of one app are grouped by (the window's own AppUserModelID tells two web apps of one browser apart). Of a host
     /// (javaw.exe runs any Java app) the shortcut or the arguments tell the apps apart too.
     pub(crate) fn group(&self) -> String {
+        // the launcher and the game of one Steam game (different exes) are one app
+        if let Launch::Steam(id) = &self.launch {
+            return format!("steam|{id}");
+        }
         let host = if is_host(&self.exe) { format!("|{}|{}", self.open_target().to_lowercase(), self.args.to_lowercase()) } else { String::new() };
         format!("{}|{}{host}", self.exe, self.aumid)
     }
@@ -999,7 +1003,7 @@ mod tests {
 
     #[test]
     fn a_window_in_a_games_folder_is_that_game_and_pins_steams_address() {
-        let game = |id: u32, name: &str, dir: &str| winrust_common::steam::Game { appid: id, name: name.into(), dir: dir.into(), size: 0, last_played: 0, icon: None };
+        let game = |id: u32, name: &str, dir: &str| winrust_common::steam::Game { appid: id, name: name.into(), dir: dir.into(), size: 0, last_played: 0, icon: None, exe: None };
         let dir = r"h:\steamlibrary\steamapps\common\age of empires iv";
         let exe = format!(r"{dir}\relicardinal.exe");
         let k = Known { links: vec![link("Steam", STEAM, "")], games: vec![game(1466860, "Age of Empires IV: Anniversary Edition", r"H:\SteamLibrary\steamapps\common\Age of Empires IV")], ..Known::default() };
@@ -1021,6 +1025,13 @@ mod tests {
         // no library read (Steam not installed): the old rules, unchanged
         let none = resolve(&win(vec![p(&exe, None), p(STEAM, None)]), &known(vec![link("Steam", STEAM, "")]), &product);
         assert_eq!(none.via, Via::Own);
+        // the windows of one game are one group, whichever exe of it they run (a launcher and the game), and not Steam's or another game's
+        let other = resolve(&win(vec![p(&format!(r"{dir}\launcher\start.exe"), None)]), &k, &product);
+        let game_win = resolve(&win(vec![p(&exe, None)]), &k, &product);
+        assert_ne!(other.exe, game_win.exe);
+        assert_eq!(other.group(), game_win.group());
+        assert_eq!(game_win.group(), "steam|1466860");
+        assert_ne!(game_win.group(), steam.group());
         // the pin of a game and its windows meet on the id the pin carries
         assert_eq!(crate::pins::steam_pin_id(1466860), "steam.app.1466860");
     }

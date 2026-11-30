@@ -14,6 +14,8 @@ pub struct Game {
     pub last_played: u64,
     /// An existing Steam cache image, or a likely game executable.
     pub icon: Option<PathBuf>,
+    /// The game's likely main program ([`main_exe`], a guess), found where the games are read, so no one else walks the disk for it.
+    pub exe: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -144,7 +146,7 @@ pub fn games_in(root: &Path) -> Vec<Game> {
             if !dir.is_dir() || !seen.insert(appid) { continue; }
             let number = |key| text(state, key).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
             let played = number("LastPlayed");
-            out.push(Game { appid, name: name.to_string(), icon: icon(root, appid, &dir), dir, size: number("SizeOnDisk"), last_played: if played == 0 { number("LastUpdated") } else { played } });
+            out.push(Game { appid, name: name.to_string(), icon: icon(root, appid, &dir), exe: main_exe(&dir), dir, size: number("SizeOnDisk"), last_played: if played == 0 { number("LastUpdated") } else { played } });
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.appid.cmp(&b.appid)));
@@ -209,15 +211,23 @@ pub fn main_exe(dir: &Path) -> Option<PathBuf> {
     walk(dir, 0, &mut best);
     best.map(|(_, p)| p)
 }
-/// The game whose folder holds `path` (an exe of a running window, any spelling of case and separators).
+/// The folders of a path, in lower case, whatever the separators (`C:\A/b\\c` is `c:`, `a`, `b`, `c`).
+fn parts(s: &str) -> Vec<String> {
+    s.split(['\\', '/']).filter(|p| !p.is_empty()).map(str::to_lowercase).collect()
+}
+/// The game whose folder holds `path` (an exe of a running window): the folders of the game's are the first folders of the path,
+/// compared one by one, in any case. Of nested install folders the deepest wins. `Game` does not hold `Game 2\a.exe`, and a folder
+/// itself holds nothing of its own name.
 pub fn owner<'a>(games: &'a [Game], path: &str) -> Option<&'a Game> {
-    let norm = |s: &str| s.replace('/', "\\").to_lowercase();
-    let p = norm(path);
-    games.iter().find(|g| {
-        let d = norm(&g.dir.to_string_lossy());
-        let d = d.trim_end_matches('\\');
-        !d.is_empty() && p.len() > d.len() && p.starts_with(d) && p.as_bytes()[d.len()] == b'\\'
-    })
+    let p = parts(path);
+    games
+        .iter()
+        .filter_map(|g| {
+            let d = parts(&g.dir.to_string_lossy());
+            (!d.is_empty() && p.len() > d.len() && p[..d.len()] == d[..]).then_some((d.len(), g))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, g)| g)
 }
 /// Steam's launch URI.
 pub fn run_uri(appid: u32) -> String { format!("steam://rungameid/{appid}") }
@@ -369,6 +379,16 @@ mod tests {
         println!("games: {}", games.len());
     }
     #[test]
+    fn the_games_program_is_found_when_the_games_are_read() {
+        // read once here, where the library is read: the bar's own thread never walks a game's folder for it
+        let t = Temp::new(); let root = t.0.join("root");
+        manifest(&root, 1, "With exe", 4, true); manifest(&root, 2, "Without", 4, true);
+        put(&root.join("steamapps/common/g1/bin/game.exe"), "12345");
+        let games = games_in(&root);
+        assert_eq!(games[0].exe, Some(root.join("steamapps/common/g1/bin/game.exe")));
+        assert_eq!(games[1].exe, None);
+    }
+    #[test]
     fn no_steam_is_no_games_and_no_panic() {
         let nowhere = Path::new(r"Z:
 o\such\steam");
@@ -379,7 +399,7 @@ o\such\steam");
     }
     #[test]
     fn the_game_a_path_belongs_to() {
-        let game = |id, dir: &str| Game { appid: id, name: format!("g{id}"), dir: PathBuf::from(dir), size: 0, last_played: 0, icon: None };
+        let game = |id, dir: &str| Game { appid: id, name: format!("g{id}"), dir: PathBuf::from(dir), size: 0, last_played: 0, icon: None, exe: None };
         let games = [game(1, r"H:\SteamLibrary\steamapps\common\Age of Empires IV"), game(2, r"H:\SteamLibrary\steamapps\common\Age")];
         let of = |p: &str| owner(&games, p).map(|g| g.appid);
         assert_eq!(of(r"h:\steamlibrary\steamapps\common\age of empires iv\RelicCardinal.exe"), Some(1));
@@ -387,6 +407,19 @@ o\such\steam");
         assert_eq!(of(r"H:\SteamLibrary\steamapps\common\Age of Empires IV"), None); // the folder itself is no program in it
         assert_eq!(of(r"H:\SteamLibrary\steamapps\common\Age of Empires V\a.exe"), None);
         assert_eq!(of(r"C:\Program Files (x86)\Steam\steam.exe"), None);
+        // by whole folders: `Game` is not a prefix of `Game 2`, nor of `Gamer`, however the path is spelled
+        let games = [game(1, r"D:\Lib\Game"), game(2, r"D:\Lib\Game 2")];
+        let of = |p: &str| owner(&games, p).map(|g| g.appid);
+        assert_eq!(of(r"D:\Lib\Game 2\a.exe"), Some(2));
+        assert_eq!(of(r"d:/lib/GAME/bin/a.exe"), Some(1));
+        assert_eq!(of(r"D:\Lib\Gamer\a.exe"), None);
+        assert_eq!(of(r"D:\Lib\\Game\\a.exe"), Some(1), "doubled separators");
+        // nested install folders (a game inside another's folder): the deepest holds it, whichever is listed first
+        for list in [[game(10, r"D:\Lib\Hub"), game(11, r"D:\Lib\Hub\Inner")], [game(11, r"D:\Lib\Hub\Inner"), game(10, r"D:\Lib\Hub")]] {
+            let of = |p: &str| owner(&list, p).map(|g| g.appid);
+            assert_eq!(of(r"d:\lib\hub\inner\bin\x.exe"), Some(11));
+            assert_eq!(of(r"d:\lib\hub\other.exe"), Some(10));
+        }
     }
     #[test]
     fn the_main_program_is_the_biggest_plain_exe() {

@@ -567,9 +567,11 @@ pub(crate) unsafe fn pin_steam(appid: u32, name: &str, running_exe: &str) {
         return;
     }
     let exe = if running_exe.is_empty() {
+        // what the load thread found when it read the library (a guess at the game's program), else Steam's own exe as it knew it:
+        // nothing is looked up on this thread. The pin is found by its id, so the target is only what the shell draws the icon from.
         let games = apps::games();
-        let found = games.iter().find(|g| g.appid == appid).and_then(|g| winrust_common::steam::main_exe(&g.dir));
-        found.or_else(|| winrust_common::steam::root().map(|r| r.join("steam.exe"))).map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
+        let found = games.iter().find(|g| g.appid == appid).and_then(|g| g.exe.clone());
+        found.or_else(apps::steam_exe).map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
     } else {
         running_exe.to_lowercase()
     };

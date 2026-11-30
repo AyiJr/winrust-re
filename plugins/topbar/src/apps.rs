@@ -330,35 +330,36 @@ fn steam_games() -> Vec<steam::Game> {
     found
 }
 
-/// The entries the games add to the list: the game's name and its address. A game that has an entry already is left out: a shortcut
-/// of the list whose target is inside its folder (a Start menu .lnk), or an entry that is the game's own address (the same
-/// `steam://` a .url shortcut holds). `targets` is what each entry leads to (see [`target_of`]).
-fn game_entries(games: &[steam::Game], targets: &[String]) -> Vec<(String, Vec<u16>)> {
-    let low: Vec<String> = targets.iter().map(|t| t.to_lowercase()).collect();
-    games
-        .iter()
-        .filter(|g| {
-            let uri = steam::run_uri(g.appid).to_lowercase();
-            !low.iter().any(|t| *t == uri || steam::owner(std::slice::from_ref(g), t).is_some())
-        })
-        .map(|g| (g.name.clone(), wide(&steam::run_uri(g.appid))))
-        .collect()
+/// A Start menu shortcut that is only a second entry of a game: its target is the game's main program (as the library read it) or it
+/// is named as the game is, in any case. A shortcut that merely leads into the game's folder (a settings tool, a mod manager) is its
+/// own program and stays.
+fn duplicates(name: &str, path: &[u16], target: &str, g: &steam::Game) -> bool {
+    wstr_of(path).to_lowercase().ends_with(".lnk")
+        && (name.eq_ignore_ascii_case(&g.name) || g.exe.as_ref().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(target)))
 }
 
-/// Adds the games that have no entry yet to the list, which stays A to Z (a game stands among the others by its name; two of one
-/// name keep the order they came in), and keeps `targets` beside it, entry for entry.
+/// Puts the games in the list, which stays A to Z (a game stands among the others by its name; two of one name keep the order they
+/// came in), and keeps `targets` beside it, entry for entry. Every game has its entry, once; the shortcuts that only duplicate it
+/// (see [`duplicates`]) are taken out. Runs on the load thread: nothing here looks at the disk.
 fn add_games(v: &mut Vec<(String, Vec<u16>)>, targets: &mut Vec<String>, games: &[steam::Game]) {
-    let extra = game_entries(games, targets);
-    if extra.is_empty() {
+    if games.is_empty() {
         return;
     }
-    let mut both: Vec<_> = std::mem::take(v).into_iter().zip(std::mem::take(targets)).collect();
-    both.extend(extra.into_iter().map(|e| {
-        let target = wstr_of(&e.1);
-        (e, target)
-    }));
+    let mut both: Vec<_> = std::mem::take(v).into_iter().zip(std::mem::take(targets)).filter(|((n, p), t)| !games.iter().any(|g| duplicates(n, p, t, g))).collect();
+    for g in games {
+        let uri = steam::run_uri(g.appid);
+        // an entry that is already the game's own address (the same `steam://` a .url holds) is its entry
+        if !both.iter().any(|((_, p), _)| wstr_of(p).eq_ignore_ascii_case(&uri)) {
+            both.push(((g.name.clone(), wide(&uri)), uri));
+        }
+    }
     both.sort_by_key(|(a, _)| a.0.to_lowercase());
     (*v, *targets) = both.into_iter().unzip();
+}
+
+/// Steam's own program as the last load knew it (for what needs an exe of Steam's and must not look it up on the bar's thread).
+pub fn steam_exe() -> Option<PathBuf> {
+    STEAM_SEEN.lock().unwrap().as_ref().map(|s| s.0.join("steam.exe"))
 }
 
 /// The picture of a game as an icon of `px` pixels: its Steam picture, else its program's icon, else Steam's own. On the icon
@@ -376,8 +377,13 @@ unsafe fn game_icon(path: &[u16], px: i32) -> HICON {
             return ic;
         }
     }
-    let exe = steam::main_exe(&g.dir).into_iter().chain(steam::root().map(|r| r.join("steam.exe"))).map(|f| from_exe(&f)).find(|i| !i.is_null());
+    let exe = g.exe.into_iter().chain(steam_exe()).map(|f| from_exe(&f)).find(|i| !i.is_null());
     exe.unwrap_or(null_mut())
+}
+
+/// A picture the launcher is willing to decode: not empty, no side over 8192, no more than 32 megapixels.
+fn sane_size(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= 8192 && h <= 8192 && u64::from(w) * u64::from(h) <= 32 << 20
 }
 
 /// A picture file (JPEG or PNG) as a square icon: the middle of it, `px` wide, with the rounded corners of an app's tile.
@@ -398,10 +404,10 @@ fn picture_icon(file: &std::path::Path, px: i32) -> Option<HICON> {
         let frame = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h).ok()?;
-        let side = w.min(h);
-        if side == 0 {
-            return None;
+        if !sane_size(w, h) {
+            return None; // not a picture of Steam's: nothing is scaled from it
         }
+        let side = w.min(h);
         // a poster or a header is not square: its middle is what the tile shows
         let clip = wic.CreateBitmapClipper().ok()?;
         clip.Initialize(&frame, &WICRect { X: ((w - side) / 2) as i32, Y: ((h - side) / 2) as i32, Width: side as i32, Height: side as i32 }).ok()?;
@@ -1279,7 +1285,7 @@ mod tests {
     }
 
     fn game(id: u32, name: &str, dir: &str) -> steam::Game {
-        steam::Game { appid: id, name: name.into(), dir: dir.into(), size: 0, last_played: 0, icon: None }
+        steam::Game { appid: id, name: name.into(), dir: dir.into(), size: 0, last_played: 0, icon: None, exe: None }
     }
 
     #[test]
@@ -1290,35 +1296,55 @@ mod tests {
             game(1422450, "Deadlock", r"H:\SteamLibrary\steamapps\common\Deadlock"),
             game(1812620, "DSX", r"H:\SteamLibrary\steamapps\common\DSX"),
         ];
+        let mut games = games;
+        games[2].exe = Some(r"H:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\deadlock.exe".into());
         let entry = |n: &str, p: &str| (n.to_string(), wide(p));
         let mut v = vec![
             entry("Brave", r"C:\ProgramData\Start Menu\Brave.lnk"),
-            entry("Deadlock", r"C:\ProgramData\Start Menu\Steam\Deadlock.lnk"), // a shortcut into the game's folder (any case)
+            entry("Deadlock Launcher", r"C:\ProgramData\Start Menu\Steam\Deadlock.lnk"), // the game's main program: its duplicate, hidden
+            entry("Deadlock Config", r"C:\ProgramData\Start Menu\Steam\Deadlock Config.lnk"), // another program of its folder: stays
+            entry("age of empires iv", r"C:\ProgramData\Start Menu\AoE.lnk"), // named as the game (any case), whatever it leads to: hidden
             entry("Zoom", r"C:\ProgramData\Start Menu\Zoom.lnk"),
             entry("Steam", r"C:\ProgramData\Start Menu\Steam.lnk"),
             entry("dsx", "steam://rungameid/1812620"), // an entry that is already the game's own address
         ];
-        let mut targets: Vec<String> = ["c:\\x\\brave.exe", r"h:\steamlibrary\steamapps\common\deadlock\project8.exe", "c:\\x\\zoom.exe", r"c:\program files (x86)\steam\steam.exe", "steam://rungameid/1812620"].map(String::from).to_vec();
+        let mut targets: Vec<String> = [
+            "c:\\x\\brave.exe",
+            r"h:\steamlibrary\steamapps\common\deadlock\game\bin\win64\deadlock.exe",
+            r"h:\steamlibrary\steamapps\common\deadlock\game\bin\win64\config.exe",
+            r"h:\steamlibrary\steamapps\common\age of empires iv\x.exe",
+            "c:\\x\\zoom.exe",
+            r"c:\program files (x86)\steam\steam.exe",
+            "steam://rungameid/1812620",
+        ]
+        .map(String::from)
+        .to_vec();
         add_games(&mut v, &mut targets, &games);
         let names: Vec<&str> = v.iter().map(|a| a.0.as_str()).collect();
-        // Deadlock (a shortcut) and DSX (the same address) are not added again; Age of Empires and Counter-Strike come in by name
-        assert_eq!(names, ["Age of Empires IV", "Brave", "Counter-Strike 2", "Deadlock", "dsx", "Steam", "Zoom"]);
+        // every game has its entry, once; the shortcuts that only duplicate one are gone, the others (a config tool of its folder) stay
+        assert_eq!(names, ["Age of Empires IV", "Brave", "Counter-Strike 2", "Deadlock", "Deadlock Config", "dsx", "Steam", "Zoom"]);
         assert_eq!(v.len(), targets.len());
+        assert_eq!(wstr_of(&v[3].1), "steam://rungameid/1422450");
+        assert_eq!(wstr_of(&v[5].1), "steam://rungameid/1812620", "the entry that was the address is the game's");
         // the targets stayed beside their entries
         assert_eq!(wstr_of(&v[0].1), "steam://rungameid/1466860");
         assert_eq!(targets[0], "steam://rungameid/1466860");
         assert_eq!(targets[1], "c:\\x\\brave.exe");
-        assert_eq!(targets[5], r"c:\program files (x86)\steam\steam.exe");
+        assert_eq!(targets[4], r"h:\steamlibrary\steamapps\common\deadlock\game\bin\win64\config.exe");
+        assert_eq!(targets[6], r"c:\program files (x86)\steam\steam.exe");
         // nothing to add: nothing moves
         let (before, before_t) = (v.clone(), targets.clone());
         add_games(&mut v, &mut targets, &games);
         assert!(v == before && targets == before_t);
         // a library that has no games leaves the list as it is
         add_games(&mut v, &mut targets, &[]);
-        assert_eq!(v.len(), 7);
-        // the Start menu's Steam shortcut (steam.exe) is not inside any game's folder, and a game's folder is not a prefix match of a longer name
-        let lookalike = [game(1, "Dead", r"H:\SteamLibrary\steamapps\common\Dead")];
-        assert_eq!(game_entries(&lookalike, &[r"h:\steamlibrary\steamapps\common\deadlock\project8.exe".into()]).len(), 1);
+        assert_eq!(v.len(), 8);
+        // a game whose program is not known hides nothing by target (only by name), and a shortcut that is not a .lnk is never hidden
+        let mut v2 = vec![entry("Dead", r"C:\a\Dead.lnk"), entry("Other", r"C:\a\Other.lnk"), entry("Dead", "shell:AppsFolder\\x!y")];
+        let mut t2 = vec![r"h:\lib\dead\dead.exe".to_string(), r"h:\lib\dead\other.exe".to_string(), "x".to_string()];
+        add_games(&mut v2, &mut t2, &[game(1, "Dead", r"H:\Lib\Dead")]);
+        // "Dead.lnk" is the game's duplicate by name; the Store-style entry of the same name is no .lnk and stays
+        assert_eq!(v2.iter().map(|a| wstr_of(&a.1)).collect::<Vec<_>>(), [r"shell:AppsFolder\x!y", "steam://rungameid/1", r"C:\a\Other.lnk"]);
     }
 
     /// `cargo test -p topbar --release -- --ignored --nocapture live_steam_games`: what the launcher would list for this machine's Steam and
@@ -1417,6 +1443,12 @@ mod tests {
         let ic = picture_icon(&png, 64).expect("the poster is decoded");
         assert!(!ic.is_null());
         assert!(picture_icon(&bad, 64).is_none());
+        // far too big a picture is refused before anything is scaled (a wide one is a small file: 8200 pixels of one colour)
+        let huge = dir.join("huge.png");
+        g.save_png(&huge.to_string_lossy(), 8200, 4, &vec![0xff30_80c0u32; 8200 * 4]).unwrap();
+        assert!(picture_icon(&huge, 64).is_none());
+        assert!(sane_size(600, 900) && sane_size(8192, 4096) && !sane_size(0, 10) && !sane_size(8193, 10) && !sane_size(10, 8193) && !sane_size(8192, 8192));
+        assert!(sane_size(6000, 5000) && !sane_size(6000, 6000), "32 megapixels is the most");
         assert!(picture_icon(&dir.join("missing.png"), 64).is_none());
         // SAFETY: the icon is ours.
         unsafe { DestroyIcon(ic) };
