@@ -35,8 +35,42 @@ pub(crate) unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
     else { open_file(h, p) }
 }
 
+thread_local! {
+    /// How many menus of ours are open (their message loops run the window's timers and posts): the list is not rebuilt under one.
+    static MENUS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// What a failed rename has to say, shown once the edit box is gone (see `WM_APP`).
+    static RENAME_ERR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Marks a menu of ours as open for as long as it lives.
+struct MenuOpen;
+
+impl MenuOpen {
+    fn new() -> MenuOpen { MENUS.set(MENUS.get() + 1); MenuOpen }
+}
+
+impl Drop for MenuOpen {
+    fn drop(&mut self) { MENUS.set(MENUS.get().saturating_sub(1)); }
+}
+
+/// A menu is open, ours or the bar's: the rows stay as they are until it is closed.
+pub(crate) fn menu_open() -> bool { MENUS.get() > 0 || shellmenu::menu_open() }
+
+/// Opens the name of the row that stands for `p` for editing: found again by its path, since the list may have been rebuilt since
+/// the menu was made (the selection and the indexes are not what they were).
+pub(crate) fn rename_row(p: &Path) {
+    let same = |a: &Path, b: &Path| a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
+    let (list, i) = ST.with_borrow(|st| (st.list, st.rows.iter().position(|r| same(&row_path(&st.dir, &r.name), p))));
+    if let Some(i) = i {
+        // SAFETY: the desktop's own list view.
+        unsafe { SetFocus(list) };
+        put(list, LVM_EDITLABELW, i, 0);
+    }
+}
+
 /// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
 pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
+    let _open = MenuOpen::new();
     // the bin and files have nothing in common to ask the shell for together: the files' menu, or the bin's own when it is alone
     let files = without_bin(paths);
     let paths = if files.is_empty() { paths } else { &files[..] };
@@ -69,14 +103,7 @@ pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
         Some(MENU_PROPS) => properties(&paths[0]),
         Some(MENU_DELETE) => { let _ = sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf()); reload(h); }
         Some(MENU_PIN) => pins::toggle_pin(&paths[0]),
-        Some(MENU_RENAME) => unsafe {
-            let (list, ..) = selected();
-            let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-            if i >= 0 {
-                SetFocus(list);
-                put(list, LVM_EDITLABELW, i as usize, 0);
-            }
-        },
+        Some(MENU_RENAME) => rename_row(&paths[0]),
         Some(MENU_ZIP) => {
             let base = if paths.len() == 1 { paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
             let dest = jobs::free_name(dir, &format!("{base}.zip"), false);
@@ -151,6 +178,7 @@ fn bin_known() {
 #[allow(unsafe_op_in_unsafe_fn)]
 pub(crate) unsafe fn bg_menu(h: HWND) {
     if desk() && desktop::ask_bar() { return; }
+    let _open = MenuOpen::new();
     let m = CreatePopupMenu();
     menu::item(m, 1, "\u{E8F4}", t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), false);
     menu::item(m, 2, "\u{E8A5}", t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件"), false);
@@ -215,25 +243,61 @@ pub(crate) fn icon_of(p: &Path, dir: bool) -> i32 {
 
 /// The text of a desktop row. Rows from the public desktop carry absolute paths: only the file name is shown, and shortcuts
 /// lose their ".lnk" / ".url" like in Explorer. Other windows show the row as it is.
-pub(crate) fn shown_name(name: &str, desktop: bool) -> String {
+pub(crate) fn shown_name(name: &str, desktop: bool, is_dir: bool) -> String {
     if !desktop { return name.to_string(); }
     if name == recycle::NAME { return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").to_string(); }
     let file = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
-    let lower = file.to_lowercase();
-    if lower.ends_with(".lnk") || lower.ends_with(".url") { file[..file.len() - 4].to_string() } else { file }
+    if !is_dir && shortcut_ext(&file).is_some() { file[..file.len() - 4].to_string() } else { file }
+}
+
+/// The ".lnk" or ".url" a file name ends with (any case), which the desktop does not show. (Not by lowercasing the name: a character
+/// whose lower case is a different length, like the Kelvin sign, would put the cut inside a character.)
+fn shortcut_ext(file: &str) -> Option<&str> {
+    let t = file.get(file.len().checked_sub(4).filter(|&n| n > 0)?..)?;
+    (t.eq_ignore_ascii_case(".lnk") || t.eq_ignore_ascii_case(".url")).then_some(t)
+}
+
+/// The name a row has after its label was edited to `typed`: a shortcut's label has no ".lnk" / ".url" (`shown_name`), so exactly the
+/// one that was hidden is put back on what is typed (without it the shortcut would be no shortcut; a folder has none to hide), and a
+/// row of the public desktop (its name is a whole path) stays in its folder instead of moving to the user's.
+pub(crate) fn renamed_row(row: &str, typed: &str, is_dir: bool) -> String {
+    let p = std::path::Path::new(row);
+    let file = p.file_name().map_or_else(|| row.to_string(), |n| n.to_string_lossy().into_owned());
+    let mut name = typed.to_string();
+    if let Some(ext) = shortcut_ext(&file).filter(|_| !is_dir) { name.push_str(ext); }
+    match p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(d) => d.join(name).to_string_lossy().into_owned(),
+        None => name,
+    }
+}
+
+/// Renames `from` to `to` without replacing anything: a name that is taken is an error (`fs::rename` takes the old file's place on
+/// Windows, and renaming a.txt to an existing b.txt would lose b.txt). A change of letter case only is the same file: that one is
+/// the rename of a name onto itself.
+pub(crate) fn rename_keep(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from == to { return Ok(()); }
+    if from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase() { return fs::rename(from, to); }
+    recycle::move_new(from, to)
+}
+
+/// What is said when a rename did not go through: the old name stays.
+pub(crate) fn rename_failed(new: &str, e: &std::io::Error) -> String {
+    let why = if e.kind() == std::io::ErrorKind::AlreadyExists { t!("Файл с таким именем уже есть.", "A file with that name already exists.", ja: "同じ名前のファイルが既にあります。", pt: "Já existe um arquivo com esse nome.", zh: "已存在同名文件。").to_string() } else { e.to_string() };
+    format!("{} \"{new}\"\n{why}", t!("Не удалось переименовать в", "Could not rename to", ja: "名前を変更できませんでした:", pt: "Não foi possível renomear para", zh: "无法重命名为"))
 }
 
 /// Loads `dir` into the desktop's list. Unreadable dir (access denied, gone) leaves the view unchanged.
 /// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
 pub(crate) fn load(_h: HWND, dir: PathBuf) {
     let Some(rows) = rows_of(&dir) else { return };
-    let (list, n) = ST.with_borrow_mut(|st| {
+    let (list, n, before) = ST.with_borrow_mut(|st| {
+        let before: std::collections::HashSet<String> = st.rows.iter().map(|r| r.name.to_lowercase()).collect();
         st.dir = dir.clone(); st.rows = rows;
-        (st.list, st.rows.len())
+        (st.list, st.rows.len(), before)
     });
     shellwin::navigated(&dir);
     put(list, LVM_DELETEALLITEMS, 0, 0);
-    desk::fill(list, n);
+    desk::fill(list, n, &before);
 }
 
 pub(crate) fn reload(h: HWND) {
@@ -258,7 +322,7 @@ pub(crate) fn desk_changed(h: HWND) {
     if list.is_null() { return; }
     // SAFETY: plain queries and a timer of our own windows.
     unsafe {
-        if put(list, LVM_GETEDITCONTROL, 0, 0) != 0 || desk::dragging() {
+        if put(list, LVM_GETEDITCONTROL, 0, 0) != 0 || desk::dragging() || menu_open() {
             SetTimer(h, 9, 300, None);
             return;
         }
@@ -354,7 +418,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 // the bar may run elevated, we do not: what its menu for files chose must not be dropped (UIPI)
                 ChangeWindowMessageFilterEx(h, winrust_common::filemenu::act_msg(), MSGFLT_ALLOW, ptr::null_mut());
                 ChangeWindowMessageFilterEx(h, winrust_common::deskwall::msg(), MSGFLT_ALLOW, ptr::null_mut()); // the bar's desktops' pictures
-                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
+                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | LVS_NOSCROLL, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                 put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
                 let mut fi: SHFILEINFOW = std::mem::zeroed();
                 let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
@@ -424,7 +488,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                             let Some(i) = usize::try_from(it.iItem).ok() else { return };
                             let Some(r) = rows.get_mut(i) else { return };
                             if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
-                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else { match it.iSubItem { 0 => shown_name(&r.name, true), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
+                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else { match it.iSubItem { 0 => shown_name(&r.name, true, r.dir), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
                                 let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();
                                 ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                                 *it.pszText.add(u.len()) = 0;
@@ -504,7 +568,14 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                             let new = wstr(it.pszText);
                             // reject separators so a rename can never move the item
                             if !new.is_empty() && !new.contains(['\\', '/', ':']) {
-                                ST.with_borrow(|st| if let Some(r) = usize::try_from(it.iItem).ok().and_then(|i| st.rows.get(i)) { let _ = fs::rename(st.dir.join(&r.name), st.dir.join(&new)); });
+                                let job = ST.with_borrow(|st| usize::try_from(it.iItem).ok().and_then(|i| st.rows.get(i)).map(|r| (st.dir.join(&r.name), st.dir.join(renamed_row(&r.name, &new, r.dir)), r.name.clone(), renamed_row(&r.name, &new, r.dir))));
+                                if let Some((from, to, old, to_row)) = job {
+                                    match rename_keep(&from, &to) {
+                                        Ok(()) => desk::renamed(&old, &to_row), // the icon keeps its place under the new name
+                                        // told once the edit box is gone: the old name stays
+                                        Err(e) => RENAME_ERR.set(Some(rename_failed(&new, &e))),
+                                    }
+                                }
                                 PostMessageW(h, WM_APP, 0, 0); // reload after the edit control is gone
                             }
                         }
@@ -514,7 +585,11 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 0
             }
             WM_SETFOCUS => { SetFocus(ST.with_borrow(|st| st.list)); 0 }
-            WM_APP => { reload(h); 0 }
+            WM_APP => {
+                reload(h);
+                if let Some(e) = RENAME_ERR.take() { warn(h, &e); }
+                0
+            }
             WM_JOB => {
                 let err = *Box::from_raw(wp as *mut Option<String>);
                 cut_finished(err.is_none());
@@ -531,7 +606,11 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             WM_TIMER if wp == 7 => {
                 desk::check_live(ST.with_borrow(|st| st.list));
                 // emptied or filled by someone else: the icon follows (counting a big bin is slow: not at every tick)
-                if BIN_TICKS.replace(BIN_TICKS.get() + 1).is_multiple_of(3) { bin_changed(h); }
+                let tick = BIN_TICKS.replace(BIN_TICKS.get() + 1);
+                if tick.is_multiple_of(3) { bin_changed(h); }
+                // and the folders are looked at every half minute even when the watcher said nothing (a watcher that lost its folder, a
+                // sync client that rewrote it, a public Desktop that was not there at the start): the desktop shows what is in them
+                if tick.is_multiple_of(15) { desk_changed(h); }
                 0
             }
             WM_BIN => { bin_known(); 0 }
@@ -550,12 +629,57 @@ mod tests {
 
     #[test]
     fn desktop_rows_show_file_names_without_shortcut_extensions() {
-        assert_eq!(shown_name(r"C:\Users\Public\Desktop\Steam.lnk", true), "Steam");
-        assert_eq!(shown_name("Notes.txt", true), "Notes.txt");
-        assert_eq!(shown_name(r"C:\x\Game.URL", true), "Game");
-        assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
+        assert_eq!(shown_name(r"C:\Users\Public\Desktop\Steam.lnk", true, false), "Steam");
+        assert_eq!(shown_name("Notes.txt", true, false), "Notes.txt");
+        assert_eq!(shown_name(r"C:\x\Game.URL", true, false), "Game");
+        assert_eq!(shown_name(r"C:\x\Steam.lnk", false, false), r"C:\x\Steam.lnk");
         // the Recycle Bin's row is called by its shell address and shown by its name, whichever window asks for it
-        assert_eq!(shown_name(recycle::NAME, true), "Корзина");
+        assert_eq!(shown_name(recycle::NAME, true, false), "Корзина");
+    }
+
+    #[test]
+    fn a_shortcut_keeps_its_extension_when_its_label_is_edited_and_a_public_one_stays_in_its_folder() {
+        assert_eq!(renamed_row("Steam.lnk", "Games", false), "Games.lnk");
+        assert_eq!(renamed_row("Steam.LNK", "Games", false), "Games.LNK");
+        assert_eq!(renamed_row("Game.url", "Game 2", false), "Game 2.url");
+        assert_eq!(renamed_row("Steam.lnk", "Games.lnk", false), "Games.lnk.lnk", "what was hidden is put back, whatever is typed");
+        assert_eq!(renamed_row("a.lnk.lnk", "b", false), "b.lnk", "one extension was hidden: one comes back");
+        assert_eq!(renamed_row("notes.txt", "todo.md", false), "todo.md");
+        assert_eq!(renamed_row("folder", "other", false), "other");
+        // a folder is no shortcut, whatever it is called
+        assert_eq!(shown_name("x.url", true, true), "x.url");
+        assert_eq!(renamed_row("x.url", "y", true), "y");
+        assert_eq!(renamed_row(r"C:\Users\Public\Desktop\Steam.lnk", "Games", false), r"C:\Users\Public\Desktop\Games.lnk");
+        assert_eq!(renamed_row(r"C:\Users\Public\Desktop\a.txt", "b.txt", false), r"C:\Users\Public\Desktop\b.txt");
+    }
+
+    #[test]
+    fn a_rename_never_replaces_a_file_and_says_so() {
+        let d = std::env::temp_dir().join(format!("rx-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, b) = (d.join("a.txt"), d.join("b.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let e = rename_keep(&a, &b).unwrap_err();
+        assert_eq!((std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&b).unwrap()), ("a".into(), "b".into()), "a file was lost");
+        assert!(rename_failed("b.txt", &e).contains("b.txt"));
+        // a free name, the same name, and a change of letter case (the same file)
+        rename_keep(&a, &d.join("c.txt")).unwrap();
+        assert!(!a.exists() && d.join("c.txt").exists());
+        rename_keep(&b, &b).unwrap();
+        rename_keep(&b, &d.join("B.txt")).unwrap();
+        assert!(std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name() == "B.txt"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_name_whose_lower_case_is_longer_than_it_is_never_cut_inside_a_character() {
+        // the Kelvin sign (3 bytes) is a "k" once lowered: the name "ends with .lnk" only to the eye of a lowering check
+        let odd = "a.ln\u{212a}";
+        assert_eq!(shown_name(odd, true, false), odd);
+        assert_eq!(shown_name("\u{130}.lnk", true, false), "\u{130}", "a capital dotted I before it: 2 bytes, and 3 once lowered");
+        assert_eq!(shown_name(".lnk", true, false), ".lnk", "nothing left to show: the name stays");
+        assert_eq!(shown_name("x.LnK", true, false), "x");
     }
 
     #[test]

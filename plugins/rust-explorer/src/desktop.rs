@@ -65,25 +65,33 @@ pub(crate) fn wallpaper_changed(h: HWND) {
 /// less a small margin. A bar that reserves a strip gets a gap past it; the dock style reserves nothing but floats over the
 /// bottom edge, so it gets a fixed gap while topbar runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Area { pub rect: (i32, i32, i32, i32), pub work: (i32, i32, i32, i32) }
+pub(crate) struct Area {
+    /// Which monitor it is, by its device name (`\\.\DISPLAY2`), so that one that was away and is back is known again even at
+    /// another place or size. 0: not known.
+    pub id: u64,
+    pub rect: (i32, i32, i32, i32),
+    pub work: (i32, i32, i32, i32),
+}
 
 /// The icon area of a monitor from its rectangle and its work area (`rcWork`, which the bar sets per monitor).
 pub(crate) fn area_of(rect: (i32, i32, i32, i32), work: (i32, i32, i32, i32), dock_floats: bool) -> Area {
     let reserved = rect.3 - work.3;
     let bottom = if reserved > 0 { reserved + gdi::sc(4) } else if dock_floats { gdi::sc(52) } else { gdi::sc(8) };
-    Area { rect, work: (work.0, work.1 + gdi::sc(8), work.2, rect.3 - bottom) }
+    Area { id: 0, rect, work: (work.0, work.1 + gdi::sc(8), work.2, rect.3 - bottom) }
 }
 
 /// Every monitor's icon area, the primary first (it is where icons start, and where "arrange automatically" fills), the others
 /// left to right.
 pub(crate) fn areas() -> Vec<Area> {
-    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, lp: isize) -> i32 {
-        let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
-        mi.cbSize = size_of::<MONITORINFO>() as u32;
-        if unsafe { GetMonitorInfoW(m, &mut mi) } != 0 {
-            let (r, k) = (mi.rcMonitor, mi.rcWork);
-            unsafe { (*(lp as *mut Vec<(bool, Area)>)).push((mi.dwFlags & 1 != 0 /* MONITORINFOF_PRIMARY */, Area { rect: (r.left, r.top, r.right, r.bottom), work: (k.left, k.top, k.right, k.bottom) })) };
+        let mut mi: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+        mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(m, &mut mi as *mut MONITORINFOEXW as *mut _) } != 0 {
+            let (r, k) = (mi.monitorInfo.rcMonitor, mi.monitorInfo.rcWork);
+            // the device name's FNV-1a hash (never 0: that is "not known")
+            let id = mi.szDevice.iter().take_while(|&&c| c != 0).fold(0xcbf2_9ce4_8422_2325u64, |h, &c| (h ^ u64::from(c)).wrapping_mul(0x0100_0000_01b3)) | 1;
+            unsafe { (*(lp as *mut Vec<(bool, Area)>)).push((mi.monitorInfo.dwFlags & 1 != 0 /* MONITORINFOF_PRIMARY */, Area { id, rect: (r.left, r.top, r.right, r.bottom), work: (k.left, k.top, k.right, k.bottom) })) };
         }
         1
     }
@@ -91,7 +99,7 @@ pub(crate) fn areas() -> Vec<Area> {
     unsafe { EnumDisplayMonitors(ptr::null_mut(), ptr::null(), Some(each), &mut v as *mut _ as isize) };
     let dock = unsafe { !FindWindowW(w("topbar").as_ptr(), ptr::null()).is_null() } && winrust_common::style::style() == winrust_common::style::Style::Dock;
     v.sort_by_key(|&(primary, a)| (!primary, a.rect.0, a.rect.1));
-    let mut out: Vec<Area> = v.into_iter().map(|(_, a)| area_of(a.rect, a.work, dock)).collect();
+    let mut out: Vec<Area> = v.into_iter().map(|(_, a)| Area { id: a.id, ..area_of(a.rect, a.work, dock) }).collect();
     if out.is_empty() { // no answer: the primary screen alone
         let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         out.push(area_of((0, 0, sw, sh), (0, 0, sw, sh), dock));
@@ -290,6 +298,9 @@ use std::ffi::c_void;
 
 /// [user Desktop, public Desktop] (the user one may be redirected, e.g. to OneDrive).
 pub(crate) fn desktop_dirs() -> Vec<PathBuf> {
+        // a seam for the hidden-desktop probe (tests/desktop_probe.rs): a made-up folder is the whole desktop, so the probe can
+        // add, rename and delete files without touching the user's own
+        if let Some(d) = env::var_os("RX_DESKTOP_DIR").filter(|d| !d.is_empty()) { return vec![PathBuf::from(d)]; }
         [&FOLDERID_Desktop, &FOLDERID_PublicDesktop].iter().filter_map(|id| unsafe {
             let p = SHGetKnownFolderPath(*id, KF_FLAG_DEFAULT, None).ok()?;
             let s = p.to_string().ok();

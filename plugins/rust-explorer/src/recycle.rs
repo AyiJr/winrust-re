@@ -199,7 +199,7 @@ fn check_orig(orig: &Path, info: &Path) -> io::Result<()> {
 }
 
 /// Moves `from` to `to` and fails when something is there (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, which `fs::rename` has).
-fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     let (a, b) = (crate::longpath::wide(from), crate::longpath::wide(to));
     // SAFETY: two NUL-terminated paths that outlive the call.
