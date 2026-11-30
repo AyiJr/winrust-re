@@ -54,7 +54,28 @@ impl Content for StartPanel {
     /// A caret blinks in the field that has the keys: a frame every 106 ms (a fifth of the blink) shows it; a frame on every
     /// tick of the screen would repaint the launcher 360 times a second for it.
     fn pulse(&self) -> u32 {
-        if self.focus || !matches!(self.edit, Edit::None) { 106 } else { 0 }
+        if self.pending.is_some() {
+            20 // the answer of a lookup is waited for
+        } else if self.focus || !matches!(self.edit, Edit::None) {
+            106
+        } else {
+            0
+        }
+    }
+
+    /// The answer of "Uninstall"'s lookup: the launcher closes and the answer is acted on, unless something else was chosen meanwhile
+    /// (then the lookup was dropped with the choice).
+    fn tick(&mut self, _age: u64, cx: &mut Cx) {
+        let Some((name, rx)) = &self.pending else { return };
+        match rx.try_recv() {
+            Ok(out) => {
+                let name = name.clone();
+                self.pending = None;
+                cx.close_then(move || crate::uninstall::perform(&name, out));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.pending = None,
+        }
     }
 
     fn animating(&self, now: u64) -> bool {

@@ -126,6 +126,7 @@ impl StartPanel {
 
     pub(super) fn open_menu(&mut self, of: MenuOf, at: (f32, f32)) {
         let rows = self.menu_of(&of);
+        self.pending = None;
         self.menu = (!rows.is_empty()).then_some(Menu { of, at, rows, sub: None });
         self.keys.set(false);
     }
@@ -281,6 +282,7 @@ impl StartPanel {
         let place = self.place();
         // a tick in "Show in tabs" leaves the menu open, to tick another
         let menu = self.menu.take();
+        self.pending = None; // a choice of anything else cancels a lookup that is still out
         match act {
             Act::DeskWall(i) => {
                 let on = self.on_desk.clone();
@@ -299,8 +301,9 @@ impl StartPanel {
                 // SAFETY: on the bar's thread, which opens its panels.
                 unsafe { crate::remove_confirm(app.name, family) }
             }),
-            // the menu is gone; the registry says which uninstaller, or there is none and the bar's card says so
-            Act::Uninstall(app, Removal::Desktop(target)) => cx.close_then(move || crate::uninstall::uninstall_desktop(&app, &target)),
+            // a worker reads the registry and the disk; the launcher stays up until it answers (`tick`), then closes and does what the
+            // answer says: the uninstaller, Settings, or the bar's card
+            Act::Uninstall(app, Removal::Desktop(target)) => self.pending = Some((app.name.clone(), crate::uninstall::lookup(&app, &target))),
             Act::Pin(app) => {
                 apps::start_toggle(&key_of(&app));
                 self.update();

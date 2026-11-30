@@ -274,7 +274,7 @@ pub(crate) unsafe fn remove_portable(name: &str, what: uninstall::Portable) {
         let exe = what.exe.clone();
         let open = move || winrust_common::reveal(&exe.to_string_lossy());
         let recycle = |p: &std::path::Path| {
-            let done = uninstall::recycle(p);
+            let done = uninstall::recycle_shortcut(p); // checked again here, on the worker, right before the operation
             if done.is_ok() {
                 apps::load();
             }

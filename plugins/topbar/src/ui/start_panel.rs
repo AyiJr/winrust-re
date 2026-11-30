@@ -329,6 +329,9 @@ pub struct StartPanel {
     picking: Option<usize>,
     edit: Edit,
     menu: Option<Menu>,
+    /// "Uninstall" of a desktop app is being looked up on a worker: the app's name and where the answer comes. Any other choice, or
+    /// another menu, drops it; so does closing the launcher.
+    pending: Option<(String, std::sync::mpsc::Receiver<crate::uninstall::Outcome>)>,
     /// The open folder's slot, and the one that is still fading away.
     folder: Option<usize>,
     folder_was: Option<usize>,
@@ -545,6 +548,7 @@ impl StartPanel {
             picking: None,
             edit: Edit::None,
             menu: None,
+            pending: None,
             folder: None,
             folder_was: None,
             recent_view: false,

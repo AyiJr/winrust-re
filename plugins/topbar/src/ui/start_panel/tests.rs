@@ -943,3 +943,47 @@ fn choosing_uninstall_on_the_made_up_machine_removes_and_starts_nothing() {
     let cx = choose(&mut p, G_TRASH);
     assert!(cx.close_asked() && cx.then.is_none() && p.menu.is_none(), "the menu is gone, and with the made-up data that is all that happens");
 }
+
+#[test]
+fn the_launcher_waits_for_the_lookup_of_uninstall_and_acts_on_its_answer_only_if_nothing_else_was_chosen() {
+    use crate::uninstall::Outcome;
+    let pending = |p: &mut StartPanel| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.pending = Some(("Paint".to_string(), rx));
+        tx
+    };
+    // the answer comes while the launcher is open: it closes and does what the answer says (the closure is not run here)
+    let mut p = panel();
+    let tx = pending(&mut p);
+    assert_eq!(p.pulse(), 20, "frames come while it is waited for");
+    let mut cx = Cx::default();
+    p.tick(0, &mut cx);
+    assert!(!cx.close_asked() && p.pending.is_some(), "no answer yet: nothing happens");
+    tx.send(Outcome::Settings).unwrap();
+    p.tick(0, &mut cx);
+    assert!(cx.close_asked() && cx.then.is_some() && p.pending.is_none());
+
+    // another choice meanwhile drops the lookup: its answer is not acted on
+    let mut p = panel();
+    let tx = pending(&mut p);
+    p.act(Act::NewTab, &mut Cx::default());
+    assert!(p.pending.is_none());
+    let _ = tx.send(Outcome::Settings);
+    let mut cx = Cx::default();
+    p.tick(0, &mut cx);
+    assert!(!cx.close_asked() && cx.then.is_none());
+
+    // so does another menu
+    let mut p = panel();
+    let _tx = pending(&mut p);
+    let paint = middle(p.lay.cell(cell_named(&p, "Paint"), 0.0));
+    right_click(&mut p, paint);
+    assert!(p.pending.is_none());
+
+    // a worker that is gone without an answer leaves nothing waiting
+    let mut p = panel();
+    drop(pending(&mut p));
+    let mut cx = Cx::default();
+    p.tick(0, &mut cx);
+    assert!(p.pending.is_none() && !cx.close_asked());
+}
