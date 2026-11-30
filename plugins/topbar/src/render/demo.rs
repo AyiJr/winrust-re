@@ -313,7 +313,8 @@ pub(crate) fn demo_taskview(scale: f32, screen: (i32, i32), n_wins: usize, n_des
     let desks: Vec<Desk> = (0..n_desks)
         .map(|i| Desk { name: format!("Desktop {}", i + 1), current: i == 0, wallpaper: r"C:\Windows\Web\Wallpaper\Windows\img19.jpg".into(), wins: if i == 0 { on_first.iter().map(|&r| (0, r)).collect() } else { Vec::new() }, icons: Vec::new(), own_wall: false })
         .collect();
-    Box::new(TaskView::new(scale, screen, desks, n_desks < 4, cards, false, |_| {}))
+    // Windows' own desktops (Explorer is the shell): no dragging windows onto tiles, but a tile has its cross
+    Box::new(TaskView::new(scale, screen, desks, n_desks < 4, cards, false, |_| {}).removable(true))
 }
 
 /// The card a demo switcher shows as chosen: `Switch::selected` is a plain function, so the state is handed over here.

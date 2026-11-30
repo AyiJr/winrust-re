@@ -206,6 +206,13 @@ pub(crate) unsafe fn taskview_toggle() {
     });
 }
 
+/// Task view again if it is not on the screen: after a desktop of Windows' was closed, which took it away.
+pub(crate) unsafe fn taskview_again() {
+    if !panel::is_open(Id::Task) {
+        taskview_toggle();
+    }
+}
+
 thread_local! {
     /// The icons of the other desktops' windows, by window: Start shows them every time it opens, and an icon is a shell lookup.
     static DESK_ICONS: RefCell<HashMap<isize, Rc<OwnedIcon>>> = RefCell::new(HashMap::new());
@@ -282,8 +289,12 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
                     }
                 }
                 taskview::Pick::RemoveDesktop(i) => {
-                    if vdesk::remove(i) {
-                        relayout(0);
+                    if vdesk::own() {
+                        if vdesk::remove(i) {
+                            relayout(0);
+                        }
+                    } else {
+                        vdesk::close_windows(i); // Windows' own: switched to, closed with Explorer's key, switched back
                     }
                 }
                 taskview::Pick::ChooseWallpaper(i) => {
@@ -307,6 +318,7 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
         }
     })
     .movable(vdesk::can_move())
+    .removable(true)
     .wallpapers(vdesk::own());
     // the bar's own desktops take a name typed under their tile
     let tv = if vdesk::can_move() {

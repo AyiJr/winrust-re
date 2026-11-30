@@ -58,7 +58,7 @@ pub enum Pick {
     MoveTo(isize, usize),
     /// A window card dropped on the "New desktop" tile: a new desktop, with the window on it.
     MoveToNew(isize),
-    /// The cross on a desktop's tile (the bar's own desktops): it goes, its windows go to its neighbour.
+    /// The cross on a desktop's tile: it goes, its windows go to its neighbour.
     RemoveDesktop(usize),
     /// A desktop's tile dragged to another's place (the bar's own desktops).
     ReorderDesktop(usize, usize),
@@ -280,8 +280,10 @@ pub struct TaskView {
     empty: String,
     /// The wallpapers of the tiles, loaded when the first frame is drawn.
     walls: Option<Vec<Option<Picture>>>,
-    /// The desktops are the bar's own: a window card can be dropped on a tile, and a tile has a cross that deletes its desktop.
+    /// The desktops are the bar's own: a window card can be dropped on a tile, and a tile can be taken to another place.
     movable: bool,
+    /// A tile has a cross that deletes its desktop (the bar's own desktops, and Windows' too: Explorer closes the current one).
+    removable: bool,
     /// The card held with the left button: which, where the press was and where the pointer is (DIPs), and whether it has moved
     /// far enough to be a drag.
     held: Option<Held>,
@@ -330,7 +332,7 @@ impl TaskView {
             .collect();
         let name = desks.iter().find(|d| d.current).map_or("", |d| d.name.as_str());
         let empty = winrust_common::tf!("Нет окон на {}", "No windows on {}", ja: "{} にウィンドウはありません", pt: "Nenhuma janela em {}", zh: "{} 上没有窗口", name);
-        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None, movable: false, held: None, held_tile: None, naming: None, rename: None, strip_scroll: None, wall_menu: false, menu: None }
+        Self { scale, screen, desks, can_add, cards, target, from, pick: Rc::new(pick), holes: Vec::new(), calm, empty, walls: None, movable: false, removable: false, held: None, held_tile: None, naming: None, rename: None, strip_scroll: None, wall_menu: false, menu: None }
     }
 
     /// A right click on a tile offers to choose its desktop's picture (the bar's own desktops, which can have one each).
@@ -398,10 +400,17 @@ impl TaskView {
         Some((h.card, to))
     }
 
-    /// The desktops are the bar's own: windows can be dragged onto them and a desktop can be deleted from its tile.
+    /// The desktops are the bar's own: windows can be dragged onto them and the tiles can be put in another order.
     #[must_use]
     pub fn movable(mut self, on: bool) -> Self {
         self.movable = on;
+        self
+    }
+
+    /// A desktop can be deleted from its tile (the cross): the bar's own, or Windows', which the bar closes by Explorer's shortcut.
+    #[must_use]
+    pub fn removable(mut self, on: bool) -> Self {
+        self.removable = on;
         self
     }
 
@@ -530,8 +539,8 @@ impl TaskView {
                 c.text_fit(&d.name, Rect::new(r.x, 40.0 + 108.0 + 8.0, r.w, 15.0), Font::new(12.0, 500), if named { INK } else { ink }, Align::Center);
             }
         }
-        // the bar's own desktops can be deleted from their tile: a cross over its corner while the pointer is on it
-        if self.movable && self.desks.len() > 1 && self.held.is_none() && self.held_tile.is_none() {
+        // a desktop can be deleted from its tile: a cross over its corner while the pointer is on it
+        if self.removable && self.desks.len() > 1 && self.held.is_none() && self.held_tile.is_none() {
             let x = Self::tile_cross(r);
             c.faded(hot, |c| {
                 c.fill(x, 10.0, Rgba::css(30, 31, 38, 0.95).mix(Rgba::css(229, 72, 77, 1.0), cross_hot));
@@ -714,7 +723,7 @@ impl Content for TaskView {
         let in_row = self.strip_row().contains(x, y);
         let tiles: Vec<Rect> = if in_row { tiles } else { Vec::new() };
         let add = add.filter(|_| in_row);
-        if self.movable && self.desks.len() > 1 && let Some(i) = tiles.iter().position(|r| Self::tile_cross(*r).contains(x, y)) {
+        if self.removable && self.desks.len() > 1 && let Some(i) = tiles.iter().position(|r| Self::tile_cross(*r).contains(x, y)) {
             return Some(DESK_CLOSE + i as i32);
         }
         if let Some(i) = tiles.iter().position(|r| r.contains(x, y)) {
@@ -758,7 +767,12 @@ impl Content for TaskView {
             }
             DESK_CLOSE.. => {
                 let i = (id - DESK_CLOSE) as usize;
-                cx.run(move || pick(Pick::RemoveDesktop(i)));
+                // the bar's own desktops go with the panel open; Windows' are switched to, which the panel does not survive
+                if self.movable {
+                    cx.run(move || pick(Pick::RemoveDesktop(i)));
+                } else {
+                    cx.close_then(move || pick(Pick::RemoveDesktop(i)));
+                }
             }
             NEW_DESK => cx.close_then(move || pick(Pick::NewDesktop)),
             DESK_BASE..NEW_DESK => {
@@ -969,6 +983,29 @@ mod fit_tests {
         let mut tv = TaskView::new(1.0, (2560, 1440), desks(3, 0), true, Vec::new(), true, |_| {});
         tv.click(DESK_BASE + 1, Button::Right, &mut Cx::default());
         assert!(tv.menu.is_none());
+    }
+
+    #[test]
+    fn windows_desktops_have_a_cross_but_no_window_dragging() {
+        let picked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let p2 = Rc::clone(&picked);
+        let mut tv = TaskView::new(1.0, (2560, 1440), desks(3, 0), true, Vec::new(), true, move |p| p2.borrow_mut().push(p)).removable(true);
+        let (_, tiles, _) = tv.strip();
+        let cross = TaskView::tile_cross(tiles[1]);
+        assert_eq!(tv.hit(cross.cx(), cross.cy()), Some(DESK_CLOSE + 1), "the cross is there");
+        assert!(!tv.grab(DESK_BASE + 1, 5.0, 5.0), "a tile is not carried, a card is not dragged: not movable");
+        let mut cx = Cx::default();
+        tv.click(DESK_CLOSE + 1, Button::Left, &mut cx);
+        assert!(cx.close_asked(), "Windows' desktops are switched to: the panel goes first");
+        cx.run_for_test();
+        assert_eq!(*picked.borrow(), vec![Pick::RemoveDesktop(1)]);
+        // the last desktop has no cross, and without `removable` nor do the others
+        let one = TaskView::new(1.0, (2560, 1440), desks(1, 0), true, Vec::new(), true, |_| {}).removable(true);
+        let r = TaskView::tile_cross(one.strip().1[0]);
+        assert_ne!(one.hit(r.cx(), r.cy()), Some(DESK_CLOSE));
+        let none = TaskView::new(1.0, (2560, 1440), desks(3, 0), true, Vec::new(), true, |_| {}).movable(true);
+        let r = TaskView::tile_cross(none.strip().1[1]);
+        assert_ne!(none.hit(r.cx(), r.cy()), Some(DESK_CLOSE + 1));
     }
 
     #[test]

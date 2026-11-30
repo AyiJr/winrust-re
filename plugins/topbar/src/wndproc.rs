@@ -239,6 +239,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == 9 => preview_tick(hwnd),
         WM_TIMER if wp == 10 => reopen(hwnd),
         WM_TIMER if wp == 11 => vdesk::step(hwnd),
+        WM_TIMER if wp == vdesk::CLOSE_TIMER => vdesk::close_step(hwnd),
         WM_TIMER if wp == desks_win::FOCUS_TIMER => desks_win::focus_tick(hwnd),
         WM_TIMER if wp == desks_win::EXPLORER_TIMER => desks_win::explorer_stayed(hwnd),
         WM_TIMER if wp == desks_slide::SLIDE_TIMER => desks_slide::done(hwnd),
