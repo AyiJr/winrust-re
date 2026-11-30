@@ -130,7 +130,7 @@ unsafe fn win_meta(w: HWND) -> (String, HICON) {
 
 /// A minimized window that Windows left as a caption stub on the desktop (it sits at the bottom left with its restore /
 /// maximize / close buttons) goes off screen, as explorer's taskbar would have done. Restoring it is unaffected.
-unsafe fn hide_stub(w: HWND) {
+pub(crate) unsafe fn hide_stub(w: HWND) {
     let mut r: RECT = zeroed();
     if IsIconic(w) != 0 && GetWindowRect(w, &mut r) != 0 && r.left > -30000 {
         // async: this runs on every refresh, and a busy app must not make the bar wait for it
