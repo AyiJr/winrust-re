@@ -140,10 +140,10 @@ thread_local! {
 /// Icon of a running window for its bar button: its exe's icon at the exact size (cached), else what the window reports.
 /// Apps run by a generic host (Store apps in ApplicationFrameHost, Java games in javaw, scripts in python...) would all
 /// get the host's icon: those keep the window's own icon.
-pub(crate) unsafe fn win_icon(w: HWND) -> HICON {
+pub(crate) unsafe fn win_icon(w: HWND, aumid: &str) -> HICON {
     let exe = exe_of(w);
     // a window of a helper (steamwebhelper.exe) wears its app's icon: the shortcut's, the ancestor's, the one it relaunches by
-    let app = appid::of(w, &win_aumid(w));
+    let app = appid::of(w, aumid);
     if matches!(app.via, appid::Via::Shortcut | appid::Via::Ancestor | appid::Via::Relaunch) && !app.icon_from.is_empty() {
         let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(app.icon_from.clone()).or_insert_with(|| item_icon(&app.icon_from, bar_icon_px())));
         if !ic.is_null() {

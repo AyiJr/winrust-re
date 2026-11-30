@@ -130,7 +130,11 @@ pub(crate) unsafe fn jump_list(h: i32) {
             Pick::CloseWindow(w) => close_window(w as HWND),
             Pick::Recent(i) => paths.get(i).iter().for_each(|p| open(&wide(p))),
             Pick::Act(i) => match what.get(i).copied() {
-                Some(A::Open) => open(&wide(&launch)),
+                // an app found by its window (no pin) starts the way it was resolved: a Java app with its jar, as the user
+                Some(A::Open) => match &app {
+                    Some(a) if lnk.is_empty() => a.start(),
+                    _ => open(&wide(&launch)),
+                },
                 Some(A::Pin) => {
                     // by path, not by the index seen when the menu opened: PINS may have changed meanwhile
                     match PINS.with_borrow(|p| p.iter().position(|x| !lnk.is_empty() && wstr_of(&x.lnk) == lnk)) {

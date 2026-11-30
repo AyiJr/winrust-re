@@ -167,6 +167,9 @@ pub(crate) unsafe fn lnk_aumid(lnk: &[u16]) -> String {
 
 /// The AppUserModelID a window carries (Store apps, installed web apps), "" if none.
 pub(crate) unsafe fn win_aumid(h: HWND) -> String {
+    if IsHungAppWindow(h) != 0 {
+        return String::new(); // a hung window does not answer: the bar's thread does not wait for it
+    }
     use windows::{core::GUID, Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}}};
     (|| -> Option<String> {
         let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
@@ -393,12 +396,7 @@ pub(crate) fn pin_bar_label(pinned: bool) -> &'static str {
     }
 }
 
-/// Two sets of arguments start the same app: a browser's default profile is the one it starts with no argument at all, so a pin made
-/// from its window (`--profile-directory=Default`) and its Start menu shortcut (none) are one.
-fn same_args(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("--profile-directory=default")).collect::<Vec<_>>().join(" ").to_lowercase();
-    norm(a) == norm(b)
-}
+use appid::same_args;
 
 /// The pin that stands for an app, among `pins` as (target, args, app id), all lower-case but the args: by target and arguments, or
 /// when the app has no exe (a Store app) by its app id, which also finds an older pin of the same package's exe.
@@ -578,7 +576,10 @@ pub(crate) unsafe fn pin_exe_named(path: &str, args: &str, name: Option<&str>) {
         // pinned again: no longer on the unpinned list
         forget_unpinned(&(exe.to_string(), args.to_lowercase()));
         let icon = lnk_icon(&lnk, exe, bar_icon_px());
-        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe.to_string(), args, aumid: String::new(), icon }));
+        // the shortcut's own app id from the start (as `load_pins` reads it): without it two browser profiles' pins would both take
+        // the first window, an empty id matching any
+        let aumid = if is_lnk { lnk_aumid(&lnk).to_lowercase() } else { String::new() };
+        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe.to_string(), args, aumid, icon }));
     }
 }
 

@@ -144,14 +144,113 @@ fn same_tree(a: &str, b: &str) -> bool {
     under(long, short) && !too_broad(short)
 }
 
-/// The processes of the chain that belong to the window's own install: the process itself, then the parents as long as each is
-/// of the same tree as the one before it (a parent in Explorer's folder is the shell that started it, not the app).
-fn tree(chain: &[Proc]) -> &[Proc] {
+/// What an exe's version resource says it is: the product and the company ("" = not said).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Ident {
+    pub product: String,
+    pub company: String,
+}
+
+impl Ident {
+    fn known(&self) -> bool {
+        !generic_product(&self.product)
+    }
+}
+
+/// Two identities of one program: the same company (or one that does not say) and one product name that begins with the other
+/// ("Steam" and "Steam Client WebHelper"). Another company, or an unrelated product (a game that Steam runs), is another program.
+fn related(a: &Ident, b: &Ident) -> bool {
+    if !a.known() || !b.known() {
+        return false;
+    }
+    let (pa, pb) = (a.product.trim().to_lowercase(), b.product.trim().to_lowercase());
+    let (ca, cb) = (a.company.trim().to_lowercase(), b.company.trim().to_lowercase());
+    let words = pa == pb || pb.starts_with(&format!("{pa} ")) || pa.starts_with(&format!("{pb} "));
+    words && (ca.is_empty() || cb.is_empty() || ca == cb)
+}
+
+/// Folders that hold other programs' files, not the app's own: a program under one of them was not made by the app above it.
+fn content_dir(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "steamapps" | "apps" | "games" | "game" | "plugins" | "extensions" | "mods" | "workshop" | "library" | "common")
+}
+
+/// `c` is a helper of the program `a` that started it, not another program that `a` merely launched. The version resources are the
+/// signal (Steam's own helper says it is part of Steam, a game that Steam started says it is another product); the folders support
+/// it: the two share an install tree, and when a resource says nothing, only a helper at most one folder away, with no folder of
+/// content between.
+fn helper_of(c: &str, a: &str, ident: &dyn Fn(&str) -> Ident) -> bool {
+    if !same_tree(c, a) {
+        return false;
+    }
+    let (ic, ia) = (ident(c), ident(a));
+    if ic.known() && ia.known() {
+        return related(&ic, &ia);
+    }
+    let (dc, da) = (dir_of(c), dir_of(a));
+    let (short, long) = if dc.len() <= da.len() { (dc, da) } else { (da, dc) };
+    let between: Vec<&str> = long[short.len()..].split('\\').filter(|s| !s.is_empty()).collect();
+    between.len() <= 1 && !between.iter().any(|s| content_dir(s)) && !content_dir(short.rsplit('\\').next().unwrap_or(""))
+}
+
+/// The processes of the chain that belong to the window's own program: the process itself, then the parents as long as each one is
+/// the one before it's program ([`helper_of`]; a parent in Explorer's folder is the shell that started it, not the app).
+fn tree<'a>(chain: &'a [Proc], ident: &dyn Fn(&str) -> Ident) -> &'a [Proc] {
     let mut n = chain.len().min(1);
-    while n < chain.len() && same_tree(&chain[n - 1].exe, &chain[n].exe) {
+    while n < chain.len() && helper_of(&chain[n - 1].exe, &chain[n].exe, ident) {
         n += 1;
     }
     &chain[..n]
+}
+
+/// The arguments a pin may keep that a window (or its process) gave: the ones an installed Start shortcut of the exe has, and the
+/// switches that only choose a profile or a web app (`--profile-directory=`, `--app-id=`). Anything else (a token, a session id, a
+/// path of a file) is not written into a pin that lasts.
+pub(crate) fn safe_args(args: &str, links: &[Link], exe: &str) -> String {
+    let clean = |t: &str| t.replace('"', "").to_lowercase();
+    let known: Vec<String> = links.iter().filter(|l| l.target == exe).flat_map(|l| split_tokens(&l.args)).map(|t| clean(&t)).collect();
+    split_tokens(args)
+        .into_iter()
+        .filter(|t| {
+            let c = clean(t);
+            c.starts_with("--profile-directory=") || c.starts_with("--app-id=") || known.contains(&c)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A command line's arguments apart, at spaces outside quotes, each as it was written (quotes kept).
+fn split_tokens(s: &str) -> Vec<String> {
+    let (mut v, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    for c in s.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    v.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        v.push(cur);
+    }
+    v
+}
+
+/// The arguments as a program receives them: apart, with the quotes taken off.
+pub(crate) fn args_vec(s: &str) -> Vec<String> {
+    split_tokens(s).into_iter().map(|t| t.replace('"', "")).collect()
+}
+
+/// Two sets of arguments start the same app: a browser's default profile is the one it starts with no argument at all, so a pin made
+/// from its window (`--profile-directory=Default`) and its Start menu shortcut (none) are one.
+pub(crate) fn same_args(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("--profile-directory=default")).collect::<Vec<_>>().join(" ").to_lowercase();
+    norm(a) == norm(b)
 }
 
 fn norm_args(a: &str) -> String {
@@ -184,29 +283,21 @@ fn by_target<'a>(links: &'a [Link], p: &Proc) -> Option<&'a Link> {
     best.filter(|b| !host || b.1 > 0).map(|b| b.0)
 }
 
-/// A shortcut to another exe of the same folder or the parent folder (Squirrel's `Update.exe --processStart App.exe` stands in the
-/// parent of the `app-1.2.3` folder the running exe lives in). The shortcut that names the exe in its arguments, or is named like it,
-/// is the one; any other only when it is the only one near.
-// ponytail: a shortcut that is merely near (a "Foo Help" next to foo.exe) is taken when alone; a name or argument rule would need
-// a table per vendor
-fn near<'a>(links: &'a [Link], p: &Proc) -> Option<&'a Link> {
-    let (dir, file) = (dir_of(&p.exe), file_of(&p.exe));
-    let stem = file.rsplit_once('.').map_or(file, |x| x.0);
+/// A shortcut to another exe of the same folder or the parent folder that starts this one: Squirrel's `Update.exe --processStart
+/// App.exe` (it stands in the parent of the `app-1.2.3` folder the running exe lives in) names the exe in its arguments, or the
+/// shortcut's exe says it is the same program (the same company, a product named alike). A shortcut that is merely near ("Foo Help"
+/// beside foo.exe) is no one's.
+fn near<'a>(links: &'a [Link], p: &Proc, ident: &dyn Fn(&str) -> Ident) -> Option<&'a Link> {
+    let (dir, file) = (dir_of(&p.exe), file_of(&p.exe).to_lowercase());
     let parent = dir_of(dir);
-    let close: Vec<&Link> = links
+    links
         .iter()
         .filter(|l| l.target.ends_with(".exe") && l.target != p.exe)
         .filter(|l| {
             let ld = dir_of(&l.target);
             (ld.eq_ignore_ascii_case(dir) || ld.eq_ignore_ascii_case(parent)) && !too_broad(ld)
         })
-        .collect();
-    close
-        .iter()
-        .find(|l| norm_args(&l.args).contains(&file.to_lowercase()))
-        .or_else(|| close.iter().find(|l| l.name.to_lowercase().contains(&stem.to_lowercase())))
-        .or_else(|| if close.len() == 1 { close.first() } else { None })
-        .copied()
+        .find(|l| split_tokens(&norm_args(&l.args)).iter().any(|t| *t == file || t.ends_with(&format!("={file}"))) || related(&ident(&p.exe), &ident(&l.target)))
 }
 
 /// "\"C:\x\app.exe\" --flag" -> ("c:\x\app.exe", "--flag"). None when no exe stands at its start.
@@ -238,15 +329,15 @@ fn generic_product(n: &str) -> bool {
 
 /// Whether the arguments of the window's process decide the answer: an exe that two shortcuts start with different arguments (two
 /// browser profiles), or that hosts apps (javaw.exe: the shortcut that is its own is the one with its jar).
-fn needs_args(w: &Window, known: &Known) -> bool {
-    tree(&w.chain).iter().any(|p| {
+fn needs_args(w: &Window, known: &Known, ident: &dyn Fn(&str) -> Ident) -> bool {
+    tree(&w.chain, ident).iter().any(|p| {
         let n = known.links.iter().filter(|l| l.target == p.exe).count();
         n >= 2 || n == 1 && is_host(&p.exe)
     })
 }
 
-/// Which app a window stands for. `product` reads an exe's product name ("" = none).
-pub(crate) fn resolve(w: &Window, known: &Known, product: &dyn Fn(&str) -> String) -> Resolved {
+/// Which app a window stands for. `ident` reads an exe's product and company (empty = none).
+pub(crate) fn resolve(w: &Window, known: &Known, ident: &dyn Fn(&str) -> Ident) -> Resolved {
     let own = w.chain.first().cloned().unwrap_or_default();
     let aumid = w.aumid.to_lowercase();
     let res = |name: String, launch: Launch, exe: &str, args: &str, icon_from: String, via| Resolved { name, launch, exe: exe.to_lowercase(), args: args.to_string(), aumid: aumid.clone(), icon_from, via };
@@ -256,9 +347,15 @@ pub(crate) fn resolve(w: &Window, known: &Known, product: &dyn Fn(&str) -> Strin
     if let Some(r) = &w.relaunch
         && let Some((exe, args)) = split_command(&r.command)
     {
+        // what a window writes there may carry a token or a session: an installed shortcut of the exe that starts it the same way is the
+        // pin, else the exe with only the arguments that are safe to keep (see `safe_args`)
+        let safe = safe_args(&args, &known.links, &exe);
+        if let Some(l) = known.links.iter().find(|l| l.target == exe && same_args(&l.args, &safe)) {
+            return from_link(l, Via::Relaunch);
+        }
         let name = if r.name.is_empty() { stem_title(&exe) } else { r.name.clone() };
         let icon = icon_file(&r.icon).unwrap_or_else(|| exe.clone());
-        return res(name, Launch::Exe { exe: exe.clone(), args: args.clone() }, &exe, &args, icon, Via::Relaunch);
+        return res(name, Launch::Exe { exe: exe.clone(), args: safe.clone() }, &exe, &safe, icon, Via::Relaunch);
     }
     let id = if w.aumid.is_empty() { &w.pkg_aumid } else { &w.aumid };
     if !id.is_empty() {
@@ -273,23 +370,23 @@ pub(crate) fn resolve(w: &Window, known: &Known, product: &dyn Fn(&str) -> Strin
     }
 
     // b. a Start menu shortcut of the app
-    let chain = tree(&w.chain);
-    if let Some(l) = chain.iter().find_map(|p| by_target(&known.links, p)).or_else(|| chain.iter().find_map(|p| near(&known.links, p))) {
+    let chain = tree(&w.chain, ident);
+    if let Some(l) = chain.iter().find_map(|p| by_target(&known.links, p)).or_else(|| chain.iter().find_map(|p| near(&known.links, p, ident))) {
         return from_link(l, Via::Shortcut);
     }
     // c. the ancestor itself
     if let Some(top) = chain.last().filter(|_| chain.len() > 1) {
-        let n = product(&top.exe);
+        let n = ident(&top.exe).product;
         let name = if generic_product(&n) { stem_title(&top.exe) } else { n };
         return res(name, Launch::Exe { exe: top.exe.clone(), args: String::new() }, &top.exe, "", top.exe.clone(), Via::Ancestor);
     }
-    // d. the window's exe
-    let args = own.args.clone().unwrap_or_default();
+    // d. the window's exe, with the arguments of its process that are safe to keep
+    let args = safe_args(own.args.as_deref().unwrap_or_default(), &known.links, &own.exe);
     res(stem_title(&own.exe), Launch::Exe { exe: own.exe.clone(), args: args.clone() }, &own.exe, &args, own.exe.clone(), Via::Own)
 }
 
 impl Resolved {
-    /// What "Open" hands to the shell: the shortcut, `shell:AppsFolder\<id>`, or the exe (its arguments are the shell's business).
+    /// What `open` is handed: the shortcut, `shell:AppsFolder\<id>`, or the exe (its arguments go by [`Resolved::start`]).
     pub(crate) fn open_target(&self) -> String {
         match &self.launch {
             Launch::Lnk(p) => p.clone(),
@@ -298,9 +395,23 @@ impl Resolved {
         }
     }
 
-    /// What the windows of one app are grouped by (the window's own AppUserModelID tells two web apps of one browser apart).
+    /// What the windows of one app are grouped by (the window's own AppUserModelID tells two web apps of one browser apart). Of a host
+    /// (javaw.exe runs any Java app) the shortcut or the arguments tell the apps apart too.
     pub(crate) fn group(&self) -> String {
-        format!("{}|{}", self.exe, self.aumid)
+        let host = if is_host(&self.exe) { format!("|{}|{}", self.open_target().to_lowercase(), self.args.to_lowercase()) } else { String::new() };
+        format!("{}|{}{host}", self.exe, self.aumid)
+    }
+
+    /// Starts the app as the user: a shortcut or a Store app as `open` does, an exe with its arguments under the user's normal token
+    /// (the bar may run elevated).
+    pub(crate) unsafe fn start(&self) {
+        if let Launch::Exe { exe, args } = &self.launch
+            && !args.is_empty()
+            && winrust_common::proc::spawn_as_user(std::path::Path::new(exe), &args_vec(args)).is_ok()
+        {
+            return;
+        }
+        open(&wide(&self.open_target()));
     }
 }
 
@@ -430,9 +541,24 @@ fn args_of_pid(pid: u32) -> Option<String> {
     winrust_common::proc::cmdline(pid).map(|c| args_of_cmdline(&c))
 }
 
-/// An exe's product name from its version resource ("Steam"), "" if it has none.
-fn product_of(exe: &str) -> String {
-    notify::version_string(exe, "ProductName").unwrap_or_default()
+thread_local! {
+    static IDENTS: RefCell<HashMap<String, Ident>> = RefCell::new(HashMap::new());
+}
+
+/// What an exe's version resource says it is ("Steam", "Valve Corporation"), read once per exe.
+fn ident_of(exe: &str) -> Ident {
+    if let Some(i) = IDENTS.with_borrow(|m| m.get(exe).cloned()) {
+        return i;
+    }
+    let read = |key| notify::version_string(exe, key).unwrap_or_default();
+    let i = Ident { product: read("ProductName"), company: read("CompanyName") };
+    IDENTS.with_borrow_mut(|m| {
+        if m.len() > 512 {
+            m.clear();
+        }
+        m.insert(exe.to_string(), i.clone());
+    });
+    i
 }
 
 /// A Start menu shortcut read: its target, arguments and AppUserModelID.
@@ -491,56 +617,150 @@ pub(crate) unsafe fn known_now() -> Arc<Known> {
     k
 }
 
-/// What is read of a window; `with_args` also reads what its process was started with.
-pub(crate) unsafe fn window_facts(h: HWND, aumid: &str, with_args: bool) -> Window {
+/// What is read of a window; `with_args` also reads what its process was started with. The window's own properties are given: they
+/// are read on a worker (see [`props_for`]).
+pub(crate) unsafe fn window_facts(h: HWND, aumid: &str, with_args: bool, relaunch: Option<Relaunch>) -> Window {
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
     let mut chain = chain_of(pid);
     if let (true, Some(own)) = (with_args, chain.first_mut()) {
         own.args = args_of_pid(pid);
     }
-    Window { chain, aumid: aumid.to_string(), relaunch: relaunch_of(h), pkg_aumid: package_aumid(pid) }
+    Window { chain, aumid: aumid.to_string(), relaunch, pkg_aumid: package_aumid(pid) }
 }
 
-/// The app of window `h` read afresh, with the arguments of its process: for pinning it (the pin keeps them).
+// A window's own properties (its relaunch command) are asked of the window, and a window that is hung does not answer: the bar's
+// thread never asks. A thread of its own reads them (one per window at a time, none for a hung one) and leaves the answer here; the
+// bar uses what is known, the exe rules until then, and takes the answer when it is there.
+
+/// What a window answered: for which process (its number and start time: a number alone is reused), when, how often it was asked.
+struct Asked {
+    pid: u32,
+    born: u64,
+    when: u64,
+    reads: u8,
+    relaunch: Option<Relaunch>,
+}
+
+static PROPS: Mutex<Option<HashMap<usize, Asked>>> = Mutex::new(None);
+static PENDING: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// A read of window `k` may begin: none is out for it. (The caller ends it with [`end_read`].)
+fn begin_read(pending: &mut Vec<usize>, k: usize) -> bool {
+    if pending.contains(&k) {
+        return false;
+    }
+    pending.push(k);
+    true
+}
+
+fn end_read(pending: &mut Vec<usize>, k: usize) {
+    pending.retain(|&p| p != k);
+}
+
+/// Whether the properties of a window are to be read (again): never read, or read once and said nothing (apps set them shortly after
+/// they start: asked again after 4 s), or old (30 s).
+fn props_due(read: Option<(u64, u8, bool)>, now: u64) -> bool {
+    match read {
+        None => true,
+        Some((when, reads, has)) => {
+            let age = now.saturating_sub(when);
+            age > 30_000 || (!has && reads < 2 && age > 4000)
+        }
+    }
+}
+
+/// The relaunch properties of window `h` as they are known (and when they were read, 0 = never); asks for them on a worker when they
+/// are due.
+unsafe fn props_for(h: HWND, pid: u32, born: u64) -> (Option<Relaunch>, u64) {
+    let now = now_ms();
+    let (cur, due) = {
+        let g = PROPS.lock().unwrap();
+        let e = g.as_ref().and_then(|m| m.get(&(h as usize))).filter(|e| e.pid == pid && e.born == born);
+        (e.map(|e| (e.relaunch.clone(), e.when)), props_due(e.map(|e| (e.when, e.reads, e.relaunch.is_some())), now))
+    };
+    if due && IsHungAppWindow(h) == 0 && begin_read(&mut PENDING.lock().unwrap(), h as usize) {
+        let k = h as usize;
+        thread::spawn(move || {
+            // SAFETY: COM is initialised for this thread alone; the window handle is only asked about.
+            let relaunch = unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                relaunch_of(k as HWND)
+            };
+            let mut g = PROPS.lock().unwrap();
+            let m = g.get_or_insert_with(HashMap::new);
+            let reads = m.get(&k).filter(|e| e.pid == pid && e.born == born).map_or(0, |e| e.reads.saturating_add(1));
+            m.insert(k, Asked { pid, born, when: unsafe { now_ms() }, reads, relaunch });
+            drop(g);
+            end_read(&mut PENDING.lock().unwrap(), k);
+        });
+    }
+    cur.unwrap_or((None, 0))
+}
+
+/// The app of window `h` read afresh, with the arguments of its process: for pinning it (the pin keeps what is safe of them).
 pub(crate) unsafe fn fresh(h: HWND) -> Rc<Resolved> {
     let k = known();
     let empty = Known::default();
-    Rc::new(resolve(&window_facts(h, &win_aumid(h), true), k.as_deref().unwrap_or(&empty), &product_of))
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    let relaunch = props_for(h, pid, created(pid).unwrap_or(0)).0;
+    Rc::new(resolve(&window_facts(h, &win_aumid(h), true, relaunch), k.as_deref().unwrap_or(&empty), &ident_of))
 }
 
-/// What was answered for a window: its process, when, how many times it was asked, the answer.
-type Seen = (u32, u64, u8, Rc<Resolved>);
+/// What was answered for a window: its process (number and start time), when, how many times it was asked, the properties it had then,
+/// the answer.
+struct Seen {
+    pid: u32,
+    born: u64,
+    when: u64,
+    reads: u8,
+    stamp: u64,
+    answer: Rc<Resolved>,
+}
+
+impl Seen {
+    /// The answer still stands: the same process, the same properties, and not too old.
+    fn usable(&self, pid: u32, born: u64, stamp: u64, now: u64) -> bool {
+        self.pid == pid && self.born == born && self.stamp == stamp && now.saturating_sub(self.when) < meta_ttl(self.reads)
+    }
+}
 
 thread_local! {
     // by hwnd, on the same cadence as the AppUserModelID in refresh.rs
     static SEEN: RefCell<HashMap<usize, Seen>> = RefCell::new(HashMap::new());
 }
 
+/// Forgets the windows that are gone (what is known of the others stays).
+pub(crate) fn forget_gone(live: &[HWND]) {
+    SEEN.with_borrow_mut(|m| m.retain(|k, _| live.iter().any(|&h| h as usize == *k)));
+    if let Some(m) = PROPS.lock().unwrap().as_mut() {
+        m.retain(|k, _| live.iter().any(|&h| h as usize == *k));
+    }
+}
+
 /// The app of window `h` (`aumid` is its AppUserModelID, which the caller has at hand). Kept for a while like the rest of what is read
-/// of a window; before the shortcuts are known the answer is asked again soon.
+/// of a window, and read again when its properties arrive; before the shortcuts are known the answer is asked again soon.
 pub(crate) unsafe fn of(h: HWND, aumid: &str) -> Rc<Resolved> {
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
-    let now = now_ms();
-    if let Some(r) = SEEN.with_borrow(|m| m.get(&(h as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < meta_ttl(e.2)).map(|e| e.3.clone())) {
+    let (now, born) = (now_ms(), created(pid).unwrap_or(0));
+    let (relaunch, stamp) = props_for(h, pid, born);
+    if let Some(r) = SEEN.with_borrow(|m| m.get(&(h as usize)).filter(|e| e.usable(pid, born, stamp, now)).map(|e| e.answer.clone())) {
         return r;
     }
     let k = known();
     let empty = Known::default();
-    let mut f = window_facts(h, aumid, false);
-    if k.as_deref().is_some_and(|k| needs_args(&f, k)) && !f.chain.is_empty() {
+    let mut f = window_facts(h, aumid, false, relaunch);
+    if k.as_deref().is_some_and(|k| needs_args(&f, k, &ident_of)) && !f.chain.is_empty() {
         f.chain[0].args = args_of_pid(pid);
     }
-    let r = Rc::new(resolve(&f, k.as_deref().unwrap_or(&empty), &product_of));
+    let r = Rc::new(resolve(&f, k.as_deref().unwrap_or(&empty), &ident_of));
     SEEN.with_borrow_mut(|m| {
-        let reads = m.get(&(h as usize)).filter(|e| e.0 == pid).map_or(0, |e| e.2.saturating_add(1));
-        if m.len() > 512 {
-            m.clear(); // closed windows never leave on their own
-        }
+        let reads = m.get(&(h as usize)).filter(|e| e.pid == pid && e.born == born).map_or(0, |e| e.reads.saturating_add(1));
         // no shortcuts yet: look again in a moment (the stamp is set back so it is stale after 0.5 s)
         let when = if k.is_some() { now } else { now.saturating_sub(meta_ttl(reads).saturating_sub(500)) };
-        m.insert(h as usize, (pid, when, reads, r.clone()));
+        m.insert(h as usize, Seen { pid, born, when, reads, stamp, answer: r.clone() });
     });
     r
 }
@@ -560,12 +780,15 @@ mod tests {
     fn win(chain: Vec<Proc>) -> Window {
         Window { chain, ..Window::default() }
     }
-    fn product(exe: &str) -> String {
+    fn product(exe: &str) -> Ident {
+        let id = |p: &str, c: &str| Ident { product: p.into(), company: c.into() };
         match file_of(exe) {
-            "steam.exe" => "Steam".into(),
-            "spotify.exe" => "Spotify".into(),
-            "notepad.exe" => "Microsoft® Windows® Operating System".into(),
-            _ => String::new(),
+            "steam.exe" => id("Steam", "Valve Corporation"),
+            "steamwebhelper.exe" => id("Steam Client WebHelper", "Valve Corporation"),
+            "game.exe" => id("Cardinal", "Relic Entertainment"),
+            "spotify.exe" => id("Spotify", "Spotify AB"),
+            "notepad.exe" => id("Microsoft® Windows® Operating System", "Microsoft Corporation"),
+            _ => Ident::default(),
         }
     }
     fn known(links: Vec<Link>) -> Known {
@@ -596,9 +819,15 @@ mod tests {
         // with the updater as the parent it is the ancestor's shortcut
         let r = resolve(&win(vec![p(app, None), p(up, None)]), &k, &product);
         assert_eq!((r.name.as_str(), r.via), ("Discord", Via::Shortcut));
-        // a shortcut next to it that is not its own (another app's updater, named another exe) is no one's
+        // a shortcut next to it that does not start it (another app's updater, a Help of the vendor's) is no one's, alone or not
         let k = known(vec![link("Other", r"c:\users\a\appdata\local\discord\update.exe", "--processStart Other.exe"), link("Help", r"c:\users\a\appdata\local\discord\help.exe", "")]);
         assert_eq!(resolve(&win(vec![p(app, None)]), &k, &product).via, Via::Own, "two near ones and none its own");
+        let k = known(vec![link("Foo Help", r"c:\apps\foo\help.exe", "")]);
+        let r = resolve(&win(vec![p(r"c:\apps\foo\foo.exe", None)]), &k, &product);
+        assert_eq!((r.name.as_str(), r.via), ("Foo", Via::Own), "the vendor's only shortcut beside the exe does not rename it");
+        // one that says it is the same program (the same company, a product named alike) is
+        let k = known(vec![link("Steam", STEAM, "")]);
+        assert_eq!(resolve(&win(vec![p(r"c:\program files (x86)\steam\bin\steamwebhelper.exe", None)]), &k, &product).via, Via::Shortcut);
     }
 
     #[test]
@@ -608,9 +837,10 @@ mod tests {
         assert_eq!((r.name.as_str(), r.via, r.exe.as_str(), r.launch.clone()), ("Spotify", Via::Own, exe, Launch::Exe { exe: exe.into(), args: String::new() }));
         let r = resolve(&win(vec![p(exe, None)]), &known(vec![link("Spotify Premium", exe, "")]), &product);
         assert_eq!((r.name.as_str(), r.via), ("Spotify Premium", Via::Shortcut));
-        // the arguments the process has are kept when there is no shortcut
-        let r = resolve(&win(vec![p(exe, Some("--profile x"))]), &known(vec![]), &product);
-        assert_eq!(r.launch, Launch::Exe { exe: exe.into(), args: "--profile x".into() });
+        // of the arguments the process has, a pin keeps only the safe ones
+        let r = resolve(&win(vec![p(exe, Some("--profile x --profile-directory=Work --auth=zzz"))]), &known(vec![]), &product);
+        assert_eq!(r.launch, Launch::Exe { exe: exe.into(), args: "--profile-directory=Work".into() });
+        assert_eq!(resolve(&win(vec![p(exe, Some("--profile x"))]), &known(vec![]), &product).args, "");
     }
 
     #[test]
@@ -618,12 +848,28 @@ mod tests {
         let mut w = win(vec![p(r"c:\x\helper.exe", None)]);
         w.relaunch = Some(Relaunch { command: "\"C:\\X\\Real App.exe\" --room 4".into(), name: "Real".into(), icon: r"C:\X\real.ico,0".into() });
         let r = resolve(&w, &known(vec![link("Helper", r"c:\x\helper.exe", "")]), &product);
-        assert_eq!((r.name.as_str(), r.via, r.exe.as_str(), r.args.as_str(), r.icon_from.as_str()), ("Real", Via::Relaunch, r"c:\x\real app.exe", "--room 4", r"c:\x\real.ico"));
-        assert_eq!(r.launch, Launch::Exe { exe: r"c:\x\real app.exe".into(), args: "--room 4".into() });
+        assert_eq!((r.name.as_str(), r.via, r.exe.as_str(), r.icon_from.as_str()), ("Real", Via::Relaunch, r"c:\x\real app.exe", r"c:\x\real.ico"));
+        // what the window wrote (--room 4) is not written into a pin that lasts: no shortcut of the exe has it, it is no profile switch
+        assert_eq!((r.args.as_str(), r.launch.clone()), ("", Launch::Exe { exe: r"c:\x\real app.exe".into(), args: String::new() }));
         // without a display name: the exe's; an icon of another index is not asked for
         w.relaunch = Some(Relaunch { command: r"c:\x\real.exe".into(), name: String::new(), icon: r"c:\x\real.dll,3".into() });
         let r = resolve(&w, &known(vec![]), &product);
         assert_eq!((r.name.as_str(), r.icon_from.as_str()), ("Real", r"c:\x\real.exe"));
+        // an installed shortcut of the exe that starts it the same way is the pin (Steam: its name, its icon, nothing else to trust)
+        w.relaunch = Some(Relaunch { command: format!("\"{STEAM}\" -token abc123"), name: "Steam".into(), icon: String::new() });
+        let k = known(vec![link("Steam", STEAM, ""), link("Steam Beta", STEAM, "-beta")]);
+        let r = resolve(&w, &k, &product);
+        assert_eq!((r.via, r.launch.clone(), r.name.as_str()), (Via::Relaunch, Launch::Lnk(r"c:\sm\Steam.lnk".into()), "Steam"), "the token is dropped, so the plain shortcut is the same start");
+        // a switch an installed shortcut has is kept, and the shortcut that has it is the pin
+        w.relaunch = Some(Relaunch { command: format!("\"{STEAM}\" -beta -token abc123"), name: String::new(), icon: String::new() });
+        assert_eq!(resolve(&w, &k, &product).launch, Launch::Lnk(r"c:\sm\Steam Beta.lnk".into()));
+        // a browser: the profile and the web app are kept, the rest of the line is not; the default profile is the plain shortcut
+        let chrome = r"c:\program files\chrome\chrome.exe";
+        let k = known(vec![link("Chrome", chrome, "")]);
+        w.relaunch = Some(Relaunch { command: format!("\"{chrome}\" --profile-directory=Default --session-id=77"), name: "Chrome".into(), icon: String::new() });
+        assert_eq!(resolve(&w, &k, &product).launch, Launch::Lnk(r"c:\sm\Chrome.lnk".into()));
+        w.relaunch = Some(Relaunch { command: format!("\"{chrome}\" --profile-directory=\"Profile 2\" --app-id=abc --user-data-dir=c:\\p --session-id=77"), name: "Chrome".into(), icon: String::new() });
+        assert_eq!(resolve(&w, &k, &product).launch, Launch::Exe { exe: chrome.into(), args: "--profile-directory=\"Profile 2\" --app-id=abc".into() });
         // a command that is no exe is not one
         w.relaunch = Some(Relaunch { command: "cmd /c start x".into(), ..Relaunch::default() });
         assert_eq!(resolve(&w, &known(vec![]), &product).via, Via::Own);
@@ -677,11 +923,11 @@ mod tests {
         let two = known(vec![link("Chrome", chrome, ""), link("Chrome Work", chrome, "--profile-directory=Work")]);
         let one = known(vec![link("Chrome", chrome, "")]);
         let w = win(vec![p(chrome, None)]);
-        assert!(needs_args(&w, &two), "two shortcuts to one exe");
-        assert!(!needs_args(&w, &one) && !needs_args(&w, &known(vec![])), "one or none: nothing to tell apart");
+        assert!(needs_args(&w, &two, &product), "two shortcuts to one exe");
+        assert!(!needs_args(&w, &one, &product) && !needs_args(&w, &known(vec![]), &product), "one or none: nothing to tell apart");
         let java = r"c:\program files\java\bin\javaw.exe";
-        assert!(needs_args(&win(vec![p(java, None)]), &known(vec![link("App", java, "-jar a.jar")])), "a host's shortcut is its own by its arguments");
-        assert!(!needs_args(&win(vec![p(java, None)]), &known(vec![])));
+        assert!(needs_args(&win(vec![p(java, None)]), &known(vec![link("App", java, "-jar a.jar")]), &product), "a host's shortcut is its own by its arguments");
+        assert!(!needs_args(&win(vec![p(java, None)]), &known(vec![]), &product));
     }
 
     #[test]
@@ -717,6 +963,78 @@ mod tests {
         assert_eq!(icon_file(r"c:\a.dll,-12"), None);
     }
 
+    #[test]
+    fn a_game_that_steam_started_is_not_steam_but_steams_helper_is() {
+        let game = r"c:\program files (x86)\steam\steamapps\common\game\game.exe";
+        let k = known(vec![link("Steam", STEAM, "")]);
+        // the game says it is another product by another company
+        let r = resolve(&win(vec![p(game, None), p(STEAM, None)]), &k, &product);
+        assert_eq!((r.name.as_str(), r.via), ("Game", Via::Own));
+        // and one that says nothing is not a helper: three folders away, through steamapps
+        let silent = |_: &str| Ident::default();
+        let r = resolve(&win(vec![p(game, None), p(STEAM, None)]), &k, &silent);
+        assert_eq!(r.via, Via::Own);
+        assert!(!helper_of(game, STEAM, &silent));
+        assert!(helper_of(HELPER, STEAM, &product), "the helper's resource names the same company and a product that begins with Steam's");
+        // no resource on either side: a helper one folder away is a helper, a program of another company never is
+        assert!(helper_of(r"c:\apps\foo\bin\helper.exe", r"c:\apps\foo\foo.exe", &silent));
+        assert!(!helper_of(r"c:\apps\foo\games\x.exe", r"c:\apps\foo\foo.exe", &silent), "a content folder between");
+        assert!(!helper_of(r"c:\apps\foo\a\b\x.exe", r"c:\apps\foo\foo.exe", &silent), "two folders away");
+        let other = |e: &str| if e.ends_with("x.exe") { Ident { product: "Steam Tool".into(), company: "Someone Else".into() } } else { product(e) };
+        assert!(!helper_of(r"c:\program files (x86)\steam\x.exe", STEAM, &other), "a product named alike by another company");
+    }
+
+    #[test]
+    fn two_java_apps_under_one_javaw_are_two_buttons_and_start_with_their_own_arguments() {
+        let java = r"c:\program files\java\bin\javaw.exe";
+        let k = known(vec![link("App A", java, "-jar c:\\a\\a.jar"), link("App B", java, "-jar c:\\b\\b.jar")]);
+        let of = |args: &str| resolve(&win(vec![p(java, Some(args))]), &k, &product);
+        let (a, b) = (of("-jar c:\\a\\a.jar"), of("-jar c:\\b\\b.jar"));
+        assert_eq!((a.name.as_str(), b.name.as_str()), ("App A", "App B"));
+        assert_ne!(a.group(), b.group());
+        assert_eq!(a.group(), of("-jar c:\\a\\a.jar").group());
+        // an ordinary exe is one group, whatever shortcut found it
+        let plain = resolve(&win(vec![p(STEAM, None)]), &known(vec![link("Steam", STEAM, "")]), &product);
+        assert_eq!(plain.group(), format!("{STEAM}|"));
+    }
+
+    #[test]
+    fn the_arguments_a_pin_keeps_are_the_shortcuts_and_the_profile_switches() {
+        let chrome = r"c:\c\chrome.exe";
+        let links = [link("Chrome Work", chrome, "--profile-directory=\"Work\" --flag")];
+        let keep = |a: &str| safe_args(a, &links, chrome);
+        assert_eq!(keep("--profile-directory=\"Work\" --flag --token=1"), "--profile-directory=\"Work\" --flag");
+        assert_eq!(keep("--PROFILE-DIRECTORY=x --app-id=zz"), "--PROFILE-DIRECTORY=x --app-id=zz");
+        assert_eq!(keep("--user-data-dir=c:\\x --session=5 -jar a.jar"), "");
+        assert_eq!(safe_args("--flag", &links, r"c:\other.exe"), "", "another exe's shortcut says nothing");
+        assert_eq!(args_vec("-jar \"c:\\a b\\x.jar\" --k=\"v w\""), ["-jar", "c:\\a b\\x.jar", "--k=v w"]);
+        assert!(same_args("", "--profile-directory=Default") && same_args("-A  b", "-a b") && !same_args("", "--x"));
+    }
+
+    #[test]
+    fn a_read_of_a_windows_properties_is_never_begun_twice_and_is_due_when_it_should_be() {
+        let mut out = Vec::new();
+        assert!(begin_read(&mut out, 7) && !begin_read(&mut out, 7), "one at a time for a window");
+        assert!(begin_read(&mut out, 8), "another window has its own");
+        end_read(&mut out, 7);
+        assert!(begin_read(&mut out, 7));
+        // never read: due; read and found: not for 30 s; read and empty: once more after 4 s, then like the rest
+        assert!(props_due(None, 0));
+        assert!(!props_due(Some((1000, 0, true)), 1000 + 29_000) && props_due(Some((1000, 0, true)), 1000 + 31_000));
+        assert!(!props_due(Some((1000, 0, false)), 1000 + 3000) && props_due(Some((1000, 0, false)), 1000 + 5000));
+        assert!(!props_due(Some((1000, 2, false)), 1000 + 5000), "asked twice: the app has nothing to say");
+    }
+
+    #[test]
+    fn an_answer_stands_for_the_same_process_with_the_same_properties_and_not_for_a_reused_window() {
+        let seen = Seen { pid: 10, born: 500, when: 1000, reads: 0, stamp: 0, answer: Rc::new(resolve(&win(vec![p(STEAM, None)]), &known(vec![]), &product)) };
+        assert!(seen.usable(10, 500, 0, 1000 + 3000));
+        assert!(!seen.usable(10, 500, 0, 1000 + 4000), "old");
+        assert!(!seen.usable(11, 500, 0, 1000), "another process under the window's handle");
+        assert!(!seen.usable(10, 777, 0, 1000), "the same number, started later: a reused process id");
+        assert!(!seen.usable(10, 500, 9, 1000), "the properties arrived since");
+    }
+
     /// Read-only: every top-level window of this machine, with the app it resolves to.
     #[test]
     #[ignore = "reads this machine's windows"]
@@ -731,8 +1049,8 @@ mod tests {
             let mut lines = Vec::new();
             for w in wins {
                 let aumid = win_aumid(w);
-                let f = window_facts(w, &aumid, true);
-                let r = resolve(&f, &k, &product_of);
+                let f = window_facts(w, &aumid, true, relaunch_of(w));
+                let r = resolve(&f, &k, &ident_of);
                 let own = f.chain.first().map(|c| c.exe.as_str()).unwrap_or("?");
                 let parents: Vec<&str> = f.chain.iter().skip(1).map(|c| file_of(&c.exe)).collect();
                 let how = match &r.launch {

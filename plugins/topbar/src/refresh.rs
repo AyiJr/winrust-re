@@ -47,18 +47,28 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
 /// The pin a window belongs to, by the exes it may be known by (the app's, then its own): pins of one exe (two browser profiles,
 /// #132) tell their windows apart by AppUserModelID `id`; a pin or window without one takes any window of its exe.
 pub(crate) fn pin_of_window(p: &[Pin], exes: &[&str], id: &str) -> Option<usize> {
+    // the window's own app id is the surest word: the pin that has exactly it, whatever its exe (a Store window finds the Store pin, not
+    // the pin of ApplicationFrameHost.exe)
+    if !id.is_empty()
+        && let Some(i) = (0..p.len()).find(|&i| p[i].aumid == id)
+    {
+        return Some(i);
+    }
     exes.iter().find_map(|exe| {
         let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == *exe).collect();
         if mine.is_empty() {
             return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, exe, id));
         }
-        mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
+        // a pin with no id takes a window with none; a window that has one belongs to the pin of that id, not to the pin of a host exe
+        // (ApplicationFrameHost.exe, javaw.exe) that says nothing
+        mine.iter().copied().find(|&i| id.is_empty() || (p[i].aumid.is_empty() && !is_host(exe)))
     })
 }
 
 pub(crate) fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
+    appid::forget_gone(&wins);
     let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut() }];
     PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut() })));
     let mut loose: Vec<HWND> = Vec::new();
@@ -131,7 +141,8 @@ pub(crate) unsafe fn win_meta(w: HWND) -> (String, HICON) {
     if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < meta_ttl(e.4)).map(|e| (e.2.clone(), e.3))) {
         return v;
     }
-    let v = (win_aumid(w), win_icon(w));
+    let aumid = win_aumid(w);
+    let v = (aumid.clone(), win_icon(w, &aumid));
     META.with_borrow_mut(|m| {
         let reads = m.get(&(w as usize)).filter(|e| e.0 == pid).map_or(0, |e| e.4.saturating_add(1));
         if m.len() > 512 {
@@ -288,5 +299,22 @@ mod tests {
         // two profiles of one browser: the window's own id tells them apart
         let two = [pin(r"c:\b\brave.exe", "", "brave.a"), pin(r"c:\b\brave.exe", "", "brave.b")];
         assert_eq!(pin_of_window(&two, &[r"c:\b\brave.exe"], "brave.b"), Some(1));
+    }
+
+    #[test]
+    fn a_window_finds_the_pin_with_its_exact_app_id_before_any_pin_that_says_nothing() {
+        use super::pin_of_window;
+        let afh = r"c:\windows\system32\applicationframehost.exe";
+        // a Store window: the Store pin, whichever stands first, and never the pin of the frame host that has no id
+        let pins = [pin(afh, "", ""), pin("", "", "calc!app")];
+        assert_eq!(pin_of_window(&pins, &[afh], "calc!app"), Some(1));
+        assert_eq!(pin_of_window(&pins[..1], &[afh], "calc!app"), None, "a host's pin is no pin of its apps' windows");
+        assert_eq!(pin_of_window(&pins[..1], &[afh], ""), Some(0), "a window with no id still takes it");
+        // two browser profiles, the one that was just pinned from a shortcut first with no id: the window's own id decides
+        let brave = r"c:\b\brave.exe";
+        let two = [pin(brave, "", ""), pin(brave, "", "brave.b")];
+        assert_eq!(pin_of_window(&two, &[brave], "brave.b"), Some(1));
+        assert_eq!(pin_of_window(&two, &[brave], "brave.zzz"), Some(0), "an id no pin has: the pin that says none");
+        assert_eq!(pin_of_window(&two, &[brave], ""), Some(0));
     }
 }
