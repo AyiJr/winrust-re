@@ -181,7 +181,13 @@ pub(crate) fn rows_of(dir: &Path) -> Option<Vec<Row>> {
     }
     sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
     add_headers(&mut rows);
+    if desk() { bin_first(&mut rows); }
     Some(rows)
+}
+
+/// The desktop shows the Recycle Bin as Explorer's does, first, whatever the order: a row called by its shell address.
+pub(crate) fn bin_first(rows: &mut Vec<Row>) {
+    rows.insert(0, Row { name: recycle::NAME.into(), dir: false, size: 0, time: 0, icon: -1, hdr: false });
 }
 
 /// Bytes under `p`, not following junctions or symlinks (they point elsewhere, often back up the tree); stops when `stale`.
@@ -268,6 +274,15 @@ mod tests {
         assert_eq!(size_text(2048), "2 KB");
         assert_eq!(size_text(5 << 20), "5.0 MB");
         assert_eq!(size_text(3 << 30), "3.00 GB");
+    }
+
+    #[test]
+    fn the_desktops_recycle_bin_is_its_first_row_whatever_the_sort_and_no_file() {
+        let mut v = vec![r("1.txt", false, 1, 1), r("A", true, 0, 2)];
+        sort_rows(&mut v, 0, true);
+        bin_first(&mut v);
+        assert_eq!(names(&v), [recycle::NAME, "A", "1.txt"]);
+        assert!(!v[0].dir && !v[0].hdr && v[0].size == 0);
     }
 
     #[test]

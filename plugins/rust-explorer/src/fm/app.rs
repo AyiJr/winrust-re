@@ -17,8 +17,8 @@ use winrust_ui::{
 };
 
 use super::{
-    backend::Do,
-    live::{MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NEWTAB, MSG_OPEN, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
+    backend::{BinDone, Do},
+    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NEWTAB, MSG_OPEN, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
     model::*,
 };
 
@@ -70,13 +70,13 @@ impl Fm {
                     self.rename_begin(i, cx);
                 }
             }
-            VK_DELETE => self.delete(),
+            VK_DELETE => self.delete_or_purge(cx),
             VK_F5 => self.reload(cx),
             VK_F4 => self.addr_begin(cx),
             VK_ESCAPE => {
                 if self.be.busy() {
                     self.be.run(self.hwnd, Do::JobCancel);
-                } else if self.searching() {
+                } else if self.searching() || self.bin_filtering() {
                     self.clear_search(cx);
                 } else {
                     self.list.sel.clear();
@@ -85,7 +85,7 @@ impl Fm {
             VK_SPACE if !ctrl => {
                 // a quick look at the picked file; with nothing to open the preview pane is shown or hidden
                 self.skip_space = true;
-                match self.one().filter(|&i| !self.rows[i].dir && !self.at_pc()) {
+                match self.one().filter(|&i| !self.rows[i].dir && !self.virtual_dir()) {
                     Some(i) => self.be.run(self.hwnd, Do::Open(self.row_path(i))),
                     None => self.toggle_pv(cx),
                 }
@@ -143,7 +143,10 @@ impl Fm {
                 field::text(&mut self.addr, s, now);
                 self.addr_bad = false;
             }
-            Some(ID_SEARCH) => field::text(&mut self.srch, s, now),
+            Some(ID_SEARCH) => {
+                field::text(&mut self.srch, s, now);
+                self.bin_follow_box(cx);
+            }
             Some(ID_REN) => {
                 if let Some(r) = self.ren.as_mut() {
                     field::text(&mut r.field, s, now);
@@ -200,7 +203,7 @@ impl Fm {
         if let Some((_, i)) = self.geo.rows.iter().find(|(r, i)| r.contains(x, y) && self.rows.get(*i).is_some_and(|r| r.dir)) {
             return Some(DropAt::Row(*i, self.row_path(*i)));
         }
-        if self.geo.content.contains(x, y) && !self.at_pc() && !self.in_zip() && !self.searching() {
+        if self.geo.content.contains(x, y) && !self.virtual_dir() && !self.in_zip() && !self.searching() {
             return Some(DropAt::Here);
         }
         None
@@ -241,7 +244,7 @@ impl App for Fm {
         self.hwnd = hwnd;
         self.be.run(hwnd, Do::Start);
         // the folder was listed before the window was there: it is watched for the window now
-        if !self.at_pc() && !self.searching() {
+        if !self.virtual_dir() && !self.searching() {
             self.be.run(hwnd, Do::Navigated(self.dir.clone()));
         }
     }
@@ -315,6 +318,7 @@ impl App for Fm {
         } else if self.tab_drag.is_some() {
             self.drag_tab(x);
         } else if let (Some((i, px, py)), false) = (self.press, self.dragging)
+            && !self.at_bin() // what is in the bin is not dragged out (it is put back with Restore)
             && row_of(ID_LIST, id) == Some(i)
             && winrust_ui::widgets::list_model::drag_threshold(x - px, y - py)
         {
@@ -383,6 +387,7 @@ impl App for Fm {
                     self.item_menu_own(Some((420.0, 300.0)), cx);
                 }
                 Hook::FolderMenu => self.open_folder_menu_at_pointer(640.0, 520.0, cx),
+                Hook::EmptyAsk => self.bin_empty_ask(cx),
                 Hook::None => {}
             },
             ID_BACK => self.back(cx),
@@ -421,6 +426,9 @@ impl App for Fm {
             ID_PC => {
                 if b == Button::Middle { self.tab_open(pc_dir(), cx) } else { self.go(pc_dir(), cx) }
             }
+            ID_BIN => {
+                if b == Button::Middle { self.tab_open(bin_dir(), cx) } else { self.go(bin_dir(), cx) }
+            }
             i if (ID_PLACE..ID_PLACE + 90).contains(&i) => {
                 let k = (i - ID_PLACE) as usize;
                 if let Some(p) = self.place(k).map(|p| p.path.clone()) {
@@ -446,7 +454,10 @@ impl App for Fm {
             }
             ID_JOB_CANCEL => self.be.run(self.hwnd, Do::JobCancel),
             ID_PV_OPEN => {
-                if let Some(i) = self.one() {
+                if self.at_bin() {
+                    // the preview's button of an item in the bin puts it back
+                    self.bin_restore(false);
+                } else if let Some(i) = self.one() {
                     self.open_row(i, false, cx);
                 }
             }
@@ -456,7 +467,7 @@ impl App for Fm {
                 }
             }
             ID_EMPTY_BTN => {
-                if self.searching() { self.clear_search(cx) } else { self.new_entry(true, cx) }
+                if self.searching() || self.bin_filtering() { self.clear_search(cx) } else { self.new_entry(true, cx) }
             }
             ID_LIST | ID_CONTENT | ID_PV_BODY => {
                 if b == Button::Right {
@@ -533,8 +544,9 @@ impl App for Fm {
                         if q.trim().is_empty() { self.clear_search(cx) } else { self.run_search(&q, cx) }
                         cx.focus(ID_LIST);
                     }
+                    Ev::Edited => self.bin_follow_box(cx),
                     Ev::Esc => {
-                        if self.srch.text.is_empty() && !self.searching() {
+                        if self.srch.text.is_empty() && !self.searching() && !self.bin_filtering() {
                             cx.focus(ID_LIST);
                         } else {
                             self.clear_search(cx);
@@ -589,6 +601,7 @@ impl App for Fm {
             TAG_FOLDER => self.folder_command(choice, cx),
             TAG_ITEM => self.item_command(choice, cx),
             TAG_PLACE => self.place_command(choice, cx),
+            TAG_BIN_PURGE | TAG_BIN_EMPTY => self.bin_dialog(tag, choice),
             _ => {}
         }
         if choice == TOAST_UNDO as usize {
@@ -662,6 +675,11 @@ impl App for Fm {
                 {
                     r.size = n;
                 }
+            }
+            MSG_BIN_DONE => {
+                // SAFETY: `wp` is the `Box<BinDone>` the bin's worker posted for this window, taken back exactly once.
+                let d = unsafe { *Box::from_raw(wp as *mut BinDone) };
+                self.bin_done(&d, cx);
             }
             MSG_TICK => self.job = self.be.job(),
             MSG_RELOAD | MSG_DONE => {

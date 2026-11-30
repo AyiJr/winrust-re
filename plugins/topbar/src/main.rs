@@ -23,6 +23,7 @@ mod snip;
 mod hist;
 mod fly;
 mod apps;
+mod uninstall;
 mod tabs;
 mod start_demo;
 mod audio;

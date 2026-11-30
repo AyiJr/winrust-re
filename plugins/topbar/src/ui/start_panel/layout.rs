@@ -370,10 +370,12 @@ impl StartPanel {
     /// The rows of the open menu, each with its box.
     pub(super) fn menu_rows(&self) -> Vec<(usize, Rect)> {
         let Some(m) = &self.menu else { return Vec::new() };
-        let b = self.menu_rect(m);
+        Self::rows_in(self.menu_rect(m), &m.rows)
+    }
+
+    fn rows_in(b: Rect, rows: &[MenuRow]) -> Vec<(usize, Rect)> {
         let mut y = b.y + 6.0;
-        m.rows
-            .iter()
+        rows.iter()
             .enumerate()
             .map(|(i, r)| {
                 let rect = Rect::new(b.x + 6.0, y, b.w - 12.0, r.height());
@@ -381,6 +383,29 @@ impl StartPanel {
                 (i, rect)
             })
             .collect()
+    }
+
+    /// The open submenu's box: beside the menu (on its other side when there is no room), its first row level with the row that
+    /// opened it.
+    pub(super) fn sub_rect(&self) -> Option<Rect> {
+        let m = self.menu.as_ref()?;
+        let (of, rows) = m.sub.as_ref()?;
+        let b = self.menu_rect(m);
+        let at = m.rows.iter().position(|r| matches!(r, MenuRow::Sub { of: o, .. } if o == of))?;
+        let top = self.menu_rows().get(at)?.1.y - 6.0;
+        let h = 12.0 + rows.iter().map(MenuRow::height).sum::<f32>();
+        let a = self.lay.area;
+        let x = if b.x + b.w + MENU_W - 4.0 <= a.x + a.w - 8.0 { b.x + b.w - 4.0 } else { b.x - MENU_W + 4.0 };
+        let y = top.min(a.y + a.h - h - 8.0).max(a.y + 8.0);
+        Some(Rect::new(x.round(), y.round(), MENU_W, h))
+    }
+
+    /// The rows of the open submenu, each with its box.
+    pub(super) fn sub_rows(&self) -> Vec<(usize, Rect)> {
+        match (self.sub_rect(), self.menu.as_ref().and_then(|m| m.sub.as_ref())) {
+            (Some(b), Some((_, rows))) => Self::rows_in(b, rows),
+            _ => Vec::new(),
+        }
     }
 
     /// What the pointer would drop the dragged app on.

@@ -135,7 +135,7 @@ pub trait Os {
 
     // ---- apps, update
     fn programs(&self) -> Vec<ext::App>;
-    fn uninstall(&self, cmd: &str) -> bool;
+    fn uninstall(&self, program: &ext::App) -> bool;
     fn wu_state(&self) -> wu::State;
     fn wu_extra(&self) -> WuExtra;
     /// Restarts the PC now (the user confirmed); false when Windows refused.
@@ -478,8 +478,8 @@ impl Os for Live {
     fn programs(&self) -> Vec<ext::App> {
         ext::programs()
     }
-    fn uninstall(&self, cmd: &str) -> bool {
-        ext::uninstall(cmd)
+    fn uninstall(&self, program: &ext::App) -> bool {
+        ext::uninstall(program)
     }
     fn wu_state(&self) -> wu::State {
         wu::state()

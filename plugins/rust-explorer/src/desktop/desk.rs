@@ -265,9 +265,11 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
     ht.pt = pt;
     let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
     if tgt >= 0 && !sel.contains(&(tgt as usize)) {
-        let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir).map(|r| st.dir.join(&r.name)));
-        if let Some(t) = target {
-            let _ = sh::fileop(h as _, sh::Op::Move, &paths, &t);
+        let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir || r.name == recycle::NAME).map(|r| row_path(&st.dir, &r.name)));
+        let paths = without_bin(&paths); // the Recycle Bin itself goes nowhere but along with the pointer
+        if let (Some(t), false) = (target, paths.is_empty()) {
+            // onto the Recycle Bin: into the bin; onto a folder: into the folder
+            let _ = sh::fileop(h as _, if recycle::is_bin(&t) { sh::Op::Delete } else { sh::Op::Move }, &paths, &t);
             let _ = dir;
             unsafe { PostMessageW(h, WM_APP, 0, 0) }; // reload: the moved icons are gone from here
             return true;

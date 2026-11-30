@@ -16,7 +16,7 @@ use winrust_ui::{
 };
 
 use super::{
-    backend::DriveInfo,
+    backend::{BinItem, DriveInfo},
     look::{self, BAR, BODY, BODY_M, DriveKind, IconKind, SIDE, SMALL, T1, T2, T3, T4, WELL, WIN, accent, ink},
     model::*,
     text,
@@ -42,6 +42,8 @@ const SEARCH_IC: &str = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4";
 const CHEVRON: &str = "M9 6l6 6-6 6";
 const CLOSE_X: &str = "M6 6l12 12M18 6L6 18";
 const PLUS: &str = "M12 5v14M5 12h14";
+/// The Recycle Bin's glyph (the design's `I.bin`).
+const BIN_IC: &str = "M4 7h16M6.5 7l1 13h9l1-13M9 7V4.5h6V7";
 
 /// The sidebar's stroke icon of a place.
 fn place_glyph(k: IconKind) -> &'static str {
@@ -83,10 +85,14 @@ fn plates_icon(c: &mut Canvas<'_>, kind: IconKind, centre: (f32, f32), size: f32
 }
 
 /// An icon of a row from what it is.
-fn row_kind(rows: &[Row], drives: &[DriveInfo], places: &super::backend::Places, dir: &Path, pc: bool, i: usize) -> IconKind {
+fn row_kind(rows: &[Row], drives: &[DriveInfo], bin: &[BinItem], places: &super::backend::Places, dir: &Path, pc: bool, i: usize) -> IconKind {
     let Some(r) = rows.get(i) else { return IconKind::File("") };
     if pc {
         return drives.get(i).map_or(IconKind::Folder(None), |d| IconKind::Drive(d.kind));
+    }
+    // an item of the bin is what it was called when it was deleted
+    if let Some(b) = bin.get(i) {
+        return if b.dir { IconKind::Folder(None) } else { IconKind::File(look::ext_of(&b.name())) };
     }
     if r.dir {
         let p = dir.join(&r.name);
@@ -390,6 +396,10 @@ impl Fm {
             v.push((self.label_of(&pc_dir()), pc_dir()));
             return v;
         }
+        if self.at_bin() {
+            v.push((self.label_of(&bin_dir()), bin_dir()));
+            return v;
+        }
         let mut acc = std::path::PathBuf::new();
         let mut first = true;
         for comp in self.dir.components() {
@@ -419,9 +429,10 @@ impl Fm {
         c.fill(r, 0.0, SIDE);
         c.fill(Rect::new(r.x + r.w - 1.0, r.y, 1.0, r.h), 0.0, ink(0.05));
         let (np, nd) = (self.places.quick.len(), self.places.drives.len());
-        let content_h = 10.0 + 28.0 + np as f32 * 33.0 + 10.0 + 33.0 + nd as f32 * 54.0 + 10.0;
+        let content_h = 10.0 + 28.0 + np as f32 * 33.0 + 10.0 + 33.0 + nd as f32 * 54.0 + 10.0 + 33.0 + 10.0;
         let mut side = std::mem::take(&mut self.side);
         let pc_cur = self.at_pc() && !self.searching();
+        let bin_cur = self.at_bin();
         let (dir, searching) = (self.dir.clone(), self.searching());
         let hl = self.drop_hl.clone();
         let mut places_geo: Vec<(Rect, std::path::PathBuf)> = Vec::new();
@@ -485,6 +496,14 @@ impl Fm {
                 c.text(&free, Rect::new(track.x + track.w + 8.0, by, fw + 2.0, 14.0), Font::new(11.5, 400).tabular(), look::free_colour(used, T3), Align::End);
                 places_geo.push((b, d.root.clone()));
             }
+            // the Recycle Bin closes the list
+            y += 10.0;
+            let b = Rect::new(x, v.at(y), wd, 32.0);
+            let hot = f.item(ID_BIN, b);
+            f.hand();
+            plate(c, b, bin_cur, hot.hover, false);
+            c.icon(BIN_IC, (b.x + 10.0 + 8.0, b.cy()), 16.0, 1.9, if bin_cur { accent() } else { T3 }, 0.0);
+            c.text_fit(&self.label_of(&bin_dir()), Rect::new(b.x + 36.0, b.y, b.w - 46.0, b.h), BODY_M, if bin_cur { T1 } else { T2 }, Align::Start);
         });
         self.side = side;
         self.geo.places = places_geo;
@@ -563,8 +582,8 @@ impl Fm {
         let mut vis: Vec<(Rect, usize)> = Vec::new();
         let dir = self.dir.clone();
         {
-            let Fm { rows, drives, places, thumbs, ren, .. } = self;
-            let kinds = |i: usize| row_kind(rows, drives, places, &dir, pc, i);
+            let Fm { rows, drives, bin, places, thumbs, ren, .. } = self;
+            let kinds = |i: usize| row_kind(rows, drives, bin, places, &dir, pc, i);
             list_grouped(
                 c,
                 f,
@@ -615,6 +634,8 @@ impl Fm {
                     let name_w = (lay[0].1 - 8.0 - 22.0 - 10.0 - 8.0).max(10.0);
                     let name = if pc {
                         drives.get(i).map_or_else(String::new, |d| d.label.clone())
+                    } else if let Some(b) = bin.get(i) {
+                        b.name()
                     } else if hits {
                         std::path::Path::new(&row.name).file_name().map_or_else(|| row.name.clone(), |n| n.to_string_lossy().into_owned())
                     } else {
@@ -646,12 +667,17 @@ impl Fm {
                         c.fill(track, 2.0, ink(0.10));
                         c.fill(Rect::new(track.x, track.y, track.w * used as f32 / 100.0, 4.0), 2.0, look::bar_colour(used));
                         c.text(&free, Rect::new(track.x + track.w + 10.0, rect.y, fw + 2.0, rect.h), tab, look::free_colour(used, T2), Align::Start);
+                    } else if let Some(b) = bin.get(i) {
+                        // where it was deleted from
+                        c.text_fit(&b.from(), Rect::new(cx1 + 8.0, rect.y, cw1 - 16.0, rect.h), BODY, T3, Align::Start);
                     } else {
                         c.text_fit(&text::date(row.time, clock), Rect::new(cx1 + 8.0, rect.y, cw1 - 16.0, rect.h), tab, T2, Align::Start);
                     }
                     let (cx2, cw2) = (x0 + lay[2].0, lay[2].1);
                     let third = if pc {
                         drives.get(i).map_or_else(String::new, |d| kind_text(d.kind))
+                    } else if bin.get(i).is_some() {
+                        text::date(row.time, clock) // when it was deleted
                     } else if hits {
                         let p = std::path::Path::new(&row.name).parent().map(Path::to_path_buf).unwrap_or_default();
                         let nm = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
@@ -659,7 +685,8 @@ impl Fm {
                     } else {
                         text::kind(&row.name, row.dir)
                     };
-                    c.text_fit(&third, Rect::new(cx2 + 8.0, rect.y, cw2 - 16.0, rect.h), BODY, T3, Align::Start);
+                    let (third_font, third_ink) = if bin.get(i).is_some() { (tab, T2) } else { (BODY, T3) };
+                    c.text_fit(&third, Rect::new(cx2 + 8.0, rect.y, cw2 - 16.0, rect.h), third_font, third_ink, Align::Start);
                     let (cx3, cw3) = (x0 + lay[3].0, lay[3].1);
                     let size = if pc {
                         drives.get(i).map_or_else(String::new, |d| text::gb(d.total))
@@ -694,7 +721,7 @@ impl Fm {
         let mut vis: Vec<(Rect, usize)> = Vec::new();
         let single = list.sel.len() == 1;
         let cols = {
-            let Fm { rows, drives, places, thumbs, ren, .. } = self;
+            let Fm { rows, drives, bin, places, thumbs, ren, .. } = self;
             grid(c, f, ID_LIST, r, &mut list, n, 112.0, 124.0, |c, f, i, rect, st| {
                 let row = &rows[i];
                 vis.push((rect, i));
@@ -709,6 +736,8 @@ impl Fm {
                 let path = dir.join(&row.name);
                 let name = if pc {
                     drives.get(i).map_or_else(String::new, |d| d.label.clone())
+                } else if let Some(b) = bin.get(i) {
+                    b.name()
                 } else if hits {
                     std::path::Path::new(&row.name).file_name().map_or_else(|| row.name.clone(), |n| n.to_string_lossy().into_owned())
                 } else {
@@ -742,7 +771,7 @@ impl Fm {
                     }
                 }
                 if !shown {
-                    look::icon(c, row_kind(rows, drives, places, &dir, pc, i), centre, 56.0, 1.25, true);
+                    look::icon(c, row_kind(rows, drives, bin, places, &dir, pc, i), centre, 56.0, 1.25, true);
                 }
                 let ty = top + pic_h + 8.0;
                 if renaming {
@@ -778,7 +807,21 @@ impl Fm {
     }
 
     fn empty_state(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect) {
-        let (title, sub, btn, kind): (String, String, Option<&str>, IconKind) = if self.searching() {
+        let (title, sub, btn, kind): (String, String, Option<&str>, IconKind) = if self.at_bin() && !self.bin_filtering() {
+            (
+                t!("Корзина пуста", "Recycle Bin is empty", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空").into(),
+                t!("Удалённые файлы появятся здесь и останутся, пока вы не очистите корзину", "Deleted files show up here and stay until you empty it", ja: "削除したファイルはここに表示され、ごみ箱を空にするまで残ります", pt: "Os arquivos excluídos aparecem aqui até você esvaziar a Lixeira", zh: "删除的文件会显示在这里，直到你清空回收站").into(),
+                None,
+                IconKind::Bin,
+            )
+        } else if self.at_bin() {
+            (
+                t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到").into(),
+                tf!("В корзине нет ничего с «{}»", "Nothing in the Recycle Bin matches \u{201C}{}\u{201D}", ja: "ごみ箱に「{}」に一致する項目はありません", pt: "Nada na Lixeira corresponde a \u{201C}{}\u{201D}", zh: "回收站中没有与「{}」匹配的项目", self.bin_filter),
+                Some(t!("Очистить поиск", "Clear search", ja: "検索をクリア", pt: "Limpar pesquisa", zh: "清除搜索")),
+                IconKind::Bin,
+            )
+        } else if self.searching() {
             (
                 t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到").into(),
                 tf!("В «{}» и вложенных папках нет имён с «{}»", "No names in {} and its folders contain \u{201C}{}\u{201D}", ja: "{} とその下に「{}」を含む名前はありません", pt: "Nenhum nome em {} e subpastas contém \u{201C}{}\u{201D}", zh: "{} 及其子文件夹中没有包含「{}」的名称", self.label_of(&self.dir), self.query.clone().unwrap_or_default()),
@@ -853,7 +896,7 @@ impl Fm {
                     let bytes: u64 = self.list.sel.iter().filter_map(|&k| self.rows.get(k)).filter(|x| !x.dir).map(|x| x.size).sum();
                     (tf!("Выбрано: {}", "{} items selected", ja: "{} 個選択", pt: "{} itens selecionados", zh: "已选择 {} 项", self.list.sel.len()), tf!("Всего {}", "{} in total", ja: "合計 {}", pt: "{} no total", zh: "共 {}", crate::size_text(bytes)))
                 } else {
-                    let sub = if !self.rows.is_empty() { t!("Выберите файл, чтобы увидеть его здесь", "Select a file to see it here", ja: "ファイルを選択するとここに表示されます", pt: "Selecione um arquivo para vê-lo aqui", zh: "选择文件即可在此查看").into() } else if self.searching() { String::new() } else { t!("Пустая папка", "Empty folder", ja: "空のフォルダー", pt: "Pasta vazia", zh: "空文件夹").into() };
+                    let sub = if !self.rows.is_empty() { t!("Выберите файл, чтобы увидеть его здесь", "Select a file to see it here", ja: "ファイルを選択するとここに表示されます", pt: "Selecione um arquivo para vê-lo aqui", zh: "选择文件即可在此查看").into() } else if self.searching() || self.at_bin() { String::new() } else { t!("Пустая папка", "Empty folder", ja: "空のフォルダー", pt: "Pasta vazia", zh: "空文件夹").into() };
                     (self.label_of(&self.dir.clone()), sub)
                 };
                 c.text_fit(&t1, Rect::new(full.x + 18.0, r.cy() - 14.0, full.w - 36.0, 20.0), BODY_M, T2, Align::Center);
@@ -869,7 +912,7 @@ impl Fm {
             let path = self.row_path(i);
             let row_dir = self.rows[i].dir;
             let pc = self.at_pc();
-            let kind = row_kind(&self.rows, &self.drives, &self.places, &self.dir, pc, i);
+            let kind = row_kind(&self.rows, &self.drives, &self.bin, &self.places, &self.dir, pc, i);
             let mut shown = false;
             if !pc && !row_dir {
                 if self.thumbs.contains_key(&path) {
@@ -896,7 +939,7 @@ impl Fm {
             let nh = lines as f32 * 19.5;
             c.text_wrapped(&name, Rect::new(x, y, wd, nh), nf, T1, 19.5, 3);
             y += nh + 3.0;
-            let kind_s = if let Some(d) = self.drive(i) { kind_text(d.kind) } else { text::kind(&self.rows[i].name, row_dir) };
+            let kind_s = if let Some(d) = self.drive(i) { kind_text(d.kind) } else if self.at_bin() { text::kind(&name, row_dir) } else { text::kind(&self.rows[i].name, row_dir) };
             c.text_fit(&kind_s, Rect::new(x, y, wd, 16.0), BODY, T3, Align::Start);
             y += 16.0 + 14.0;
             // the facts
@@ -916,7 +959,8 @@ impl Fm {
             f.hand();
             c.transformed(ob.cx(), ob.cy(), 1.0 - 0.03 * hot.press, 0.0, 0.0, |c| {
                 c.fill(ob, 9.0, ink(0.10 + 0.04 * hot.hover));
-                c.text(t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"), ob, BODY_M, T1, Align::Center);
+                let label = if self.at_bin() { t!("Восстановить", "Restore", ja: "元に戻す", pt: "Restaurar", zh: "还原") } else { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开") };
+                c.text(label, ob, BODY_M, T1, Align::Center);
             });
             let mb = Rect::new(ob.x + ob.w + 6.0, y, 32.0, 32.0);
             let mh = f.item(ID_PV_MORE, mb);
@@ -939,6 +983,9 @@ impl Fm {
             v.push((t!("Ёмкость", "Capacity", ja: "容量", pt: "Capacidade", zh: "容量").into(), text::gb(d.total)));
             v.push((t!("Файловая система", "File system", ja: "ファイル システム", pt: "Sistema de arquivos", zh: "文件系统").into(), d.fs));
             return v;
+        }
+        if self.at_bin() {
+            return self.bin_facts(i);
         }
         let (row_dir, size, time, name) = {
             let r = &self.rows[i];

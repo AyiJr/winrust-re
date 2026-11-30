@@ -232,7 +232,7 @@ fn demo_history() -> Vec<wu::Hist> {
 fn app_entry(name: &str, version: &str, publisher: &str) -> ext::App {
     // a size and a day of the demo's own, the same for the same name
     let h: u64 = name.bytes().map(u64::from).sum();
-    ext::App { name: name.into(), version: version.into(), publisher: publisher.into(), uninstall: format!("demo-uninstall {name}"), size_kb: 20_000 + (h % 90) * 13_000, date: Some((2026, 1 + (h % 11) as u32, 1 + (h % 27) as u32)) }
+    ext::App { name: name.into(), version: version.into(), publisher: publisher.into(), uninstall: format!("demo-uninstall {name}"), size_kb: 20_000 + (h % 90) * 13_000, date: Some((2026, 1 + (h % 11) as u32, 1 + (h % 27) as u32)), ..ext::App::default() }
 }
 
 impl Demo {

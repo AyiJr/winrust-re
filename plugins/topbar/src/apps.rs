@@ -177,6 +177,8 @@ pub fn pinned() -> Vec<App> {
     let mut apps = APPS.lock().unwrap();
     pinned
         .iter()
+        // an app that was uninstalled leaves its pin behind: the file is gone, so is the tile (the pin stays for the day it is back)
+        .filter(|p| p.to_lowercase().starts_with("shell:") || std::path::Path::new(p).exists())
         .map(|p| {
             let w = wide(p);
             let i = apps.iter().position(|a| a.1 == w).unwrap_or_else(|| {

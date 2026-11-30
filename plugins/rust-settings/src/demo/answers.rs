@@ -346,8 +346,8 @@ impl Os for Demo {
     fn programs(&self) -> Vec<ext::App> {
         self.with(|s| s.programs.clone())
     }
-    fn uninstall(&self, cmd: &str) -> bool {
-        self.note(format!("uninstall {cmd}"));
+    fn uninstall(&self, program: &ext::App) -> bool {
+        self.note(format!("uninstall {}", program.uninstall));
         true
     }
     fn wu_state(&self) -> wu::State {

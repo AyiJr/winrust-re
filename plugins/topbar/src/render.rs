@@ -313,7 +313,7 @@ pub(crate) unsafe fn render(args: &[String]) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// `topbar --render-panel <file.png> tray|lang|tip|quick|wifi|calendar|start|search|settings[:<page>]|toast|jumplist|preview|taskview|
-/// switcher|menu|power-restart|power-shutdown|power-busy [classic|floating|dock] [bottom|left|right] [scale=1.25] [t=<ms>] [hover=<n>] [n=<icons>] [real] [at=<n>]
+/// switcher|menu|power-restart|power-shutdown|power-busy|remove-ask|remove-working|remove-failed [classic|floating|dock] [bottom|left|right] [scale=1.25] [t=<ms>] [hover=<n>] [n=<icons>] [real] [at=<n>]
 /// [q=<text>] [state=<name>] [builtins] [wins=<n>] [recent] [kind=ctx|clock|winx] [desks=<n>]`
 ///
 /// `quick` shows the list of sound devices after a click on the Sound card's button: `click=23 after=800`. `switcher` takes
@@ -745,6 +745,10 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             Box::new(panel)
         } else if what == "menu" {
             demo_menu(kind, side, (sh as f32 / scale) - 130.0, side == Side::Right)
+        } else if let Some(which) = what.strip_prefix("remove-") {
+            // the question before a Store app is removed (`remove-ask`, `remove-working`, `remove-failed`); nothing is removed
+            let panel = ui::remove_popup::RemovePanel::new("Photo Lab", || std::sync::mpsc::channel().1);
+            Box::new(panel.in_phase(which, "0x80073CFA: Removal failed. Please contact your software vendor."))
         } else if let Some(which) = what.strip_prefix("power-") {
             let kind = if which == "shutdown" { ui::power_popup::Kind::Shutdown } else { ui::power_popup::Kind::Restart };
             let panel = ui::power_popup::PowerPanel::new(kind, |_| {});

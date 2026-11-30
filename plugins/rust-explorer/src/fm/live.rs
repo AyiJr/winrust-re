@@ -24,7 +24,7 @@ use windows_sys::Win32::{
 use winrust_common::{deskmenu, filemenu, t, tf};
 
 use super::{
-    backend::{DriveInfo, Do, Place, Places},
+    backend::{BinOp, DriveInfo, Do, Place, Places},
     look::{DriveKind, IconKind, Special},
 };
 
@@ -43,6 +43,8 @@ pub const MSG_BACK: u32 = WM_APP + 19;
 /// The watcher: `wp` 0 something in the folder changed, 1 the folder is gone.
 pub const MSG_WATCH: u32 = WM_APP + 21;
 pub const MSG_FORWARD: u32 = WM_APP + 20;
+/// The Recycle Bin's worker is done: `wp` is a `Box<BinDone>`.
+pub const MSG_BIN_DONE: u32 = WM_APP + 22;
 /// Posted to wake the subclass so that it runs what was queued.
 const MSG_WAKE: u32 = WM_APP + 60;
 /// The timer that waits for a plugged-in drive to settle: a drive's arrival is several messages, and the first of them comes before
@@ -347,7 +349,31 @@ pub fn run(owner: isize, d: Do) {
             post(owner, MSG_REGISTER);
         }
         Do::Register => crate::shellwin::register(owner),
+        Do::BinRestore(ids) => bin_work(owner, BinOp::Restore, ids),
+        Do::BinPurge(ids) => bin_work(owner, BinOp::Purge, ids),
+        Do::BinEmpty(ids) => bin_work(owner, BinOp::Empty, ids),
     }
+}
+
+/// The Recycle Bin's work (restoring, deleting for good) on a worker: a bin of thousands of files takes seconds, and the window keeps
+/// drawing. The window is told how it went.
+fn bin_work(owner: isize, op: BinOp, ids: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        let done = crate::recycle::run(op, &ids);
+        post_boxed(owner, MSG_BIN_DONE, done);
+    });
+}
+
+/// Posts `v`, boxed, as the `wp` of `msg` to the window `owner` (the window takes it back with `Box::from_raw`). When the post fails
+/// (the window is gone) the box is taken back here: `true` when it was posted.
+pub(crate) fn post_boxed<T>(owner: isize, msg: u32, v: T) -> bool {
+    let p = Box::into_raw(Box::new(v));
+    // SAFETY: a post to a window; the box is the receiver's once it is posted, ours again when it was not.
+    if unsafe { PostMessageW(hw(owner), msg, p as usize, 0) } == 0 {
+        drop(unsafe { Box::from_raw(p) });
+        return false;
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -492,8 +518,7 @@ fn thumbs_tx(owner: isize) -> &'static Sender<ThumbReq> {
                     let got = pixels_of(bmp.0);
                     DeleteObject(bmp.0);
                     let Some((w, h, px)) = got else { continue };
-                    let m = Box::new(ThumbMsg { era: r.era, icon: r.icon, path: r.path, w, h, px });
-                    PostMessageW(hw(owner), MSG_THUMB, Box::into_raw(m) as usize, 0);
+                    post_boxed(owner, MSG_THUMB, ThumbMsg { era: r.era, icon: r.icon, path: r.path, w, h, px });
                 }
             }
         });
@@ -533,5 +558,29 @@ unsafe fn pixels_of(bmp: *mut c_void) -> Option<(i32, i32, Vec<u32>)> {
             }
         }
         Some((w, h, px))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use super::*;
+
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counted;
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            DROPPED.fetch_add(1, Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_boxed_message_that_could_not_be_posted_is_taken_back_and_freed() {
+        // 1 is no window: the post fails, and the box is not left behind
+        assert!(!post_boxed(1, MSG_BIN_DONE, Counted));
+        assert_eq!(DROPPED.load(Relaxed), 1);
     }
 }

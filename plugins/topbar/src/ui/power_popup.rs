@@ -23,13 +23,13 @@ const CANCEL: i32 = 0;
 const ACTION: i32 = 1;
 const BACKDROP: i32 = 2;
 
-const INK: Rgba = Rgba::css(236, 238, 244, 1.0);
-const DIM: Rgba = Rgba::css(163, 169, 184, 1.0);
+pub(super) const INK: Rgba = Rgba::css(236, 238, 244, 1.0);
+pub(super) const DIM: Rgba = Rgba::css(163, 169, 184, 1.0);
 /// Text on an accent fill (the design's `onA`): ink on the dark style, white on the light one.
-const ON_ACCENT: Rgba = Rgba::pair(0x0b1220, 0xffffff);
+pub(super) const ON_ACCENT: Rgba = Rgba::pair(0x0b1220, 0xffffff);
 const WARN: Rgba = Rgba::css(243, 201, 139, 1.0);
 const WARN_BG: Rgba = Rgba::css(255, 190, 90, 0.1);
-const CARD_BG: Rgba = Rgba::css(30, 31, 38, 0.96);
+pub(super) const CARD_BG: Rgba = Rgba::css(30, 31, 38, 0.96);
 const BLACK: Rgba = Rgba::css(4, 5, 11, 1.0);
 const TRIANGLE: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
 
@@ -207,7 +207,7 @@ fn brighter(c: Rgba) -> Rgba {
 }
 
 /// `.mb`: `filter .2s ease` to brightness 1.15 on hover, `transform .2s` of the mockup's spring to .96 while held.
-fn button(c: &mut Canvas<'_>, f: &mut Frame<'_>, id: i32, r: Rect, label: &str, bg: Rgba, ink: Rgba) {
+pub(super) fn button(c: &mut Canvas<'_>, f: &mut Frame<'_>, id: i32, r: Rect, label: &str, bg: Rgba, ink: Rgba) {
     let hot = f.hover(id, 200, EASE);
     let k = f.tween(id, 3, if f.press == Some(id) { 0.96 } else { 1.0 }, 200, SPRING);
     c.transformed(r.cx(), r.cy(), k, 0.0, 0.0, |c| {

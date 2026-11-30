@@ -342,6 +342,23 @@ fn the_apps_page_has_a_search_box_of_its_own() {
 }
 
 #[test]
+fn the_apps_page_can_open_with_a_name_in_its_search_box_as_the_bars_uninstall_asks() {
+    let (mut s, _d) = win("apps");
+    let names = |s: &Settings| s.pg.groups.iter().flat_map(|g| g.rows.iter().filter(|l| l.key != "app-sort").map(|l| l.row.label().to_string())).collect::<Vec<_>>();
+    s.search_apps("git");
+    assert_eq!(s.aq.text, "git");
+    assert_eq!(names(&s), ["Git"], "the page shows the app that was asked for, and the box says so");
+    // a blank name leaves the page as it is, and another page has no such box
+    let (mut s, _d) = win("apps");
+    s.search_apps("  ");
+    assert!(s.aq.text.is_empty() && names(&s).len() == 12);
+    let (mut s, _d) = win("sound");
+    s.search_apps("git");
+    assert!(s.aq.text.is_empty());
+    set_app_query(""); // the query is a thread's own: leave it as found
+}
+
+#[test]
 fn wifi_a_saved_network_connects_and_forgets_and_a_connected_one_disconnects() {
     let (mut s, d) = win("network");
     let home24 = |l: &Line| matches!(&l.row, Row::Wifi(n, _) if n.ssid == "Home-2.4G");

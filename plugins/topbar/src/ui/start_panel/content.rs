@@ -79,6 +79,7 @@ impl Content for StartPanel {
         if f.hover != self.last_hover {
             self.last_hover = f.hover;
             match f.hover {
+                Some(h) if self.menu.is_some() && (MENU..MENU_DIM).contains(&h) => self.hover_menu(h),
                 Some(h) if self.searching() && (RESULT..RESULT + self.found.flat.len() as i32).contains(&h) => {
                     self.sel = (h - RESULT) as usize;
                     if self.keys.get() {
@@ -135,7 +136,12 @@ impl Content for StartPanel {
             return Some(UNDO);
         }
         if self.menu.is_some() {
-            let row = self.menu_rows().into_iter().find(|(i, r)| r.contains(x, y) && matches!(self.menu.as_ref().map(|m| &m.rows[*i]), Some(MenuRow::Item { .. })));
+            let live = |r: Option<&MenuRow>| matches!(r, Some(MenuRow::Item { .. } | MenuRow::Sub { .. }));
+            // the submenu stands over the menu's edge: it is asked first
+            if let Some((i, _)) = self.sub_rows().into_iter().find(|(i, r)| r.contains(x, y) && live(self.menu_row(MENU_SUB + *i as i32))) {
+                return Some(MENU_SUB + i as i32);
+            }
+            let row = self.menu_rows().into_iter().find(|(i, r)| r.contains(x, y) && live(self.menu_row(MENU + *i as i32)));
             return Some(row.map_or(MENU_DIM, |(i, _)| MENU + i as i32));
         }
         if let Some((b, cols, _)) = self.folder.and_then(|s| self.folder_box(s)) {
@@ -231,11 +237,18 @@ impl Content for StartPanel {
         }
         // with the menu open a click chooses from it, or only closes it
         if self.menu.is_some() {
-            if let Some(Some(MenuRow::Item { act, .. })) = (MENU..MENU_DIM).contains(&id).then(|| self.menu.as_ref().and_then(|m| m.rows.get((id - MENU) as usize))) {
-                let act = act.clone();
-                self.act(act, cx);
-            } else if id != UNDO {
-                self.menu = None;
+            match (MENU..MENU_DIM).contains(&id).then(|| self.menu_row(id)).flatten() {
+                Some(MenuRow::Item { act, .. }) => {
+                    let act = act.clone();
+                    self.act(act, cx);
+                }
+                // a row with a submenu opens it and the menu stays
+                Some(MenuRow::Sub { of, .. }) => {
+                    let of = *of;
+                    self.open_sub(of);
+                }
+                _ if id != UNDO => self.menu = None,
+                _ => {}
             }
             if id != UNDO {
                 return;
@@ -445,7 +458,20 @@ impl Content for StartPanel {
             Some(ids[i])
         };
         if let Some(m) = &self.menu {
-            let ids: Vec<i32> = m.rows.iter().enumerate().filter(|(_, r)| matches!(r, MenuRow::Item { .. })).map(|(i, _)| MENU + i as i32).collect();
+            let live = |rows: &[MenuRow], base: i32| rows.iter().enumerate().filter(|(_, r)| matches!(r, MenuRow::Item { .. } | MenuRow::Sub { .. })).map(|(i, _)| base + i as i32).collect::<Vec<i32>>();
+            let ids = live(&m.rows, MENU);
+            if let Some((of, rows)) = &m.sub {
+                let sub = live(rows, MENU_SUB);
+                let opener = m.rows.iter().position(|r| matches!(r, MenuRow::Sub { of: o, .. } if o == of)).map(|i| MENU + i as i32);
+                match (from, dir) {
+                    // in the submenu: Left goes back to the row that opened it, the other keys walk its rows
+                    (Some(h), Dir::Left) if h >= MENU_SUB => return opener,
+                    (Some(h), _) if h >= MENU_SUB => return step(&sub, sub.iter().position(|&i| i == h)),
+                    // on the opening row: Right goes in
+                    (Some(h), Dir::Right) if Some(h) == opener => return sub.first().copied(),
+                    _ => {}
+                }
+            }
             return step(&ids, from.and_then(|h| ids.iter().position(|&i| i == h)));
         }
         // a grid of `n` things in `cols` columns, from item `at` (the page's first or last when the keys start from nowhere)
@@ -538,6 +564,10 @@ impl Content for StartPanel {
         if !matches!(self.edit, Edit::None) {
             (self.edit, self.all) = (Edit::None, false);
             self.lay_chips();
+        } else if self.menu.as_ref().is_some_and(|m| m.sub.is_some()) {
+            if let Some(m) = &mut self.menu {
+                m.sub = None;
+            }
         } else if self.menu.is_some() {
             self.menu = None;
         } else if self.folder.is_some() {

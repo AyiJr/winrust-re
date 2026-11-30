@@ -245,6 +245,27 @@ pub(crate) unsafe fn start_toggle() {
     });
 }
 
+/// "Uninstall" of a Store app in the Start menu: the bar's own question, whose button removes it for this user (on a thread of
+/// its own; the app list is read again when it is gone).
+pub(crate) unsafe fn remove_confirm(name: String, family: String) {
+    ui::panel::toggle(ui::panel::Id::Remove, || {
+        let a = anchor(0)?;
+        let start = move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let family = family.clone();
+            thread::spawn(move || {
+                let done = uninstall::remove_store(&family);
+                if done.is_ok() {
+                    apps::load();
+                }
+                let _ = tx.send(done);
+            });
+            rx
+        };
+        Some((Box::new(ui::remove_popup::RemovePanel::new(&name, start)), a))
+    });
+}
+
 /// The search button.
 pub(crate) unsafe fn search_toggle() {
     ui::panel::toggle(ui::panel::Id::Search, || {

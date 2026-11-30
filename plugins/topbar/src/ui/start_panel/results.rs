@@ -507,10 +507,13 @@ impl StartPanel {
 
     // ---- what a found thing does ----
 
-    /// A right click on something found. Its menu opens here: for an app the launcher's own app menu
-    /// (`self.open_menu(MenuOf::App(app, None), at)`, with "Show in tabs", "Move to folder" and "Uninstall"), which the
-    /// app-menu work wires in; nothing opens until then.
-    pub(super) fn hit_menu(&mut self, _i: usize, _at: (f32, f32)) {}
+    /// A right click on item `i` of the list: an app (the top hit's card or a tile) opens the menu of a search hit (open, as
+    /// administrator, its folder, Start, the tabs, Uninstall); the other kinds have no menu.
+    pub(super) fn hit_menu(&mut self, i: usize, at: (f32, f32)) {
+        if let Some(Do::App(app)) = self.found.flat.get(i).map(|h| h.what.what.clone()) {
+            self.open_menu(MenuOf::Hit(app), at);
+        }
+    }
 
     /// Opens item `i` of the list. A switch turns in place and the launcher stays; everything else closes it.
     pub(super) fn run_hit(&mut self, i: usize, how: How, cx: &mut Cx) {

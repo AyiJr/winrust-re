@@ -274,6 +274,11 @@ impl Backend for Session {
         if special(&verb, &self.paths, &mut set_wallpaper) {
             return false;
         }
+        // the bin opens in our own file manager (the shell would start Explorer's window)
+        if verb.eq_ignore_ascii_case("open") && matches!(self.paths.as_slice(), [p] if crate::recycle::is_bin(p)) {
+            crate::open_bin();
+            return false;
+        }
         let mut pt = POINT::default();
         // SAFETY: plain calls; the verb is the command's offset, which is how the shell numbers its items.
         unsafe {
@@ -649,7 +654,7 @@ fn offer_now(hw: *mut c_void, dir: &Path, paths: &[PathBuf], key_at: Option<(i32
     let at = key_at.unwrap_or((pt.x, pt.y));
     let one = paths.len() == 1;
     if crate::desk() { flags |= rq::DESKTOP; } else { flags |= rq::TAB; }
-    if one { flags |= rq::CAN_RENAME; }
+    if one && !crate::recycle::is_bin(&paths[0]) { flags |= rq::CAN_RENAME; }
     if one && paths[0].is_dir() && crate::pins::pins().contains(&paths[0]) { flags |= rq::PINNED; }
     let id = new_session();
     let req = Request { session: id, at, flags, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), items };
@@ -792,6 +797,10 @@ impl Win for Desk {
 
 /// One of our own rows was chosen: nothing here asks the shell for a menu.
 fn own(w: &dyn Win, hw: *mut c_void, s: &Live, id: u32) {
+    // the Recycle Bin's row is no file: it is opened, and its properties shown, and that is all (it is emptied by the shell's own verb)
+    if matches!(id, syn::DELETE | syn::CUT | syn::COPY) && s.paths.iter().any(|p| crate::recycle::is_bin(p)) {
+        return;
+    }
     match id {
         syn::OPEN => for p in &s.paths { w.open(hw, p.clone()) },
         syn::RUNAS => if let [p] = s.paths.as_slice() { crate::run_as(hw, p) },
