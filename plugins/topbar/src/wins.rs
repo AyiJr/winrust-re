@@ -269,6 +269,7 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
         }
     }
     let can_add = vdesk::can_add(desks.len());
+    let ids: Vec<vdesk::Id> = desks.iter().map(|d| d.id).collect(); // what each tile stands for: a list can change before a tile is clicked
     let list = desk_tiles(&desks, cur, mini);
     let tv = TaskView::new(SCALE.get(), a.screen, list, can_add, win_cards(&v), calm, move |p| {
         // SAFETY: handles of other programs' windows, which the system checks; keys go to the system.
@@ -294,7 +295,10 @@ unsafe fn taskview_content(calm: bool, skip: isize) -> Option<(Box<dyn panel::Co
                             relayout(0);
                         }
                     } else {
-                        vdesk::close_windows(i); // Windows' own: switched to, closed with Explorer's key, switched back
+                        // Windows' own: switched to, closed with Explorer's key, switched back; named by the tile's GUID
+                        if let Some(&id) = ids.get(i) {
+                            vdesk::close_windows(id);
+                        }
                     }
                 }
                 taskview::Pick::ChooseWallpaper(i) => {
