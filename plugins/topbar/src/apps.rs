@@ -198,9 +198,11 @@ fn launcher_order(mut list: Vec<App>, rank: impl Fn(&App) -> u8) -> Vec<App> {
     list
 }
 
-/// 0..=5 one of ours (in the order of [`OURS`]), 20 a built-in app with a design glyph, 30 any other.
+/// 0..=5 one of ours (in the order of [`OURS`]), 20 a built-in app with a design glyph, 30 any other. A shortcut that only runs a
+/// shell (the Visual Studio and Node.js prompts all target cmd.exe or PowerShell) wears the terminal glyph but is not a built-in app.
 fn rank_of(exe: &str, glyph: bool) -> u8 {
-    OURS.iter().position(|o| *o == exe).map_or(if glyph { GLYPH_RANK } else { REST }, |i| i as u8)
+    const SHELLS: [&str; 3] = ["cmd.exe", "powershell.exe", "pwsh.exe"];
+    OURS.iter().position(|o| *o == exe).map_or(if glyph && !SHELLS.contains(&exe) { GLYPH_RANK } else { REST }, |i| i as u8)
 }
 
 /// The one browser that goes up front: the default one if the apps have it (by exe), else the first known browser they have.
@@ -1119,6 +1121,8 @@ mod tests {
         assert_eq!(rank_of("rust-settings.exe", true), 2);
         assert_eq!(rank_of("winrust-disk.exe", true), 5);
         assert_eq!(rank_of("x.exe", true), GLYPH_RANK);
+        assert_eq!(rank_of("powershell.exe", true), REST, "a prompt shortcut is not a built-in app");
+        assert_eq!(rank_of("wt.exe", true), GLYPH_RANK);
         assert_eq!(rank_of("", false), REST);
     }
 
