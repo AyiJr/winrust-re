@@ -431,6 +431,16 @@ fn moves(size: &str, cell: (i32, i32)) {
         std::thread::sleep(Duration::from_millis(600));
         assert_eq!(by_name(c, &rows(&files)), before, "a reload moved icons");
 
+        // another program renames f10.txt to F10.txt: the same icon, on the same cell (names are the same whatever their case); and back
+        let list_before = c.places();
+        for to in ["F10.txt", "f10.txt"] {
+            let from = if to == "F10.txt" { "f10.txt" } else { "F10.txt" };
+            std::fs::rename(desk.join(from), desk.join(to)).unwrap();
+            c.settled(files.len() + 1);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(c.places(), list_before, "the icon moved when its name changed its letter case ({from} -> {to})");
+        }
+
         // delete one on the far monitor (f04) and one on the primary (f05): nobody else moves
         for gone in ["f04.txt", "f05.txt"] {
             std::fs::remove_file(desk.join(gone)).unwrap();
@@ -482,7 +492,7 @@ fn moves(size: &str, cell: (i32, i32)) {
         let now = by_name(c, &rows(&files));
         for (n, p) in &end { assert_eq!(now[n], *p, "{n} is elsewhere after a restart"); }
         let text = places_file(&sf);
-        assert!(!sf.join(r"Roaming\rust-explorer\desktop-icons.txt.tmp").exists());
+        assert!(std::fs::read_dir(sf.join(r"Roaming\rust-explorer")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "a temporary file of the places is left behind");
         for l in text.lines() { assert_eq!(l.splitn(3, '\t').count(), 3, "garbled line {l:?}"); }
     });
     let _ = std::fs::remove_dir_all(&s);

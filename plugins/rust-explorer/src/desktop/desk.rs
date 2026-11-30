@@ -19,9 +19,8 @@ thread_local! {
     /// How far the list's item position lies from its cell's top left (see `measure_inset`).
     static INSET: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     /// The icons put somewhere other than where they were saved, because that was off every monitor's cells (a monitor that is
-    /// gone, a bar strip that grew): name -> (the place they were saved at, from the primary's icon area corner; where they were
-    /// put, screen). `save` keeps writing the saved place for as long as the icon stays where it was put, so the monitor coming back
-    /// (a sleeping one, a cable) brings the icon back to it.
+    /// gone, a bar strip that grew), by `key` of their names. `save` keeps writing the saved place for as long as the icon stays where
+    /// it was put, a reload keeps it on the cell it was put on, and the monitor coming back (a sleeping one, a cable) brings it back.
     static HOMED: RefCell<HashMap<String, Homed>> = RefCell::new(HashMap::new());
 }
 
@@ -45,7 +44,11 @@ pub fn want_near_click() { want_near(CLICK.get()); }
 pub fn want_near(at: (i32, i32)) { WANT.set(Some((at, Instant::now()))); }
 fn wanted() -> Option<(i32, i32)> { WANT.get().filter(|(_, t)| t.elapsed().as_secs() < 15).map(|(p, _)| p) }
 
-/// Saved icon positions: name -> (x, y) in pixels from the primary monitor's icon area corner (so the file written before
+/// A name as the places are matched by it: Windows does not tell names apart by letter case, so another program renaming
+/// Report.txt to report.txt is no new icon. (The user's Desktop has plain names and the public one whole paths: they stay apart.)
+fn key(name: &str) -> String { name.to_lowercase() }
+
+/// Saved icon positions: name (by `key`) -> (x, y) in pixels from the primary monitor's icon area corner (so the file written before
 /// there was a second monitor still means the same cells; a monitor left of or above the primary has negative ones).
 fn saved() -> HashMap<String, (i32, i32)> { parse_saved(&fs::read_to_string(pos_file()).unwrap_or_default()) }
 
@@ -57,48 +60,83 @@ fn parse_line(l: &str) -> Option<(i32, i32, String)> {
 }
 
 fn parse_saved(text: &str) -> HashMap<String, (i32, i32)> {
-    text.lines().filter_map(parse_line).map(|(x, y, n)| (n, (x, y))).collect()
+    text.lines().filter_map(parse_line).map(|(x, y, n)| (key(&n), (x, y))).collect()
 }
 
 fn saved_text<'a>(items: impl Iterator<Item = (&'a str, (i32, i32))>) -> String {
     items.map(|(n, (x, y))| format!("{x}\t{y}\t{n}\n")).collect()
 }
 
-/// How many places of names that are not on the desktop now the file keeps.
+/// How many places of names that are surely gone the file keeps.
 const KEPT: usize = 200;
 
-/// The places file for the icons that stand now, followed by the places the file already had of names that are not listed now (at
-/// most `KEPT` of them, as they were): a listing that is short for a moment (the public Desktop unreachable, a folder being
-/// rewritten by a sync client) must not forget where those icons stood, and a file that comes back (restored from the bin) finds its
-/// place again.
-fn merged_text(now: &[(&str, (i32, i32))], old: &str) -> String {
-    let here: HashSet<&str> = now.iter().map(|&(n, _)| n).collect();
+/// The places file for the icons that stand now, followed by the places the file already had of names that are not listed now: a
+/// listing that is short for a moment (the public Desktop unreachable, a folder being rewritten by a sync client) must not forget
+/// where those icons stood, and a file that comes back (restored from the bin) finds its place again. Of those, at most `KEPT` whose
+/// absence is certain (`confirmed_absent`: the file is not there, and its folder could be read) are kept, the oldest (last in the
+/// file) dropped first; the others (the file is there but hidden, or its folder cannot be read now) are never dropped.
+fn merged_text(now: &[(&str, (i32, i32))], old: &str, confirmed_absent: &dyn Fn(&str) -> bool) -> String {
+    let here: HashSet<String> = now.iter().map(|&(n, _)| key(n)).collect();
     let mut seen = HashSet::new();
-    let kept = old.lines().filter_map(parse_line).filter(|(_, _, n)| !here.contains(n.as_str()) && seen.insert(n.clone())).take(KEPT);
-    saved_text(now.iter().copied()) + &kept.map(|(x, y, n)| format!("{x}\t{y}\t{n}\n")).collect::<String>()
+    let rest: Vec<(i32, i32, String)> = old.lines().filter_map(parse_line).filter(|(_, _, n)| { let k = key(n); !here.contains(&k) && seen.insert(k) }).collect();
+    let mut room = KEPT;
+    let kept: Vec<(i32, i32, String)> = if rest.len() <= KEPT { rest } else {
+        rest.into_iter().filter(|(_, _, n)| !confirmed_absent(n) || room > 0 && { room -= 1; true }).collect()
+    };
+    saved_text(now.iter().copied()) + &kept.into_iter().map(|(x, y, n)| format!("{x}\t{y}\t{n}\n")).collect::<String>()
 }
 
-/// Writes a file whole or not at all: to a name of its own first, then over the old one (a crash or a full disk in between leaves
-/// the old places, not an empty file).
+/// Writes a file whole or not at all: to a name of its own (one per process, so two desktops cannot write one temporary file
+/// together) first, then over the old one (a crash or a full disk in between leaves the old places, not an empty file).
 fn write_atomic(f: &Path, text: &str) {
     let _ = fs::create_dir_all(f.parent().unwrap_or(f));
-    let tmp = f.with_extension("txt.tmp");
+    let tmp = f.with_extension(format!("txt.{}.tmp", std::process::id()));
     if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, f).is_ok() { return; }
     let _ = fs::remove_file(&tmp);
 }
 
+/// The lock of the places file between desktop processes (rs-shell starts a new one while the old one is still ending): a named mutex.
+struct PlacesLock(windows::Win32::Foundation::HANDLE, bool);
+
+impl PlacesLock {
+    fn take() -> Option<PlacesLock> {
+        use windows::Win32::{Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0}, System::Threading::{CreateMutexW, WaitForSingleObject}};
+        // SAFETY: a named mutex of ours. Not getting it in time (3 s) leaves the write unlocked, which is what it was.
+        unsafe {
+            let m = CreateMutexW(None, false, windows::core::w!(r"Local\WinRust-rust-explorer-desktop-places")).ok()?;
+            let r = WaitForSingleObject(m, 3000);
+            Some(PlacesLock(m, r == WAIT_OBJECT_0 || r == WAIT_ABANDONED))
+        }
+    }
+}
+
+impl Drop for PlacesLock {
+    fn drop(&mut self) {
+        // SAFETY: our own mutex, released by the thread that took it and closed once.
+        unsafe {
+            if self.1 { let _ = windows::Win32::System::Threading::ReleaseMutex(self.0); }
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Reads the places file, makes the new text of it from the old one (`None`: leave it) and writes it, all under the lock: two
+/// desktops doing it at once would lose one of the changes.
+fn update_places(f: &Path, make: impl FnOnce(&str) -> Option<String>) {
+    let _lock = PlacesLock::take();
+    if let Some(t) = make(&fs::read_to_string(f).unwrap_or_default()) { write_atomic(f, &t); }
+}
+
 /// The text of the places file after the icon `old` was renamed to `new`: its place goes with it. None: the file has no place of it.
 fn rename_entry(text: &str, old: &str, new: &str) -> Option<String> {
-    let at = text.lines().filter_map(parse_line).find(|(_, _, n)| n == old).map(|(x, y, _)| (x, y))?;
-    let rest = text.lines().filter_map(parse_line).filter(|(_, _, n)| n != old && n != new);
+    let (ko, kn) = (key(old), key(new));
+    let at = text.lines().filter_map(parse_line).find(|(_, _, n)| key(n) == ko).map(|(x, y, _)| (x, y))?;
+    let rest = text.lines().filter_map(parse_line).filter(|(_, _, n)| { let k = key(n); k != ko && k != kn });
     Some(std::iter::once(format!("{}\t{}\t{new}\n", at.0, at.1)).chain(rest.map(|(x, y, n)| format!("{x}\t{y}\t{n}\n"))).collect())
 }
 
 /// An icon was renamed (by us, from its label): the place it had goes to its new name, so it stays where it is.
-pub fn renamed(old: &str, new: &str) {
-    let f = pos_file();
-    if let Some(t) = rename_entry(&fs::read_to_string(&f).unwrap_or_default(), old, new) { write_atomic(&f, &t); }
-}
+pub fn renamed(old: &str, new: &str) { update_places(&pos_file(), |text| rename_entry(text, old, new)); }
 
 fn names() -> Vec<String> { ST.with_borrow(|st| st.rows.iter().map(|r| r.name.clone()).collect()) }
 
@@ -158,21 +196,33 @@ pub fn save(list: HWND) {
     if view().auto { return; }
     let (ox, oy) = origin();
     let names = names();
+    let dir = cur_dir();
     let now: Vec<(&str, (i32, i32))> = HOMED.with_borrow_mut(|h| {
         names.iter().enumerate().map(|(i, n)| {
-            let at = pos(list, i);
-            let place = saved_place(h.get(n), at, (ox, oy));
-            if place == (at.0 - ox, at.1 - oy) { h.remove(n); } // moved since (or never put off its place): it is where it wants to be
+            let (at, k) = (pos(list, i), key(n));
+            let place = saved_place(h.get(&k), at, (ox, oy));
+            if place == (at.0 - ox, at.1 - oy) { h.remove(&k); } // moved since (or never put off its place): it is where it wants to be
             (n.as_str(), place)
         }).collect()
     });
-    let f = pos_file();
-    write_atomic(&f, &merged_text(&now, &fs::read_to_string(&f).unwrap_or_default()));
+    // gone for sure: not there, in a folder that can be read (a name of the public Desktop is a whole path, which `join` takes as it is)
+    let gone = |n: &str| { let p = dir.join(n); !p.exists() && p.parent().is_some_and(|d| fs::read_dir(d).is_ok()) };
+    update_places(&pos_file(), |old| Some(merged_text(&now, old, &gone)));
 }
 
-/// An icon put off its saved place: (the place it was saved at, from the primary's icon area corner; where it was put, screen).
-type Homed = ((i32, i32), (i32, i32));
-/// What a layout gives: where each icon goes, and for those put off their saved place, the place they asked for.
+/// An icon put off its saved place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Homed {
+    /// The place it was saved at, from the primary's icon area corner (what the file keeps).
+    wish: (i32, i32),
+    /// The monitor that place was on (`Area::id`, 0: not known) and the place's offset from that monitor's icon area corner: with
+    /// the monitor back at another position or size the icon goes to the same corner-relative place on it.
+    dev: u64,
+    off: (i32, i32),
+    /// Where it was put (screen).
+    put: (i32, i32),
+}
+/// What a layout gives: where each icon goes, and for those put off their saved place, the place they asked for (screen).
 type Planned = (Vec<(i32, i32)>, Vec<Option<(i32, i32)>>);
 
 /// A grid cell (slot): monitor (index into the grid's monitors), column, row.
@@ -251,7 +301,8 @@ impl Grid {
     }
 }
 
-/// Fills the (non-virtual) desktop list with `n` rows and puts every icon on its saved cell, new ones on free cells.
+/// Fills the (non-virtual) desktop list with `n` rows and puts every icon on its saved cell, new ones on free cells. `before`: the
+/// names (by `key`) the list had a moment ago.
 pub fn fill(list: HWND, n: usize, before: &HashSet<String>) {
     for i in 0..n {
         let mut it: LVITEMW = unsafe { std::mem::zeroed() };
@@ -261,16 +312,19 @@ pub fn fill(list: HWND, n: usize, before: &HashSet<String>) {
         it.iImage = -1; // I_IMAGECALLBACK
         put(list, LVM_INSERTITEMW, 0, &it as *const _ as isize);
     }
+    let was = LAST.with_borrow(|l| l.1.clone());
     let g = Grid::of(list);
-    let (ox, oy) = origin();
+    let o = origin();
     let auto = view().auto;
     let names = names();
     let near = if auto { None } else { wanted() };
-    let old = if auto { HashMap::new() } else { wishes(saved(), (ox, oy), near.is_some(), before) };
-    let (put, wish) = plan_homed(&g, &names, &old, near);
-    for (i, &p) in put.iter().enumerate() { set_pos(list, i, p); }
-    note_homed(&names, &put, &wish, (ox, oy));
-    if near.is_some() && names.iter().any(|n| !old.contains_key(n)) { WANT.set(None); } // the new icons came: used up
+    let old = if auto { HashMap::new() } else { wishes(saved(), o, near.is_some(), before) };
+    let homed = if auto { HashMap::new() } else { HOMED.with_borrow(|h| h.clone()) };
+    let fresh = names.iter().any(|n| !old.contains_key(&key(n)));
+    let laid = lay_out(&g, o, &names, old, &homed, &was, near);
+    for (i, &p) in laid.put.iter().enumerate() { set_pos(list, i, p); }
+    HOMED.set(laid.homed);
+    if near.is_some() && fresh { WANT.set(None); } // the new icons came: used up
     save(list);
 }
 
@@ -279,19 +333,24 @@ pub fn fill(list: HWND, n: usize, before: &HashSet<String>) {
 pub fn relayout(list: HWND) {
     let names = names();
     if put(list, LVM_GETITEMCOUNT, 0, 0) as usize != names.len() { return; } // not loaded yet: the first fill lays out
-    let (old_v, old) = LAST.take();
+    let (old_v, was) = LAST.take();
     let g = Grid::of(list);
-    let (ox, oy) = origin();
-    let homed = HOMED.with_borrow(|h| h.clone());
-    let cur: HashMap<String, (i32, i32)> = if view().auto { HashMap::new() } else {
-        names.iter().enumerate().map(|(i, n)| {
+    let o = origin();
+    let all = HOMED.with_borrow(|h| h.clone());
+    let (mut cur, mut homed) = (HashMap::new(), HashMap::new());
+    if !view().auto {
+        for (i, n) in names.iter().enumerate() {
             let (x, y) = raw_pos(list, i);
-            (n.clone(), after_change(&g, &old, homed.get(n), (x + old_v.0, y + old_v.1), (ox, oy)))
-        }).collect()
-    };
-    let (put, wish) = plan_homed(&g, &names, &cur, None);
-    for (i, &p) in put.iter().enumerate() { set_pos(list, i, p); }
-    note_homed(&names, &put, &wish, (ox, oy));
+            let (at, k) = ((x + old_v.0, y + old_v.1), key(n));
+            match all.get(&k) {
+                Some(h) if h.put == at => { homed.insert(k, *h); } // still where it was put: `lay_out` knows what to do with it
+                _ => { cur.insert(k, g.carry(&was, at)); }
+            }
+        }
+    }
+    let laid = lay_out(&g, o, &names, cur, &homed, &was, None);
+    for (i, &p) in laid.put.iter().enumerate() { set_pos(list, i, p); }
+    HOMED.set(laid.homed);
     save(list);
 }
 
@@ -300,16 +359,17 @@ pub fn relayout(list: HWND) {
 /// whose cell is taken on the nearest free cells to where they were; new ones (`near`: where they should appear, such as
 /// the point of a drop) on the free cells nearest to it, else the first free cells going down the primary monitor's columns.
 /// With nothing saved (arranging automatically) that is the sort order, column after column.
-fn plan(g: &Grid, names: &[String], old: &HashMap<String, (i32, i32)>, near: Option<(i32, i32)>) -> Vec<(i32, i32)> { plan_homed(g, names, old, near).0 }
+fn plan(g: &Grid, names: &[String], old: &HashMap<String, (i32, i32)>, near: Option<(i32, i32)>) -> Vec<(i32, i32)> { plan_homed(g, names, old, near, &HashMap::new()).0 }
 
-/// [`plan`], and for each icon that was put elsewhere because its place is off every grid, the place it asked for.
-fn plan_homed(g: &Grid, names: &[String], old: &HashMap<String, (i32, i32)>, near: Option<(i32, i32)>) -> Planned {
+/// [`plan`], and for each icon that was put elsewhere because its place is off every grid, the place it asked for. `kept`: the places
+/// (by `key`) of icons that are put off them already and stay so: they ask for them still.
+fn plan_homed(g: &Grid, names: &[String], old: &HashMap<String, (i32, i32)>, near: Option<(i32, i32)>, kept: &HashMap<String, (i32, i32)>) -> Planned {
     let mut taken = HashSet::new();
     let mut out = vec![(0, 0); names.len()];
     let mut wish = vec![None; names.len()];
     let (mut moved, mut fresh) = (vec![], vec![]);
     for (i, name) in names.iter().enumerate() {
-        match old.get(name) {
+        match old.get(&key(name)) {
             Some(&p) => match g.on(p) {
                 Some(c) if !taken.contains(&c) => { taken.insert(c); out[i] = g.at(c); }
                 on => moved.push((i, p, on.is_none())),
@@ -328,31 +388,75 @@ fn plan_homed(g: &Grid, names: &[String], old: &HashMap<String, (i32, i32)>, nea
         taken.insert(c);
         out[i] = g.at(c);
     }
+    for (i, name) in names.iter().enumerate() {
+        if let Some(&w) = kept.get(&key(name)) { wish[i] = Some(w); }
+    }
     (out, wish)
+}
+
+/// The result of a layout: where each icon goes (screen pixels, in the order of the names) and which are put off their saved place.
+struct Laid { put: Vec<(i32, i32)>, homed: HashMap<String, Homed> }
+
+/// Where an icon put off its place goes now that `g` is the grid, if its monitor is back: the monitor by its identity (where it is now
+/// and as big as it is now: the same place from its corner, kept inside it), or, when the monitor was not known, the saved place
+/// if it is on a grid again. `o`: the primary's icon area corner.
+fn homed_target(g: &Grid, h: &Homed, o: (i32, i32)) -> Option<(i32, i32)> {
+    if h.dev != 0 {
+        let w = g.mons.iter().find(|m| m.area.id == h.dev)?.area.work;
+        return Some(((w.0 + h.off.0).clamp(w.0, (w.2 - g.cx).max(w.0)), (w.1 + h.off.1).clamp(w.1, (w.3 - g.cy).max(w.1))));
+    }
+    let p = (h.wish.0 + o.0, h.wish.1 + o.1);
+    g.on(p).map(|_| p)
+}
+
+/// Lays the icons out. `old`: the places they ask for, by `key`. `homed`: the icons that are put off their places now (by `key`):
+/// those whose monitor is back go to it; the others stay on the cell they were put on (a reload, a delete of another icon, a bar
+/// strip moving, none of it sends them into the cell that was freed) and go on asking for their place. `was`: the monitors of the
+/// layout they were put on (a bar strip that came or went moves their cell with its monitor's icon area).
+fn lay_out(g: &Grid, o: (i32, i32), names: &[String], mut old: HashMap<String, (i32, i32)>, homed: &HashMap<String, Homed>, was: &[Area], near: Option<(i32, i32)>) -> Laid {
+    let mut kept = HashMap::new();
+    for n in names {
+        let k = key(n);
+        let Some(h) = homed.get(&k) else { continue };
+        let wish = (h.wish.0 + o.0, h.wish.1 + o.1);
+        match homed_target(g, h, o) {
+            Some(p) => { old.insert(k, p); }
+            None => {
+                let at = g.carry(was, h.put);
+                old.insert(k.clone(), if g.on(at).is_some() { at } else { wish });
+                kept.insert(k, wish);
+            }
+        }
+    }
+    let (put, wish) = plan_homed(g, names, &old, near, &kept);
+    let mut out = HashMap::new();
+    for ((n, &at), w) in names.iter().zip(&put).zip(&wish) {
+        let Some(w) = *w else { continue };
+        let k = key(n);
+        let h = match homed.get(&k).filter(|_| kept.contains_key(&k)) {
+            Some(h) => Homed { put: at, ..*h },
+            // a new one: on which monitor did its place lie (none: it did not lie on any, or none was laid out before)
+            None => {
+                let (dev, off) = was.iter().find(|a| gap2(a.work, w) == 0).map_or((0, (0, 0)), |a| (a.id, (w.0 - a.work.0, w.1 - a.work.1)));
+                Homed { wish: (w.0 - o.0, w.1 - o.1), dev, off, put: at }
+            }
+        };
+        out.insert(k, h);
+    }
+    Laid { put, homed: out }
 }
 
 /// What goes into the places file for an icon that stands at `at` (screen), `homed` being what `HOMED` has of it: the place it was
 /// saved at when it was put elsewhere and has not been moved since, else where it stands (from the corner `o`).
 fn saved_place(homed: Option<&Homed>, at: (i32, i32), o: (i32, i32)) -> (i32, i32) {
-    match homed { Some(&(wish, put)) if put == at => wish, _ => (at.0 - o.0, at.1 - o.1) }
-}
-
-/// Where to lay an icon out after a change of monitors: the place it was saved at when it was put off it and still stands where it
-/// was put (its monitor may be back), else with its own monitor's area (`carry`).
-fn after_change(g: &Grid, old: &[Area], homed: Option<&Homed>, at: (i32, i32), (ox, oy): (i32, i32)) -> (i32, i32) {
-    match homed { Some(&(wish, put)) if put == at => (wish.0 + ox, wish.1 + oy), _ => g.carry(old, at) }
+    match homed { Some(h) if h.put == at => h.wish, _ => (at.0 - o.0, at.1 - o.1) }
 }
 
 /// Which saved places count for this layout: those of `saved` (from the corner `o`), and when new icons are wanted near a point,
-/// only those of names that were on the desktop a moment ago (`before`): a name that was not is a new icon, whatever the file
-/// remembers of it (a deleted "New folder" and the next one).
+/// only those of names that were on the desktop a moment ago (`before`, by `key`): a name that was not is a new icon, whatever the
+/// file remembers of it (a deleted "New folder" and the next one).
 fn wishes(saved: HashMap<String, (i32, i32)>, (ox, oy): (i32, i32), near: bool, before: &HashSet<String>) -> HashMap<String, (i32, i32)> {
     saved.into_iter().filter(|(n, _)| !near || before.contains(n)).map(|(n, (x, y))| (n, (x + ox, y + oy))).collect()
-}
-
-/// Remembers which icons were put off their saved place (see `HOMED`), `ox, oy` being the corner the saved places count from.
-fn note_homed(names: &[String], put: &[(i32, i32)], wish: &[Option<(i32, i32)>], (ox, oy): (i32, i32)) {
-    HOMED.set(names.iter().zip(put).zip(wish).filter_map(|((n, &at), w)| w.map(|w| (n.clone(), ((w.0 - ox, w.1 - oy), at)))).collect());
 }
 
 // ---------- moving icons ----------
@@ -479,11 +583,11 @@ pub unsafe extern "system" fn workerw_proc(h: HWND, m: u32, wp: WPARAM, lp: LPAR
 
 #[cfg(test)]
 mod tests {
-    use super::{Area, Grid, KEPT, after_change, area_of, cell_of_item, inset_of, item_pos_of, merged_text, parse_saved, plan, plan_homed, rename_entry, saved_place, saved_text, wishes, write_atomic};
+    use super::{Area, Grid, KEPT, area_of, cell_of_item, inset_of, item_pos_of, key, lay_out, merged_text, parse_saved, plan, rename_entry, saved_place, saved_text, update_places, wishes, write_atomic};
     use std::collections::{HashMap, HashSet};
 
     /// A monitor of size w x h at (x, y) whose icon area is the whole of it (no bar).
-    fn mon(x: i32, y: i32, w: i32, h: i32) -> Area { Area { rect: (x, y, x + w, y + h), work: (x, y, x + w, y + h) } }
+    fn mon(x: i32, y: i32, w: i32, h: i32) -> Area { Area { id: 0, rect: (x, y, x + w, y + h), work: (x, y, x + w, y + h) } }
     /// Cells of 100 x 90, so a 300 x 180 monitor holds 3 x 2.
     fn grid(areas: &[Area]) -> Grid { Grid::new(100, 90, areas) }
 
@@ -616,7 +720,7 @@ mod tests {
 
     /// The user's real layout: the primary 2560 x 1440 with the bar's strip, a second 1920 x 1080 monitor LEFT of it and 204 px higher.
     fn user_layout() -> [Area; 2] {
-        [area_of((0, 0, 2560, 1440), (0, 0, 2560, 1378), false), area_of((-1920, -204, 0, 876), (-1920, -204, 0, 814), false)]
+        [Area { id: 11, ..area_of((0, 0, 2560, 1440), (0, 0, 2560, 1378), false) }, Area { id: 22, ..area_of((-1920, -204, 0, 876), (-1920, -204, 0, 814), false) }]
     }
 
     #[test]
@@ -648,26 +752,32 @@ mod tests {
         /// A load of the folder with these names (`before`: what was there a moment ago; `near`: where new icons are wanted).
         fn show(&mut self, names: &[String], before: &[String], near: Option<(i32, i32)>) -> HashMap<String, (i32, i32)> {
             let g = Grid::new(self.cell.0, self.cell.1, &self.areas);
-            let before: HashSet<String> = before.iter().cloned().collect();
+            let before: HashSet<String> = before.iter().map(|n| key(n)).collect();
             let old = wishes(parse_saved(&self.text), self.o, near.is_some(), &before);
-            let (put, wish) = plan_homed(&g, names, &old, near);
-            self.homed = names.iter().zip(&put).zip(&wish).filter_map(|((n, &at), w)| w.map(|w| (n.clone(), ((w.0 - self.o.0, w.1 - self.o.1), at)))).collect();
-            let now: Vec<(&str, (i32, i32))> = names.iter().zip(&put).map(|(n, &at)| (n.as_str(), saved_place(self.homed.get(n), at, self.o))).collect();
-            self.text = merged_text(&now, &self.text);
-            names.iter().cloned().zip(put).collect()
+            let laid = lay_out(&g, self.o, names, old, &self.homed, &self.areas, near);
+            self.homed = laid.homed;
+            let now: Vec<(&str, (i32, i32))> = names.iter().zip(&laid.put).map(|(n, &at)| (n.as_str(), saved_place(self.homed.get(&key(n)), at, self.o))).collect();
+            self.text = merged_text(&now, &self.text, &|_| true);
+            names.iter().cloned().zip(laid.put).collect()
         }
         /// The monitors change (the list is laid out again from where the icons stand, like `relayout`).
         fn relayout(&mut self, areas: Vec<Area>, names: &[String], at: &HashMap<String, (i32, i32)>) -> HashMap<String, (i32, i32)> {
             let g = Grid::new(self.cell.0, self.cell.1, &areas);
             let o = (areas[0].work.0, areas[0].work.1);
-            let cur: HashMap<String, (i32, i32)> = names.iter().map(|n| (n.clone(), after_change(&g, &self.areas, self.homed.get(n), at[n], o))).collect();
-            let (put, wish) = plan_homed(&g, names, &cur, None);
+            let (mut cur, mut homed) = (HashMap::new(), HashMap::new());
+            for n in names {
+                match self.homed.get(&key(n)) {
+                    Some(h) if h.put == at[n] => { homed.insert(key(n), *h); }
+                    _ => { cur.insert(key(n), g.carry(&self.areas, at[n])); }
+                }
+            }
+            let laid = lay_out(&g, o, names, cur, &homed, &self.areas, None);
             self.areas = areas;
             self.o = o;
-            self.homed = names.iter().zip(&put).zip(&wish).filter_map(|((n, &at), w)| w.map(|w| (n.clone(), ((w.0 - o.0, w.1 - o.1), at)))).collect();
-            let now: Vec<(&str, (i32, i32))> = names.iter().zip(&put).map(|(n, &at)| (n.as_str(), saved_place(self.homed.get(n), at, o))).collect();
-            self.text = merged_text(&now, &self.text);
-            names.iter().cloned().zip(put).collect()
+            self.homed = laid.homed;
+            let now: Vec<(&str, (i32, i32))> = names.iter().zip(&laid.put).map(|(n, &at)| (n.as_str(), saved_place(self.homed.get(&key(n)), at, o))).collect();
+            self.text = merged_text(&now, &self.text, &|_| true);
+            names.iter().cloned().zip(laid.put).collect()
         }
     }
 
@@ -786,7 +896,7 @@ mod tests {
         moved.insert("f00".into(), free);
         d.homed.remove("f00");
         let now: Vec<(&str, (i32, i32))> = ns.iter().map(|n| (n.as_str(), saved_place(d.homed.get(n), moved[n], d.o))).collect();
-        d.text = merged_text(&now, &d.text);
+        d.text = merged_text(&now, &d.text, &|_| true);
         let back = d.relayout(both, &ns, &moved);
         assert_eq!(back["f00"], free);
         assert_eq!(back["f02"], at["f02"], "the others still go back");
@@ -828,16 +938,23 @@ mod tests {
     fn places_of_names_not_listed_now_are_kept_unless_the_file_is_full_of_them() {
         let old = "10\t20\ta\n30\t40\tb\n50\t60\tc\ngarbled\n70\t80\tb\n";
         // a short listing (only a): b and c stay, once each, and a is the listing's
-        let t = merged_text(&[("a", (1, 2))], old);
+        let t = merged_text(&[("a", (1, 2))], old, &|_| true);
         assert_eq!(t, "1\t2\ta\n30\t40\tb\n50\t60\tc\n");
         // the places come back with the names
         let all = parse_saved(&t);
         assert_eq!((all["b"], all["c"]), ((30, 40), (50, 60)));
         // an empty listing forgets nothing
-        assert_eq!(merged_text(&[], old), "10\t20\ta\n30\t40\tb\n50\t60\tc\n");
+        assert_eq!(merged_text(&[], old, &|_| true), "10\t20\ta\n30\t40\tb\n50\t60\tc\n");
         // and the kept ones are limited
         let many: String = (0..KEPT + 50).map(|i| format!("{i}\t0\tn{i}\n")).collect();
-        assert_eq!(merged_text(&[("a", (0, 0))], &many).lines().count(), KEPT + 1);
+        assert_eq!(merged_text(&[("a", (0, 0))], &many, &|_| true).lines().count(), KEPT + 1);
+        // names of a folder that could not be listed (the public Desktop) are never dropped, however many; the cap is for the gone ones
+        let pubs: String = (0..KEPT + 30).map(|i| format!("{i}\t0\tC:\\pub\\n{i}\n")).collect();
+        let mixed = format!("{many}{pubs}");
+        let t = merged_text(&[("a", (0, 0))], &mixed, &|n| !n.starts_with("C:"));
+        assert_eq!(t.lines().filter(|l| l.contains("C:\\pub")).count(), KEPT + 30, "a place of a name that may still be there was dropped");
+        assert_eq!(t.lines().filter(|l| !l.contains("C:\\pub")).count(), KEPT + 1, "the ones that are gone for sure are capped");
+        assert!(t.contains("\tn0\n") && !t.contains("\tn249\n"), "the oldest go first");
     }
 
     #[test]
@@ -847,13 +964,13 @@ mod tests {
         write_atomic(&f, "1\t2\ta\n");
         write_atomic(&f, "3\t4\tb\n");
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "3\t4\tb\n");
-        assert!(!f.with_extension("txt.tmp").exists(), "the temporary file is left behind");
+        assert!(std::fs::read_dir(f.parent().unwrap()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "a temporary file is left behind");
         // a place the file cannot be written at (a folder is there): the old stays and nothing is left over
         let blocked = d.join("blocked.txt");
         std::fs::create_dir_all(&blocked).unwrap();
         write_atomic(&blocked, "x");
         assert!(blocked.is_dir());
-        assert!(!blocked.with_extension("txt.tmp").exists());
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -888,12 +1005,82 @@ mod tests {
     }
 
     #[test]
+    fn two_desktops_writing_the_places_at_once_lose_no_change() {
+        let d = std::env::temp_dir().join(format!("rx-places-lock-{}", std::process::id()));
+        let f = d.join("desktop-icons.txt");
+        let threads: Vec<_> = (0..4).map(|t| {
+            let f = f.clone();
+            std::thread::spawn(move || for i in 0..25 { update_places(&f, |old| Some(format!("{old}{i}\t{t}\tn{t}-{i}\n"))); })
+        }).collect();
+        for t in threads { t.join().unwrap(); }
+        assert_eq!(std::fs::read_to_string(&f).unwrap().lines().count(), 100, "an update was lost");
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn while_a_monitor_is_away_a_delete_moves_no_re_homed_icon_into_the_freed_cell() {
+        let (mut d, ns, at) = user_desk();
+        let one = vec![d.areas[0]];
+        let shown = d.relayout(one, &ns, &at);
+        // an icon of the primary is deleted, and one that was re-homed: a reload each; nobody else changes cell
+        let mut now = ns.clone();
+        for gone in ["f01", "f04"] {
+            let before = now.clone();
+            now.retain(|n| n != gone);
+            let after = d.show(&now, &before, None);
+            for n in &now { assert_eq!(after[n], shown[n], "{n} moved into a freed cell when {gone} was deleted"); }
+        }
+        // and a restart with the monitor still away lays the rest out the same (from the file alone, the wishes being in it)
+        // while the monitor's return takes the re-homed ones back, whatever was deleted
+        let back = d.relayout(user_layout().to_vec(), &now, &now.iter().map(|n| (n.clone(), shown[n])).collect());
+        for n in &now { assert_eq!(back[n], at[n], "{n} did not go back"); }
+    }
+
+    #[test]
+    fn a_monitor_that_comes_back_elsewhere_or_at_another_size_gets_its_icons_on_its_own_grid() {
+        let (mut d, ns, at) = user_desk();
+        let both = d.areas.clone();
+        let shown = d.relayout(vec![both[0]], &ns, &at);
+        // the left monitor (id 22) returns above the primary, and smaller: 1280 x 720 at (0, -720)
+        let back_at = Area { id: 22, ..area_of((0, -720, 1280, 0), (0, -720, 1280, 0), false) };
+        let g = Grid::new(104, 112, &[both[0], back_at]);
+        let back = d.relayout(vec![both[0], back_at], &ns, &shown);
+        for (i, n) in ns.iter().enumerate() {
+            let c = g.on(back[n]).unwrap_or_else(|| panic!("{n} is off the grid"));
+            assert_eq!(c.0, if i % 2 == 0 { 1 } else { 0 }, "{n} is on the wrong monitor");
+        }
+        assert_eq!(back.values().collect::<HashSet<_>>().len(), ns.len(), "two icons on one cell");
+        for (i, n) in ns.iter().enumerate().filter(|(i, _)| i % 2 == 1) { assert_eq!(back[n], at[n], "{n} (item {i}) of the primary moved"); }
+        // a monitor of the same name that comes back full of icons of its own does not push the saved places off the grid: the cells nearest
+        let again = d.relayout(vec![both[0], back_at], &ns, &back);
+        assert_eq!(again, back, "a second layout changed it");
+    }
+
+    #[test]
+    fn a_name_is_the_same_whatever_its_letter_case() {
+        let (mut d, ns, at) = user_desk();
+        // another program renames f04 to F04: no new icon
+        let before = ns.clone();
+        let mut now = ns.clone();
+        now[4] = "F04".into();
+        let after = d.show(&now, &before, None);
+        assert_eq!(after["F04"], at["f04"], "the renamed icon lost its place");
+        for n in now.iter().filter(|n| *n != "F04") { assert_eq!(after[n], at[n]); }
+        assert!(d.text.lines().filter(|l| l.to_lowercase().ends_with("\tf04")).count() == 1, "one line for it: {}", d.text);
+        // the same through our own rename
+        assert_eq!(rename_entry("1\t2\tReport.txt\n", "report.TXT", "Final.txt").unwrap(), "1\t2\tFinal.txt\n");
+        // the public Desktop's items are whole paths: not the same as a plain name of the user's
+        assert_ne!(key("Steam.lnk"), key(r"C:\Users\Public\Desktop\Steam.lnk"));
+    }
+
+    #[test]
     fn positions_survive_the_file_both_ways_with_negative_coordinates_and_odd_names() {
         let items = [("a.txt", (0, 0)), ("New folder (2)", (-300, 90)), ("tab\u{e9} \u{65e5}\u{672c}.lnk", (4000, -180))];
         let text = saved_text(items.iter().map(|&(n, p)| (n, p)));
         let back = parse_saved(&text);
         assert_eq!(back.len(), 3);
-        for (n, p) in items { assert_eq!(back[n], p); }
+        for (n, p) in items { assert_eq!(back[&key(n)], p); }
         // a file from before the second monitor read the same way, and a garbled line is skipped
         assert_eq!(parse_saved("76\t64\tx\nnot a line\n\t\t\n")["x"], (76, 64));
         // and the cells come out the same after the round trip

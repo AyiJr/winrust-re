@@ -544,6 +544,8 @@ enum Late {
 }
 
 struct Live {
+    /// When the menu was offered: one that has been up for longer than [`MENU_UP`] is taken for gone (the bar died with it open).
+    since: Instant,
     id: u32,
     dir: PathBuf,
     paths: Vec<PathBuf>,
@@ -659,7 +661,7 @@ fn offer_now(hw: *mut c_void, dir: &Path, paths: &[PathBuf], key_at: Option<(i32
     let id = new_session();
     let req = Request { session: id, at, flags, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), items };
     // kept before the bar is asked: its first message back can come while it is still answering
-    SESSION.set(Some(Live { id, dir: dir.to_path_buf(), paths: paths.to_vec(), worker, late }));
+    SESSION.set(Some(Live { since: Instant::now(), id, dir: dir.to_path_buf(), paths: paths.to_vec(), worker, late }));
     // SAFETY: a timer of the window that is handling the click: it drains what the worker says
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(hw, TIMER, EVERY, None) };
     if filemenu::ask(hw, &req) { return true; }
@@ -735,6 +737,15 @@ pub(crate) fn terminal(dir: &Path) {
     }
 }
 
+/// How long a menu of the bar counts as open.
+const MENU_UP: Duration = Duration::from_secs(120);
+
+/// The bar's menu is up for a selection of this window: what the window lists again must wait (a rebuilt list under an open menu
+/// would have its Rename act on whatever stands at the old index).
+pub(crate) fn menu_open() -> bool {
+    SESSION.with_borrow(|c| c.as_ref().is_some_and(|s| s.since.elapsed() < MENU_UP))
+}
+
 /// The timer ([`TIMER`]): tells the bar what the worker has said since (the shell's list that came late, a submenu that filled).
 pub(crate) fn tick(hw: *mut c_void) {
     let live = SESSION.with_borrow_mut(|c| c.as_mut().map(|s| (s.id, s.drain())));
@@ -753,6 +764,9 @@ pub(crate) trait Win {
     fn reload(&self, hw: *mut c_void);
     /// Rename the selected item (its name opens for editing).
     fn rename(&self, hw: *mut c_void);
+    /// Rename `p`, the item the menu was made for (the list may have been rebuilt since: the window finds it again). The file
+    /// manager has only the selection.
+    fn rename_path(&self, hw: *mut c_void, _p: &Path) { self.rename(hw) }
     /// Open `p` (a file in its app, a folder in the window).
     fn open(&self, hw: *mut c_void, p: PathBuf);
     /// A folder in a new tab (the desktop starts a window of its own).
@@ -780,6 +794,8 @@ impl Win for Desk {
             }
         }
     }
+
+    fn rename_path(&self, _hw: *mut c_void, p: &Path) { crate::rename_row(p); }
 
     fn open(&self, hw: *mut c_void, p: PathBuf) {
         // SAFETY: the same call a double click makes.
@@ -847,7 +863,7 @@ pub(crate) fn act_with(w: &dyn Win, hw: *mut c_void, wp: usize, lp: isize) {
             // the shell's own: run on its worker (which tells the window to reload when it is done); the menu is let go after
             if let Some(w) = &s.worker { w.send(Cmd::Run(hw as isize, id, session)); }
         }
-        Act::Rename => w.rename(hw),
+        Act::Rename => match s.paths.as_slice() { [p] => w.rename_path(hw, p), _ => w.rename(hw) },
         Act::Zip => {
             let base = if s.paths.len() == 1 { s.paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { s.dir.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
             let dest = crate::jobs::free_name(&s.dir, &format!("{base}.zip"), false);
@@ -959,7 +975,7 @@ mod tests {
             Some((Box::new(Quiet) as Box<dyn Backend>, vec![ShellItem::new(7, "open", "Open")]))
         });
         assert!(matches!(await_built(&w, Duration::from_millis(50)), Built::Slow));
-        let mut live = Live { id: 1, dir: PathBuf::new(), paths: vec![], worker: Some(w), late: Late::Waiting };
+        let mut live = Live { since: Instant::now(), id: 1, dir: PathBuf::new(), paths: vec![], worker: Some(w), late: Late::Waiting };
         assert_eq!(live.fill(MORE_SUB), None, "not there yet: the bar spins");
         let end = Instant::now() + Duration::from_secs(5);
         let mut news = Vec::new();
