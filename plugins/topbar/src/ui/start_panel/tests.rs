@@ -808,6 +808,113 @@ fn whether_a_typed_word_is_a_command_is_never_looked_up_while_typing() {
 }
 
 #[test]
+fn a_list_that_does_not_fit_fades_at_its_edges_and_the_keys_bring_a_whole_item_into_view() {
+    // everything fits: no fade, nothing to scroll, the wheel does nothing
+    let mut p = panel();
+    type_in(&mut p, "paint");
+    let v = p.list_view();
+    assert!(p.list_h <= v.h);
+    assert_eq!(p.list_fades(0.0), (0.0, 0.0));
+    p.wheel(720.0, v.y + 40.0, false);
+    assert_eq!(p.list_scroll, 0.0);
+    // the user's case: one letter, every section, more than the window holds (here on a lower screen)
+    let mut p = StartPanel::with_data(demo::data("default", 3), Side::Bottom, 56.0);
+    p.fit((1440.0, 640.0));
+    type_in(&mut p, "s");
+    let v = p.list_view();
+    let last = p.found.flat.len() - 1;
+    assert!(p.list_h > v.h, "the list is taller than its window");
+    // at rest: the lower edge fades (there is more), the upper one does not
+    assert_eq!(p.list_fades(0.0), (0.0, 26.0));
+    assert_eq!(p.list_fades(10.0), (10.0, 26.0), "the upper edge fades in as the list leaves it");
+    assert_eq!(p.list_fades(300.0), (26.0, 26.0));
+    // the range: from the top to where the last row stands clear of the fading edge, its 30 of room under it
+    let end = p.list_h - v.h;
+    for _ in 0..40 {
+        p.wheel(720.0, v.y + 40.0, false);
+    }
+    assert_eq!(p.list_scroll, end);
+    let chip = p.spots[last];
+    assert_eq!(chip.y + chip.h - end, v.h - 30.0, "scrolled to the end, the last row is whole above the fade");
+    assert!(v.h - (chip.y + chip.h - end) >= 26.0);
+    for _ in 0..40 {
+        p.wheel(720.0, v.y + 40.0, true);
+    }
+    assert_eq!(p.list_scroll, 0.0);
+    // the keys go down the list: each item they reach is whole between the fading edges
+    let whole = |p: &StartPanel| {
+        let (r, top) = (p.spots[p.sel], if p.list_scroll > 0.0 { 26.0 } else { 0.0 });
+        r.y - p.list_scroll >= top && r.y + r.h - p.list_scroll <= v.h - 26.0
+    };
+    for i in 0..=last {
+        p.sel = i;
+        p.reveal_sel();
+        assert!(whole(&p), "going down, item {i} at scroll {}", p.list_scroll);
+    }
+    assert_eq!(p.list_scroll, end, "the last item is at the list's end");
+    // and back up: each is whole again, and the first of a section comes with its caption
+    for i in (0..=last).rev() {
+        p.sel = i;
+        p.reveal_sel();
+        assert!(whole(&p), "going up, item {i} at scroll {}", p.list_scroll);
+        if let Some(s) = p.found.secs.iter().position(|s| s.items.start == i) {
+            assert!(p.heads[s] - p.list_scroll >= if p.list_scroll > 0.0 { 26.0 } else { 0.0 }, "the caption of section {s} is in view over its first item");
+        }
+    }
+    assert_eq!(p.list_scroll, 0.0);
+}
+
+#[test]
+fn the_web_and_claude_links_carry_the_query_whole_and_harmless() {
+    use results::{CLAUDE, WEB, link};
+    assert_eq!(link(WEB, "duet"), "https://www.bing.com/search?q=duet");
+    assert_eq!(link(WEB, "  rock & roll  "), "https://www.bing.com/search?q=rock%20%26%20roll");
+    assert_eq!(link(WEB, r#"say "hi" 100% #1 a=b,c"#), "https://www.bing.com/search?q=say%20%22hi%22%20100%25%20%231%20a%3Db%2Cc");
+    assert_eq!(link(WEB, "дуэт"), "https://www.bing.com/search?q=%D0%B4%D1%83%D1%8D%D1%82");
+    assert_eq!(link(CLAUDE, "what is a duet?"), "claude://claude.ai/new?q=what%20is%20a%20duet%3F");
+    // nothing of the query is left that a command line or explorer.exe could read as its own: only letters, digits and %XX
+    for q in ["a b", r#"" /select,C:\ ""#, "x&calc", "%TEMP%", "я ё", "tab\there"] {
+        let url = link(WEB, q);
+        assert!(url[WEB.len()..].chars().all(|c| c.is_ascii_alphanumeric() || c == '%'), "{url}");
+    }
+    // a very long one is cut to what an address may be, at a whole letter (two bytes, six characters each)
+    let long = link(WEB, &"я".repeat(5000));
+    assert!(long.len() <= 2000 && long.len() > 1990 && (long.len() - WEB.len()).is_multiple_of(6));
+    assert!(link(CLAUDE, &"a".repeat(5000)).len() == 2000);
+}
+
+#[test]
+fn claude_is_found_by_its_address_for_the_user_or_the_machine_or_by_its_package_among_the_apps() {
+    let app = |key: &str| App { name: "Claude".to_string(), path: key.encode_utf16().collect() };
+    let only = |want: &'static str| move |key: &str| key == want;
+    assert!(!results::has_claude(|_| false, &[]));
+    // the user's own registration, which is where the Store app puts it
+    assert!(results::has_claude(only(r"HKCU\Software\Classes\claude\shell\open\command"), &[]));
+    assert!(results::has_claude(only(r"HKLM\SOFTWARE\Classes\claude\shell\open\command"), &[]));
+    assert!(results::has_claude(only(r"HKCR\claude\shell\open\command"), &[]));
+    assert!(!results::has_claude(only(r"HKCR\claude"), &[]), "the address must have a program to open it");
+    // no registry view shows it (a bar started before the user's classes were there): the package in the app list does
+    assert!(results::has_claude(|_| false, &[app(r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude")]));
+    assert!(!results::has_claude(|_| false, &[app(r"C:\Tools\Claude notes.lnk")]), "an app that is only called Claude is not it");
+}
+
+/// What this machine says about Claude (reads only; run it by name: `cargo test ... -- --ignored claude_on_this_machine --nocapture`).
+#[test]
+#[ignore = "reads this machine's registry and app list"]
+fn claude_on_this_machine() {
+    for key in [r"HKCU\Software\Classes\claude\shell\open\command", r"HKLM\SOFTWARE\Classes\claude\shell\open\command", r"HKCR\claude\shell\open\command", r"HKCR\claude"] {
+        println!("{key}: {} {:?}", winrust_common::reg::exists(key, None), winrust_common::reg::get_text(key, ""));
+    }
+    apps::load();
+    let all = apps::all();
+    for a in all.iter().filter(|a| key_of(a).to_lowercase().contains("claude") || a.name.to_lowercase().contains("claude")) {
+        println!("app: {:?} = {:?}", a.name, key_of(a));
+    }
+    println!("has_claude: {}", results::has_claude(|key| winrust_common::reg::exists(key, None), &all));
+    println!("https handler: {:?}", apps::https_handler());
+}
+
+#[test]
 fn tab_goes_round_the_filters_and_escape_clears_the_query_and_the_filter() {
     const VK_TAB: u32 = 0x09;
     let mut p = panel();

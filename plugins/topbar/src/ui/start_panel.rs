@@ -517,7 +517,7 @@ impl StartPanel {
         let data = Data { tabs: Tabs::load(), apps: None, recent: apps::recent(60), user: apps::user(), desks, can_add_desk, on_desk: Rc::new(on_desk) };
         let mut p = Self::with_data(data, side, bar);
         p.term = winrust_common::installed(r"rs-term\rs-term.exe");
-        p.claude = Self::has_claude();
+        p.claude = results::has_claude(|key| winrust_common::reg::exists(key, None), &p.base);
         p.removal = crate::uninstall::removal;
         p
     }

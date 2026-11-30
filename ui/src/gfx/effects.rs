@@ -278,6 +278,44 @@ impl Canvas<'_> {
         }
     }
 
+    /// Runs `f` with everything it draws kept to `r` and fading out towards its upper and lower edge over `top` and `bottom`
+    /// DIPs: CSS `mask-image: linear-gradient(to bottom, transparent, #000 <top>, #000 calc(100% - <bottom>), transparent)` on
+    /// a scrolling list, which says there is more beyond the edge without a hard cut. With neither it is a plain clip.
+    pub fn faded_edges(&mut self, r: Rect, top: f32, bottom: f32, f: impl FnOnce(&mut Self)) {
+        if (top <= 0.0 && bottom <= 0.0) || r.h <= 0.0 {
+            return self.clipped(r, f);
+        }
+        let (a, b) = ((top / r.h).clamp(0.0, 0.5), 1.0 - (bottom / r.h).clamp(0.0, 0.5));
+        let ink = |alpha: f32| Rgba::new(0.0, 0.0, 0.0, alpha).d2d();
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: ink(if top > 0.0 { 0.0 } else { 1.0 }) },
+            D2D1_GRADIENT_STOP { position: a, color: ink(1.0) },
+            D2D1_GRADIENT_STOP { position: b, color: ink(1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: ink(if bottom > 0.0 { 0.0 } else { 1.0 }) },
+        ];
+        let (rt, ctx) = (self.rt(), self.dev().cur.clone());
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: Vector2 { X: r.x, Y: r.y + r.h } };
+        // SAFETY: plain brush creation on the target.
+        let brush = unsafe { self.stops(&stops).and_then(|coll| rt.CreateLinearGradientBrush(&props, None, &coll).ok()).and_then(|b| b.cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>().ok()) };
+        let Some(brush) = brush else { return self.clipped(r, f) };
+        let mut params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: r.d2d(),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(Some(brush)),
+            ..Default::default()
+        };
+        // SAFETY: the layer is popped right after `f`; the brush reference we hold is released once it is gone.
+        unsafe { ctx.PushLayer(&params, None) };
+        f(self);
+        // SAFETY: matches the PushLayer above; the brush reference is dropped exactly once.
+        unsafe {
+            ctx.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+    }
+
     /// Runs `f` with everything it draws clipped to the geometry `mask` (a layer; the shape is in window coordinates).
     fn under_mask(&mut self, mask: ID2D1Geometry, f: impl FnOnce(&mut Self)) {
         let ctx = self.dev().cur.clone();

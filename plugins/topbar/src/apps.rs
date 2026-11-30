@@ -212,6 +212,12 @@ fn pick_browser(default: Option<&str>, exes: &[String]) -> Option<usize> {
 
 /// The exe of the default handler of `https`, as Windows reads it (the same association Settings shows), lower case.
 fn default_browser_exe() -> Option<String> {
+    let path = https_handler()?;
+    Some(path.rsplit(['\\', '/']).next().unwrap_or(&path).to_lowercase())
+}
+
+/// The program that opens `https` links (the default browser), by its full path.
+pub fn https_handler() -> Option<String> {
     use windows_sys::Win32::UI::Shell::AssocQueryStringW;
     const NOTRUNCATE: u32 = 0x20;
     const IS_PROTOCOL: u32 = 0x1000;
@@ -220,8 +226,7 @@ fn default_browser_exe() -> Option<String> {
     let mut n = buf.len() as u32;
     // SAFETY: the text goes into a local buffer of the size given.
     let rc = unsafe { AssocQueryStringW(NOTRUNCATE | IS_PROTOCOL, EXECUTABLE, wide("https").as_ptr(), std::ptr::null(), buf.as_mut_ptr(), &mut n) };
-    let path = (rc == 0 && n > 1).then(|| String::from_utf16_lossy(&buf[..(n as usize - 1).min(buf.len())]))?;
-    Some(path.rsplit(['\\', '/']).next().unwrap_or(&path).to_lowercase())
+    (rc == 0 && n > 1).then(|| String::from_utf16_lossy(&buf[..(n as usize - 1).min(buf.len())]))
 }
 
 /// Where every app of the list stands in "All apps". Runs on the loading thread: it reads each shortcut's target (the exe that
