@@ -52,6 +52,8 @@ mod desks_demo;
 mod desks_probe;
 #[cfg(test)]
 mod desks_probe_games;
+#[cfg(test)]
+mod restore_probe;
 mod wins;
 mod wmi;
 mod render;
@@ -491,8 +493,34 @@ pub(crate) unsafe fn bring(w: HWND) {
     }
     force_fg(w);
     if IsIconic(w) != 0 {
-        ShowWindowAsync(w, SW_RESTORE); // a busy app is restored when it can; the bar does not wait for it
+        // SwitchToThisWindow only posts the restore to the window's thread: a restore of our own sent now arrives next to it, and
+        // whichever comes second finds the window already back, and restores a maximized one once more, to its normal size
+        // (the Claude app came back small). So it is asked for only when the window is still minimized after a while.
+        let w = w as isize;
+        std::thread::spawn(move || unsafe {
+            let w = w as HWND;
+            for _ in 0..RESTORE_WAIT_MS / 100 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if IsIconic(w) == 0 {
+                    return;
+                }
+            }
+            let mut p: WINDOWPLACEMENT = zeroed();
+            p.length = size_of::<WINDOWPLACEMENT>() as u32;
+            GetWindowPlacement(w, &mut p);
+            ShowWindowAsync(w, restore_cmd(p.flags)); // async: a busy app is restored when it can
+        });
     }
+}
+
+/// How long a window gets to come back from `SwitchToThisWindow` before `bring` asks again.
+const RESTORE_WAIT_MS: u32 = 2000;
+
+/// The show command that brings a minimized window back to what it was (`SW_RESTORE` is not that when it arrives after the
+/// window came back: it restores a maximized one to its normal size). A window that was maximized when it was minimized
+/// (`WPF_RESTORETOMAXIMIZED`) is shown maximized, any other normal.
+fn restore_cmd(placement_flags: u32) -> i32 {
+    if placement_flags & WPF_RESTORETOMAXIMIZED != 0 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL }
 }
 
 /// Fills `r` (right / bottom exclusive) in colour `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased
@@ -779,6 +807,15 @@ fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_minimized_window_comes_back_as_it_was() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WPF_RESTORETOMAXIMIZED, WPF_SETMINPOSITION};
+        assert_eq!(super::restore_cmd(WPF_RESTORETOMAXIMIZED), SW_SHOWMAXIMIZED, "maximized before it was minimized");
+        assert_eq!(super::restore_cmd(WPF_RESTORETOMAXIMIZED | WPF_SETMINPOSITION), SW_SHOWMAXIMIZED);
+        assert_eq!(super::restore_cmd(0), SW_SHOWNORMAL);
+        assert_eq!(super::restore_cmd(WPF_SETMINPOSITION), SW_SHOWNORMAL);
+    }
+
     #[test]
     fn mix_blends() {
         use winrust_common::style::rgb;
