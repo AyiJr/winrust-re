@@ -1159,3 +1159,106 @@ fn the_launcher_waits_for_the_lookup_of_uninstall_and_acts_on_its_answer_only_if
     p.tick(0, &mut cx);
     assert!(p.pending.is_none() && !cx.close_asked());
 }
+
+// ---- Steam games ----
+
+/// The launcher over the made-up machine with its three made-up games; the machine's own answer to "can it be removed" is a game's.
+fn games_panel() -> StartPanel {
+    let mut p = StartPanel::with_data(demo::data("games", 3), Side::Bottom, 56.0);
+    p.removal = |a| apps::steam_id(&a.path).map(Removal::Steam);
+    p.fit((1440.0, 900.0));
+    p
+}
+
+fn menu_icons(p: &StartPanel) -> Vec<&'static str> {
+    p.menu.as_ref().unwrap().rows.iter().filter_map(|r| match r {
+        MenuRow::Item { icon, .. } | MenuRow::Sub { icon, .. } => Some(*icon),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn games_stand_in_all_apps_among_the_others_and_not_in_a_state_that_has_none() {
+    let p = games_panel();
+    let games: Vec<usize> = ["Ember Grove", "Quiet Orchard", "Tidal Arcade"].iter().map(|n| cell_named(&p, n)).collect();
+    // after the built-in apps, in the list's order, before the folders of the design
+    assert_eq!(games, [12, 13, 14]);
+    assert!(matches!(&p.cells[games[0]], Cell::App(a) if apps::steam_id(&a.path) == Some(990_001) && crate::wstr_of(&a.path) == "steam://rungameid/990001"));
+    assert!(!panel().cells.iter().any(|c| matches!(c, Cell::App(a) if apps::steam_id(&a.path).is_some())));
+}
+
+#[test]
+fn the_search_finds_a_game_by_name_initials_and_a_typo_and_calls_it_a_steam_game() {
+    for q in ["ember", "EMBER GR", "eg", "embr"] {
+        let mut p = games_panel();
+        type_in(&mut p, q);
+        let first = p.found.flat.first().unwrap_or_else(|| panic!("{q}: nothing found"));
+        assert!(matches!(&first.what.what, results::Do::App(a) if a.name == "Ember Grove"), "{q}: the game is the top hit");
+        assert_eq!(first.what.sub, apps::steam_game_label());
+    }
+    assert!(["Steam game", "Игра Steam", "Steam ゲーム", "Jogo da Steam", "Steam 游戏"].contains(&apps::steam_game_label()));
+    // an ordinary app keeps saying "App" (the word of the language that is set)
+    let mut p = games_panel();
+    type_in(&mut p, "paint");
+    assert_ne!(p.found.flat[0].what.sub, apps::steam_game_label());
+    assert!(["App", "Приложение", "アプリ", "应用"].contains(&p.found.flat[0].what.sub.as_str()));
+    // a game in a folder says the folder, as any app does
+    let mut p = games_panel();
+    p.tabs.new_folder_with(tabs::Place::All, "steam://rungameid/990001", "Fun");
+    p.update();
+    type_in(&mut p, "ember");
+    assert!(p.found.flat[0].what.sub.contains("Fun") && p.found.flat[0].what.sub != apps::steam_game_label());
+}
+
+#[test]
+fn a_games_menus_have_open_tabs_folder_bar_and_steams_uninstall_and_no_run_as_administrator() {
+    let mut p = games_panel();
+    p.fit((1440.0, 900.0));
+    // the grid's menu
+    let at = middle(p.lay.cell(cell_named(&p, "Ember Grove"), 0.0));
+    right_click(&mut p, at);
+    assert_eq!(menu_icons(&p), [G_OPEN, G_TAG, G_FOLDER, G_BAR_PIN, G_TRASH]);
+    let (_, danger, what) = uninstall_row(&p).expect("a game always has the row");
+    assert!(danger && what == Removal::Steam(990_001));
+    assert!(p.escape());
+    // the search card's menu: its folder shown, no shield
+    let mut p = games_panel();
+    type_in(&mut p, "ember");
+    let r = p.spots[0];
+    p.hit_menu(0, (r.x + 150.0, p.list_view().y + r.cy() + 10.0));
+    let icons = menu_icons(&p);
+    assert!(icons.contains(&G_REVEAL) && !icons.contains(&G_SHIELD), "{icons:?}");
+    assert!(icons.contains(&G_PIN) && icons.contains(&G_BAR_PIN) && icons.contains(&G_TRASH) && icons.contains(&G_OPEN));
+    assert!(matches!(uninstall_row(&p), Some((_, true, Removal::Steam(990_001)))));
+    // the top hit's quick buttons: the folder only
+    assert_eq!(p.quick().iter().map(|q| q.0).collect::<Vec<_>>(), [G_FOLDER]);
+    // an ordinary app keeps the shield and the folder
+    let mut p = games_panel();
+    type_in(&mut p, "paint");
+    assert_eq!(p.quick().iter().map(|q| q.0).collect::<Vec<_>>(), [G_SHIELD, G_FOLDER]);
+    let r = p.spots[0];
+    p.hit_menu(0, (r.x + 150.0, p.list_view().y + r.cy() + 10.0));
+    assert!(menu_icons(&p).contains(&G_SHIELD));
+}
+
+#[test]
+fn a_game_goes_into_a_tab_and_a_folder_by_its_address() {
+    let mut p = games_panel();
+    let key = "steam://rungameid/990001";
+    // "Show in tabs": the tick turns, and the game shows in that tab
+    let at = middle(p.lay.cell(cell_named(&p, "Ember Grove"), 0.0));
+    right_click(&mut p, at);
+    open_sub_of(&mut p, G_TAG);
+    choose_in_sub(&mut p, G_TAG);
+    assert!(p.tabs.has(0, key));
+    assert!(p.escape());
+    p.show_tab(Some(0));
+    assert!(p.cells.iter().any(|c| matches!(c, Cell::App(a) if a.name == "Ember Grove")));
+    // "Move to folder": a new one with the game in it
+    let mut p = games_panel();
+    let at = middle(p.lay.cell(cell_named(&p, "Tidal Arcade"), 0.0));
+    right_click(&mut p, at);
+    open_sub_of(&mut p, G_FOLDER);
+    choose_in_sub(&mut p, G_NEW_FOLDER);
+    assert!(p.tabs.all.iter().any(|it| matches!(it, tabs::Item::Folder(f) if f.apps == ["steam://rungameid/990003"])));
+}

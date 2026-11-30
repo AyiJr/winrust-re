@@ -101,7 +101,7 @@ pub(super) enum How {
 #[derive(Clone)]
 pub(super) struct Thing {
     /// The line under the name: an app's folder, a file's, a setting's page.
-    sub: String,
+    pub(super) sub: String,
     /// A value at the card's right end ("64%"), or when a file was opened last.
     extra: String,
     glyph: &'static str,
@@ -349,7 +349,8 @@ impl StartPanel {
             self.tabs.all.iter().filter_map(|it| if let Item::Folder(f) = it { Some(f) } else { None }).flat_map(|f| f.apps.iter().map(move |a| (a.to_lowercase(), f.name.as_str()))).collect();
         let app = t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用");
         for a in &self.base {
-            let sub = folders.get(&key_of(a).to_lowercase()).map_or_else(|| app.to_string(), |f| tf!("В папке «{}»", "In {}", ja: "{} 内", pt: "Em {}", zh: "在 {} 中", f));
+            let kind = if apps::steam_id(&a.path).is_some() { apps::steam_game_label() } else { app };
+            let sub = folders.get(&key_of(a).to_lowercase()).map_or_else(|| kind.to_string(), |f| tf!("В папке «{}»", "In {}", ja: "{} 内", pt: "Em {}", zh: "在 {} 中", f));
             v.push(cand(Kind::App, &a.name, String::new(), 0, Thing::new(sub, Do::App(a.clone()))));
         }
         // the files opened last, then what the search service has answered for this very query
@@ -602,6 +603,7 @@ impl StartPanel {
     /// administrator and in its folder, a file in its folder, a switch on its page of Settings.
     pub(super) fn quick(&self) -> Vec<(&'static str, How)> {
         match self.found.flat.first().filter(|_| self.found.top).map(|h| &h.what.what) {
+            Some(Do::App(a)) if apps::steam_id(&a.path).is_some() => vec![(G_FOLDER, How::Second)],
             Some(Do::App(a)) if self.fixed || apps::is_file(a) => vec![(G_SHIELD, How::Admin), (G_FOLDER, How::Second)],
             Some(Do::File { .. }) => vec![(G_FOLDER, How::Second)],
             Some(Do::Switch(..)) => vec![(icons::GEAR, How::Second)],
@@ -665,7 +667,7 @@ impl StartPanel {
         let open = super::content::open_str;
         match (what, how) {
             (Do::App(a), How::Admin) if apps::is_file(&a) => cx.close_then(move || apps::launch_admin(&a)),
-            (Do::App(a), How::Second) if apps::is_file(&a) => cx.close_then(move || apps::reveal(&a)),
+            (Do::App(a), How::Second) if apps::has_place(&a) => cx.close_then(move || apps::reveal(&a)),
             (Do::App(a), _) => cx.close_then(move || apps::launch(&a)),
             (Do::File { path, .. }, How::Second) => cx.close_then(move || winrust_common::reveal(&path)),
             (Do::File { path, .. }, _) => cx.close_then(move || open(&path)),

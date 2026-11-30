@@ -94,6 +94,22 @@ impl StartPanel {
                     self.hit_menu(0, (r.x + 150.0, self.list_view().y + r.cy() + 10.0)); // on the top hit's card
                 }
             }
+            // a Steam game: its menu in the grid (Open, tabs, folders, the bar, Uninstall that is Steam's own), and on the search's card
+            "menu-game" | "menu-hit-game" => {
+                self.removal = |a| apps::steam_id(&a.path).map(Removal::Steam);
+                if state == "menu-game" {
+                    if let (Some(i), Some(app)) = (cell(&self, "Ember Grove"), app(&self, "Ember Grove")) {
+                        let m = middle(&self, i);
+                        self.open_menu(MenuOf::App(app, None), (m.0 + 16.0, m.1 + 12.0));
+                    }
+                } else {
+                    self.focus = true;
+                    self.set_query("ember".to_string());
+                    if let Some(r) = self.spots.first().copied() {
+                        self.hit_menu(0, (r.x + 150.0, self.list_view().y + r.cy() + 10.0));
+                    }
+                }
+            }
             "menu-folder" => {
                 if let Some((i, Cell::Folder { slot, .. })) = cell(&self, "Craft").map(|i| (i, self.cells[i].clone())) {
                     let m = middle(&self, i);

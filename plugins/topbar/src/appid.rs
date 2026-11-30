@@ -64,11 +64,12 @@ pub(crate) struct Store {
     pub name: String,
 }
 
-/// What the machine has to offer: the Start menu shortcuts and the Apps folder.
+/// What the machine has to offer: the Start menu shortcuts, the Apps folder and Steam's installed games.
 #[derive(Default)]
 pub(crate) struct Known {
     pub links: Vec<Link>,
     pub store: Vec<Store>,
+    pub games: Vec<winrust_common::steam::Game>,
 }
 
 /// What starts the app (and what a pin of it holds).
@@ -78,6 +79,9 @@ pub(crate) enum Launch {
     Lnk(String),
     /// A Store app: started by its app id, as the launcher does.
     Aumid(String),
+    /// A Steam game: started by Steam (`steam://rungameid/<id>`), as its Start entry is. The game's own exe started outside Steam
+    /// often fails (no overlay, no login, no cloud saves).
+    Steam(u32),
     Exe { exe: String, args: String },
 }
 
@@ -88,6 +92,8 @@ pub(crate) enum Via {
     Shortcut,
     Ancestor,
     Own,
+    /// The window's exe lives in the folder of a game of Steam's library.
+    Game,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -343,6 +349,11 @@ pub(crate) fn resolve(w: &Window, known: &Known, ident: &dyn Fn(&str) -> Ident) 
     let res = |name: String, launch: Launch, exe: &str, args: &str, icon_from: String, via| Resolved { name, launch, exe: exe.to_lowercase(), args: args.to_string(), aumid: aumid.clone(), icon_from, via };
     let from_link = |l: &Link, via| res(l.name.clone(), Launch::Lnk(l.path.clone()), &l.target, &l.args, l.path.clone(), via);
 
+    // 0. a game of Steam's library: the window's own exe is in the game's folder. The library names it, its windows are one app, and
+    // pinning it pins Steam's address. (A game is not Steam, though Steam started it: this is why it is asked before the ancestors.)
+    if let Some(g) = winrust_common::steam::owner(&known.games, &own.exe) {
+        return res(g.name.clone(), Launch::Steam(g.appid), &own.exe, "", own.exe.clone(), Via::Game);
+    }
     // a. the window's own word
     if let Some(r) = &w.relaunch
         && let Some((exe, args)) = split_command(&r.command)
@@ -391,6 +402,7 @@ impl Resolved {
         match &self.launch {
             Launch::Lnk(p) => p.clone(),
             Launch::Aumid(id) => format!(r"shell:AppsFolder\{id}"),
+            Launch::Steam(id) => winrust_common::steam::run_uri(*id),
             Launch::Exe { exe, .. } => exe.clone(),
         }
     }
@@ -398,6 +410,10 @@ impl Resolved {
     /// What the windows of one app are grouped by (the window's own AppUserModelID tells two web apps of one browser apart). Of a host
     /// (javaw.exe runs any Java app) the shortcut or the arguments tell the apps apart too.
     pub(crate) fn group(&self) -> String {
+        // the launcher and the game of one Steam game (different exes) are one app
+        if let Launch::Steam(id) = &self.launch {
+            return format!("steam|{id}");
+        }
         let host = if is_host(&self.exe) { format!("|{}|{}", self.open_target().to_lowercase(), self.args.to_lowercase()) } else { String::new() };
         format!("{}|{}{host}", self.exe, self.aumid)
     }
@@ -579,6 +595,7 @@ pub(crate) unsafe fn read_known() -> Known {
             k.links.push(read_link(&path, &a.name));
         }
     }
+    k.games = apps::games();
     // the Apps folder also lists what the Start menu has shortcuts for; the ones that carry an id answer to it, the rest are
     // plain apps found already
     for (name, id) in apps::apps_folder() {
@@ -792,7 +809,7 @@ mod tests {
         }
     }
     fn known(links: Vec<Link>) -> Known {
-        Known { links, store: vec![] }
+        Known { links, ..Known::default() }
     }
     const STEAM: &str = r"c:\program files (x86)\steam\steam.exe";
     const HELPER: &str = r"c:\program files (x86)\steam\bin\cef\cef.win7x64\steamwebhelper.exe";
@@ -879,7 +896,7 @@ mod tests {
     fn the_app_id_finds_the_shortcut_that_carries_it_or_the_store_app() {
         let mut l = link("Chat", r"c:\x\chat\update.exe", "--processStart chat.exe");
         l.aumid = "com.squirrel.Chat.Chat".into();
-        let k = Known { links: vec![link("Z", r"c:\z.exe", ""), l], store: vec![Store { id: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(), name: "Calculator".into() }] };
+        let k = Known { links: vec![link("Z", r"c:\z.exe", ""), l], store: vec![Store { id: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(), name: "Calculator".into() }], ..Known::default() };
         let mut w = win(vec![p(r"c:\x\chat\app-1\chat.exe", None)]);
         w.aumid = "com.squirrel.chat.chat".into();
         let r = resolve(&w, &k, &product);
@@ -985,6 +1002,41 @@ mod tests {
     }
 
     #[test]
+    fn a_window_in_a_games_folder_is_that_game_and_pins_steams_address() {
+        let game = |id: u32, name: &str, dir: &str| winrust_common::steam::Game { appid: id, name: name.into(), dir: dir.into(), size: 0, last_played: 0, icon: None, exe: None };
+        let dir = r"h:\steamlibrary\steamapps\common\age of empires iv";
+        let exe = format!(r"{dir}\relicardinal.exe");
+        let k = Known { links: vec![link("Steam", STEAM, "")], games: vec![game(1466860, "Age of Empires IV: Anniversary Edition", r"H:\SteamLibrary\steamapps\common\Age of Empires IV")], ..Known::default() };
+        // started by Steam (it is the parent) or by hand: named by the library, never Steam, and it starts through Steam
+        for chain in [vec![p(&exe, None), p(STEAM, None)], vec![p(&exe, None), p(r"c:\windows\explorer.exe", None)]] {
+            let r = resolve(&win(chain), &k, &product);
+            assert_eq!((r.name.as_str(), r.via, r.exe.as_str()), ("Age of Empires IV: Anniversary Edition", Via::Game, exe.as_str()));
+            assert_eq!(r.launch, Launch::Steam(1466860));
+            assert_eq!(r.open_target(), "steam://rungameid/1466860");
+            assert_eq!(r.icon_from, exe);
+        }
+        // a helper of the game that lives in its folder is the game's window too: one button
+        let helper = format!(r"{dir}\bin\crashpad_handler.exe");
+        assert_eq!(resolve(&win(vec![p(&helper, None)]), &k, &product).launch, Launch::Steam(1466860));
+        // Steam's own windows are still Steam, and a program outside every game's folder is not a game
+        let steam = resolve(&win(vec![p(HELPER, None), p(STEAM, None)]), &k, &product);
+        assert_eq!((steam.name.as_str(), steam.via), ("Steam", Via::Shortcut));
+        assert_eq!(resolve(&win(vec![p(r"h:\steamlibrary\steamapps\common\age of empires iv 2\x.exe", None)]), &k, &product).via, Via::Own);
+        // no library read (Steam not installed): the old rules, unchanged
+        let none = resolve(&win(vec![p(&exe, None), p(STEAM, None)]), &known(vec![link("Steam", STEAM, "")]), &product);
+        assert_eq!(none.via, Via::Own);
+        // the windows of one game are one group, whichever exe of it they run (a launcher and the game), and not Steam's or another game's
+        let other = resolve(&win(vec![p(&format!(r"{dir}\launcher\start.exe"), None)]), &k, &product);
+        let game_win = resolve(&win(vec![p(&exe, None)]), &k, &product);
+        assert_ne!(other.exe, game_win.exe);
+        assert_eq!(other.group(), game_win.group());
+        assert_eq!(game_win.group(), "steam|1466860");
+        assert_ne!(game_win.group(), steam.group());
+        // the pin of a game and its windows meet on the id the pin carries
+        assert_eq!(crate::pins::steam_pin_id(1466860), "steam.app.1466860");
+    }
+
+    #[test]
     fn two_java_apps_under_one_javaw_are_two_buttons_and_start_with_their_own_arguments() {
         let java = r"c:\program files\java\bin\javaw.exe";
         let k = known(vec![link("App A", java, "-jar c:\\a\\a.jar"), link("App B", java, "-jar c:\\b\\b.jar")]);
@@ -1056,6 +1108,7 @@ mod tests {
                 let how = match &r.launch {
                     Launch::Lnk(p) => format!("lnk {p}"),
                     Launch::Aumid(i) => format!("aumid {i}"),
+                    Launch::Steam(i) => format!("steam game {i}"),
                     Launch::Exe { exe, args } => format!("exe {exe} args [{args}]"),
                 };
                 lines.push(format!("{own} (parents {parents:?}; aumid {aumid:?}; relaunch {}) -> {:?} | {:?} | {how} | target {} args [{}]", f.relaunch.is_some(), r.name, r.via, r.exe, r.args));

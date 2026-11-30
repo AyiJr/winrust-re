@@ -5,8 +5,9 @@ use super::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed as Rlx};
 
-/// An app of the Start menu: its name and what to open (a shortcut, an exe, or `shell:AppsFolder\<id>` for a Store app),
-/// NUL-terminated.
+/// An app of the Start menu: its name and what to open (a shortcut, an exe, `shell:AppsFolder\<id>` for a Store app, or
+/// `steam://rungameid/<id>` for a game of Steam's library), NUL-terminated. The path is also the app's key in the tabs, the folders and
+/// the Start pins, which is why a game's is its address: it is the same after a restart whatever folder the game lives in.
 #[derive(Clone, PartialEq)]
 pub struct App {
     pub name: String,
@@ -70,8 +71,13 @@ pub fn load() {
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    // what each entry leads to (a shortcut's target): read once, for the games below and for the ranks
+    let mut targets: Vec<String> = v.iter().map(|(_, p)| target_of(p)).collect();
+    // Steam's games are entries of their own, from the library (not from the Start menu's .url files); one that has an entry
+    // already (a shortcut into its folder) is left out. No Steam: nothing but one registry lookup.
+    add_games(&mut v, &mut targets, &steam_games());
     // where each app stands in "All apps" is settled before the list is published, so the first open is already in order
-    *RANKS.lock().unwrap() = Some(rank_all(&v));
+    *RANKS.lock().unwrap() = Some(rank_all(&v, &targets));
     *APPS.lock().unwrap() = v;
     GEN.fetch_add(1, Rlx);
     ui::panel::refresh(); // a panel that opened before the list was ready fills in
@@ -229,15 +235,21 @@ pub fn https_handler() -> Option<String> {
     (rc == 0 && n > 1).then(|| String::from_utf16_lossy(&buf[..(n as usize - 1).min(buf.len())]))
 }
 
-/// Where every app of the list stands in "All apps". Runs on the loading thread: it reads each shortcut's target (the exe that
-/// tells ours and the browsers apart) and so settles its glyph too, which the panels then find in the cache.
-fn rank_all(list: &[(String, Vec<u16>)]) -> HashMap<Vec<u16>, u8> {
+/// What an entry of the list leads to: a shortcut's target, else the entry itself (an exe, `shell:AppsFolder\<id>`, a game's address).
+/// Reads the shortcut through COM on this thread.
+fn target_of(p: &[u16]) -> String {
+    let s = wstr_of(p);
+    // SAFETY: a shell link read on this thread (COM is up: the Apps folder was listed here).
+    if s.to_lowercase().ends_with(".lnk") { unsafe { lnk_target(p) } } else { s }
+}
+
+/// Where every app of the list stands in "All apps" (`targets`: what each leads to, see [`target_of`]). Runs on the loading thread:
+/// it tells ours and the browsers apart by the exe and so settles each glyph too, which the panels then find in the cache.
+fn rank_all(list: &[(String, Vec<u16>)], targets: &[String]) -> HashMap<Vec<u16>, u8> {
     let exes: Vec<String> = list
         .iter()
-        .map(|(_, p)| {
-            let s = wstr_of(p);
-            // SAFETY: a shell link read on this thread (COM is up: the Apps folder was listed here).
-            let target = if s.to_lowercase().ends_with(".lnk") { unsafe { lnk_target(p) } } else { s };
+        .zip(targets)
+        .map(|((_, p), target)| {
             glyph_with(p, || target.clone());
             let exe = target.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
             if exe.ends_with(".exe") { exe } else { String::new() }
@@ -247,14 +259,206 @@ fn rank_all(list: &[(String, Vec<u16>)]) -> HashMap<Vec<u16>, u8> {
     list.iter().zip(&exes).enumerate().map(|(i, ((_, p), exe))| (p.clone(), if Some(i) == browser { BROWSER_RANK } else { rank_of(exe, glyph_ready(p).is_some()) })).collect()
 }
 
+// ---------- Steam games ----------
+
+use winrust_common::steam;
+
+static GAMES: Mutex<Vec<steam::Game>> = Mutex::new(Vec::new()); // what the last read of Steam's libraries found
+static STEAM_SEEN: Mutex<Option<(PathBuf, u64)>> = Mutex::new(None); // the Steam folder, and the stamp of its libraries, GAMES was read at
+
+/// The app id when `path` is a game's launch address (`steam://rungameid/<id>`): how an entry of the list says it is a game, and
+/// the key a tab, a folder or a pin keeps it by. Nothing is looked up.
+pub fn steam_id(path: &[u16]) -> Option<u32> {
+    steam::appid_of_uri(&wstr_of(path))
+}
+
+/// What the search says under a game's name.
+pub fn steam_game_label() -> &'static str {
+    t!("Игра Steam", "Steam game", ja: "Steam ゲーム", pt: "Jogo da Steam", zh: "Steam 游戏")
+}
+
+/// The game an entry of the list stands for, as the library has it.
+pub fn game_of(path: &[u16]) -> Option<steam::Game> {
+    let id = steam_id(path)?;
+    GAMES.lock().unwrap().iter().find(|g| g.appid == id).cloned()
+}
+
+/// Every game the library has, for matching a running window to one.
+pub fn games() -> Vec<steam::Game> {
+    GAMES.lock().unwrap().clone()
+}
+
+/// A stamp of what Steam keeps its game list in: the libraries' list, each library's `steamapps` folder and its manifests, and the
+/// folder of pictures. It moves when a game is installed, finished updating or removed, or its picture arrived.
+fn steam_stamp(root: &std::path::Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut mix = |p: &std::path::Path| {
+        if let Ok(m) = std::fs::metadata(p) {
+            (p, m.modified().ok(), m.len()).hash(&mut h);
+        }
+    };
+    mix(&root.join("steamapps").join("libraryfolders.vdf"));
+    mix(&root.join("appcache").join("librarycache"));
+    for lib in steam::libraries(root) {
+        let apps = lib.join("steamapps");
+        mix(&apps);
+        for e in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().to_lowercase().starts_with("appmanifest_") {
+                mix(&e.path());
+            }
+        }
+    }
+    h.finish()
+}
+
+/// Steam's installed games. Read from the manifests only when the stamp of the libraries moved since the last read; a launcher open
+/// that changed nothing reads a few folder entries. No Steam on the machine: one registry lookup, nothing else.
+fn steam_games() -> Vec<steam::Game> {
+    let Some(root) = steam::root() else {
+        *STEAM_SEEN.lock().unwrap() = None;
+        GAMES.lock().unwrap().clear();
+        return Vec::new();
+    };
+    let stamp = steam_stamp(&root);
+    if STEAM_SEEN.lock().unwrap().as_ref().is_some_and(|s| s.0 == root && s.1 == stamp) {
+        return games();
+    }
+    let found = steam::games_in(&root);
+    *GAMES.lock().unwrap() = found.clone();
+    *STEAM_SEEN.lock().unwrap() = Some((root, stamp));
+    found
+}
+
+/// A Start menu shortcut that is only a second entry of a game: its target is the game's main program (as the library read it) or it
+/// is named as the game is, in any case. A shortcut that merely leads into the game's folder (a settings tool, a mod manager) is its
+/// own program and stays.
+fn duplicates(name: &str, path: &[u16], target: &str, g: &steam::Game) -> bool {
+    wstr_of(path).to_lowercase().ends_with(".lnk")
+        && (name.eq_ignore_ascii_case(&g.name) || g.exe.as_ref().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(target)))
+}
+
+/// Puts the games in the list, which stays A to Z (a game stands among the others by its name; two of one name keep the order they
+/// came in), and keeps `targets` beside it, entry for entry. Every game has its entry, once; the shortcuts that only duplicate it
+/// (see [`duplicates`]) are taken out. Runs on the load thread: nothing here looks at the disk.
+fn add_games(v: &mut Vec<(String, Vec<u16>)>, targets: &mut Vec<String>, games: &[steam::Game]) {
+    if games.is_empty() {
+        return;
+    }
+    let mut both: Vec<_> = std::mem::take(v).into_iter().zip(std::mem::take(targets)).filter(|((n, p), t)| !games.iter().any(|g| duplicates(n, p, t, g))).collect();
+    for g in games {
+        let uri = steam::run_uri(g.appid);
+        // an entry that is already the game's own address (the same `steam://` a .url holds) is its entry
+        if !both.iter().any(|((_, p), _)| wstr_of(p).eq_ignore_ascii_case(&uri)) {
+            both.push(((g.name.clone(), wide(&uri)), uri));
+        }
+    }
+    both.sort_by_key(|(a, _)| a.0.to_lowercase());
+    (*v, *targets) = both.into_iter().unzip();
+}
+
+/// Steam's own program as the last load knew it (for what needs an exe of Steam's and must not look it up on the bar's thread).
+pub fn steam_exe() -> Option<PathBuf> {
+    STEAM_SEEN.lock().unwrap().as_ref().map(|s| s.0.join("steam.exe"))
+}
+
+/// The picture of a game as an icon of `px` pixels: its Steam picture, else its program's icon, else Steam's own. On the icon
+/// thread: the files are read and decoded here.
+unsafe fn game_icon(path: &[u16], px: i32) -> HICON {
+    let Some(g) = game_of(path) else { return null_mut() };
+    let from_exe = |f: &std::path::Path| lnk_icon(&wide(&f.to_string_lossy()), &f.to_string_lossy().to_lowercase(), px);
+    if let Some(file) = &g.icon {
+        if file.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) {
+            let ic = from_exe(file);
+            if !ic.is_null() {
+                return ic;
+            }
+        } else if let Some(ic) = picture_icon(file, px) {
+            return ic;
+        }
+    }
+    let exe = g.exe.into_iter().chain(steam_exe()).map(|f| from_exe(&f)).find(|i| !i.is_null());
+    exe.unwrap_or(null_mut())
+}
+
+/// A picture the launcher is willing to decode: not empty, no side over 8192, no more than 32 megapixels.
+fn sane_size(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= 8192 && h <= 8192 && u64::from(w) * u64::from(h) <= 32 << 20
+}
+
+/// A picture file (JPEG or PNG) as a square icon: the middle of it, `px` wide, with the rounded corners of an app's tile.
+fn picture_icon(file: &std::path::Path, px: i32) -> Option<HICON> {
+    use std::io::Read;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeHighQualityCubic,
+        WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand, WICRect,
+    };
+    let mut data = Vec::new();
+    std::fs::File::open(file).ok()?.take(8 << 20).read_to_end(&mut data).ok()?;
+    let n = px.clamp(48, 256) as u32;
+    // SAFETY: WIC on this thread (COM is up); every buffer outlives the calls that read it.
+    let mut pixels = unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = wic.CreateStream().ok()?;
+        stream.InitializeFromMemory(&data).ok()?;
+        let frame = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if !sane_size(w, h) {
+            return None; // not a picture of Steam's: nothing is scaled from it
+        }
+        let side = w.min(h);
+        // a poster or a header is not square: its middle is what the tile shows
+        let clip = wic.CreateBitmapClipper().ok()?;
+        clip.Initialize(&frame, &WICRect { X: ((w - side) / 2) as i32, Y: ((h - side) / 2) as i32, Width: side as i32, Height: side as i32 }).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&clip, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&conv, n, n, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+        let mut buf = vec![0u8; (n * n * 4) as usize];
+        scaler.CopyPixels(std::ptr::null(), n * 4, &mut buf).ok()?;
+        buf
+    };
+    round_corners(&mut pixels, n);
+    // SAFETY: GDI bitmaps built from the buffer and handed to an icon, which copies them.
+    unsafe {
+        let color = CreateBitmap(n as i32, n as i32, 1, 32, pixels.as_ptr().cast());
+        let mask = CreateBitmap(n as i32, n as i32, 1, 1, null());
+        let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let ic = CreateIconIndirect(&ii);
+        DeleteObject(mask);
+        DeleteObject(color);
+        (!ic.is_null()).then_some(ic)
+    }
+}
+
+/// Cuts the corners of a square of premultiplied BGRA pixels, `n` a side, to the radius of the launcher's tile (16 of 56), by the
+/// pixel's coverage so the edge is smooth.
+fn round_corners(px: &mut [u8], n: u32) {
+    let (half, r) = (n as f32 / 2.0, n as f32 * 16.0 / 56.0);
+    for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i as u32 % n) as f32 + 0.5, (i as u32 / n) as f32 + 0.5);
+        let (dx, dy) = ((x - half).abs() - (half - r), (y - half).abs() - (half - r));
+        let d = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - r;
+        let cov = (0.5 - d).clamp(0.0, 1.0);
+        p.iter_mut().for_each(|c| *c = (f32::from(*c) * cov).round() as u8);
+    }
+}
+
 /// What the user pinned to Start, in the order they pinned it (an app that is not a Start menu shortcut joins the list).
 pub fn pinned() -> Vec<App> {
     let pinned = PINNED.lock().unwrap().clone();
     let mut apps = APPS.lock().unwrap();
-    pinned
+    // an app that was uninstalled leaves its pin behind: the file is gone, so is the tile (the pin stays for the day it is back); a
+    // game has no file of its own, it stays while the library has it
+    let here: Vec<&String> = pinned
         .iter()
-        // an app that was uninstalled leaves its pin behind: the file is gone, so is the tile (the pin stays for the day it is back)
-        .filter(|p| p.to_lowercase().starts_with("shell:") || std::path::Path::new(p).exists())
+        .filter(|p| {
+            let w = wide(p);
+            p.to_lowercase().starts_with("shell:") || if steam_id(&w).is_some() { apps.iter().any(|a| a.1 == w) } else { std::path::Path::new(p).exists() }
+        })
+        .collect();
+    here.into_iter()
         .map(|p| {
             let w = wide(p);
             let i = apps.iter().position(|a| a.1 == w).unwrap_or_else(|| {
@@ -368,6 +572,10 @@ pub fn icon(path: &[u16]) -> windows::Win32::UI::WindowsAndMessaging::HICON {
     if let Some(&h) = ICONS.lock().unwrap().as_ref().and_then(|m| m.get(path)) {
         return wicon(h as HICON);
     }
+    if steam_id(path).is_some() {
+        warm_icons([path.to_vec()]); // a picture to decode: the icon thread does it, the caller draws a placeholder meanwhile
+        return wicon(std::ptr::null_mut());
+    }
     // SAFETY: shell calls on this thread; the icon is kept for the life of the process.
     let target = unsafe { lnk_target(path) };
     if glyph_with(path, || target.clone()).is_some() {
@@ -433,6 +641,16 @@ pub fn warm_icons(paths: impl IntoIterator<Item = Vec<u16>>) {
             };
             let Some(p) = next else { break };
             if icon_ready(&p).is_none() {
+                if steam_id(&p).is_some() {
+                    // SAFETY: the game's picture decoded on this thread (COM is up); the icon is kept for the life of the process.
+                    let ic = unsafe { game_icon(&p, ICON_PX.load(Rlx)) };
+                    keep_icon(p, ic);
+                    n += 1;
+                    if n.is_multiple_of(6) {
+                        ui::panel::refresh();
+                    }
+                    continue;
+                }
                 // SAFETY: shell calls on this thread (COM is up); the icon is kept for the life of the process.
                 let target = unsafe { lnk_target(&p) };
                 // a built-in app is drawn as the design's glyph: no icon to extract, the panel just repaints with it
@@ -524,7 +742,7 @@ unsafe fn shell_image(path: &str, px: i32, thumb: bool) -> Option<(HICON, i32, i
 
 /// Starts an app and counts the launch (the search ranks by it).
 pub fn launch(app: &App) {
-    if wstr_of(&app.path).starts_with("shell:") {
+    if wstr_of(&app.path).starts_with("shell:") || steam_id(&app.path).is_some() {
         bump_name(&app.name); // open() counts only .lnk files
     }
     // SAFETY: `open` hands the path to the shell.
@@ -536,14 +754,22 @@ pub fn launch_admin(app: &App) {
     unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), app.path.as_ptr(), null(), null(), SW_SHOWNORMAL) };
 }
 
-/// Shows the shortcut's folder (Store apps have no file to show).
+/// Shows the shortcut's folder, or a game's own folder (Store apps have no file to show).
 pub fn reveal(app: &App) {
-    winrust_common::reveal(&wstr_of(&app.path));
+    match game_of(&app.path) {
+        Some(g) => winrust_common::reveal(&g.dir.to_string_lossy()),
+        None => winrust_common::reveal(&wstr_of(&app.path)),
+    }
 }
 
-/// An app that has a file to run elevated or to show in a folder (not a Store app).
+/// An app that has a file to run elevated (not a Store app, not a game: Steam starts those).
 pub fn is_file(app: &App) -> bool {
-    !wstr_of(&app.path).starts_with("shell:")
+    !wstr_of(&app.path).starts_with("shell:") && steam_id(&app.path).is_none()
+}
+
+/// An app that has a place to show in a folder: a file, or a game's folder.
+pub fn has_place(app: &App) -> bool {
+    is_file(app) || steam_id(&app.path).is_some()
 }
 
 // ---------- recent files ----------
@@ -1058,6 +1284,190 @@ mod tests {
         assert_eq!(builtin_glyph("Microsoft.WindowsCalculatorPro_8wekyb3d8bbwe!App", never), None);
     }
 
+    fn game(id: u32, name: &str, dir: &str) -> steam::Game {
+        steam::Game { appid: id, name: name.into(), dir: dir.into(), size: 0, last_played: 0, icon: None, exe: None }
+    }
+
+    #[test]
+    fn a_game_with_an_entry_already_is_not_added_and_the_others_stand_among_the_apps_by_name() {
+        let games = [
+            game(1466860, "Age of Empires IV", r"H:\SteamLibrary\steamapps\common\Age of Empires IV"),
+            game(730, "Counter-Strike 2", r"H:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive"),
+            game(1422450, "Deadlock", r"H:\SteamLibrary\steamapps\common\Deadlock"),
+            game(1812620, "DSX", r"H:\SteamLibrary\steamapps\common\DSX"),
+        ];
+        let mut games = games;
+        games[2].exe = Some(r"H:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\deadlock.exe".into());
+        let entry = |n: &str, p: &str| (n.to_string(), wide(p));
+        let mut v = vec![
+            entry("Brave", r"C:\ProgramData\Start Menu\Brave.lnk"),
+            entry("Deadlock Launcher", r"C:\ProgramData\Start Menu\Steam\Deadlock.lnk"), // the game's main program: its duplicate, hidden
+            entry("Deadlock Config", r"C:\ProgramData\Start Menu\Steam\Deadlock Config.lnk"), // another program of its folder: stays
+            entry("age of empires iv", r"C:\ProgramData\Start Menu\AoE.lnk"), // named as the game (any case), whatever it leads to: hidden
+            entry("Zoom", r"C:\ProgramData\Start Menu\Zoom.lnk"),
+            entry("Steam", r"C:\ProgramData\Start Menu\Steam.lnk"),
+            entry("dsx", "steam://rungameid/1812620"), // an entry that is already the game's own address
+        ];
+        let mut targets: Vec<String> = [
+            "c:\\x\\brave.exe",
+            r"h:\steamlibrary\steamapps\common\deadlock\game\bin\win64\deadlock.exe",
+            r"h:\steamlibrary\steamapps\common\deadlock\game\bin\win64\config.exe",
+            r"h:\steamlibrary\steamapps\common\age of empires iv\x.exe",
+            "c:\\x\\zoom.exe",
+            r"c:\program files (x86)\steam\steam.exe",
+            "steam://rungameid/1812620",
+        ]
+        .map(String::from)
+        .to_vec();
+        add_games(&mut v, &mut targets, &games);
+        let names: Vec<&str> = v.iter().map(|a| a.0.as_str()).collect();
+        // every game has its entry, once; the shortcuts that only duplicate one are gone, the others (a config tool of its folder) stay
+        assert_eq!(names, ["Age of Empires IV", "Brave", "Counter-Strike 2", "Deadlock", "Deadlock Config", "dsx", "Steam", "Zoom"]);
+        assert_eq!(v.len(), targets.len());
+        assert_eq!(wstr_of(&v[3].1), "steam://rungameid/1422450");
+        assert_eq!(wstr_of(&v[5].1), "steam://rungameid/1812620", "the entry that was the address is the game's");
+        // the targets stayed beside their entries
+        assert_eq!(wstr_of(&v[0].1), "steam://rungameid/1466860");
+        assert_eq!(targets[0], "steam://rungameid/1466860");
+        assert_eq!(targets[1], "c:\\x\\brave.exe");
+        assert_eq!(targets[4], r"h:\steamlibrary\steamapps\common\deadlock\game\bin\win64\config.exe");
+        assert_eq!(targets[6], r"c:\program files (x86)\steam\steam.exe");
+        // nothing to add: nothing moves
+        let (before, before_t) = (v.clone(), targets.clone());
+        add_games(&mut v, &mut targets, &games);
+        assert!(v == before && targets == before_t);
+        // a library that has no games leaves the list as it is
+        add_games(&mut v, &mut targets, &[]);
+        assert_eq!(v.len(), 8);
+        // a game whose program is not known hides nothing by target (only by name), and a shortcut that is not a .lnk is never hidden
+        let mut v2 = vec![entry("Dead", r"C:\a\Dead.lnk"), entry("Other", r"C:\a\Other.lnk"), entry("Dead", "shell:AppsFolder\\x!y")];
+        let mut t2 = vec![r"h:\lib\dead\dead.exe".to_string(), r"h:\lib\dead\other.exe".to_string(), "x".to_string()];
+        add_games(&mut v2, &mut t2, &[game(1, "Dead", r"H:\Lib\Dead")]);
+        // "Dead.lnk" is the game's duplicate by name; the Store-style entry of the same name is no .lnk and stays
+        assert_eq!(v2.iter().map(|a| wstr_of(&a.1)).collect::<Vec<_>>(), [r"shell:AppsFolder\x!y", "steam://rungameid/1", r"C:\a\Other.lnk"]);
+    }
+
+    /// `cargo test -p topbar --release -- --ignored --nocapture live_steam_games`: what the launcher would list for this machine's Steam and
+    /// the picture each game gets (reads files and decodes pictures; starts nothing).
+    #[test]
+    #[ignore = "reads this machine's Steam"]
+    fn live_steam_games() {
+        // SAFETY: COM for this test's thread.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+        let games = steam_games();
+        println!("steam root: {:?}, {} games", steam::root(), games.len());
+        let (mut v, mut targets) = (Vec::new(), Vec::new());
+        add_games(&mut v, &mut targets, &games);
+        for (name, path) in &v {
+            let g = game_of(path).expect("its game");
+            // SAFETY: the icon thread's call, here on the test's own.
+            let ic = unsafe { game_icon(path, 64) };
+            println!("{:<42} {}  | {:?} | icon file {} | icon {} | exe guess {}", name, wstr_of(path), steam_game_label(), g.icon.as_ref().map_or("-".into(), |p| p.display().to_string()), if ic.is_null() { "NONE" } else { "decoded" }, steam::main_exe(&g.dir).map_or("-".into(), |p| p.display().to_string()));
+            if !ic.is_null() {
+                // SAFETY: ours.
+                unsafe { DestroyIcon(ic) };
+            }
+        }
+    }
+
+    #[test]
+    fn a_game_is_told_by_its_address_alone_and_its_label_is_not_the_apps() {
+        assert_eq!(steam_id(&wide("steam://rungameid/730")), Some(730));
+        assert_eq!(steam_id(&wide(r"C:\a\730.lnk")), None);
+        assert_eq!(steam_id(&wide(r"shell:AppsFolder\x!y")), None);
+        let app = |p: &str| App { name: "X".into(), path: wide(p) };
+        let (g, lnk, store) = (app("steam://rungameid/730"), app(r"C:\a\x.lnk"), app(r"shell:AppsFolder\x!y"));
+        // a game: no "as administrator", but its folder can be shown; an app has both; a Store app neither
+        assert!(!is_file(&g) && has_place(&g));
+        assert!(is_file(&lnk) && has_place(&lnk));
+        assert!(!is_file(&store) && !has_place(&store));
+    }
+
+    /// Steam's files are read again only when the libraries changed: the stamp moves with a manifest, a library folder or the pictures,
+    /// and stays when nothing happened.
+    #[test]
+    fn the_stamp_of_the_libraries_moves_when_a_game_comes_or_goes() {
+        let dir = std::env::temp_dir().join(format!("topbar-steam-stamp-{}", std::process::id()));
+        let apps = dir.join("steamapps");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("libraryfolders.vdf"), "\"libraryfolders\" { }").unwrap();
+        let first = steam_stamp(&dir);
+        assert_eq!(steam_stamp(&dir), first, "nothing happened");
+        std::fs::write(apps.join("appmanifest_1.acf"), "\"AppState\" { \"appid\" \"1\" }").unwrap();
+        let second = steam_stamp(&dir);
+        assert_ne!(second, first, "a game was installed");
+        std::fs::write(apps.join("appmanifest_1.acf"), "\"AppState\" { \"appid\" \"1\" \"StateFlags\" \"4\" }").unwrap();
+        let third = steam_stamp(&dir);
+        assert_ne!(third, second, "its manifest was rewritten (the install finished)");
+        std::fs::remove_file(apps.join("appmanifest_1.acf")).unwrap();
+        assert_ne!(steam_stamp(&dir), third, "it was removed");
+        std::fs::create_dir_all(dir.join("appcache").join("librarycache").join("1")).unwrap();
+        assert_ne!(steam_stamp(&dir), first, "its pictures arrived");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pinned_game_stays_while_the_list_has_it_and_goes_when_it_is_gone() {
+        let _g = LIST.lock().unwrap_or_else(|e| e.into_inner());
+        let (key, other) = ("steam://rungameid/730", "steam://rungameid/731");
+        *PINNED.lock().unwrap() = vec![key.to_string(), other.to_string()];
+        *APPS.lock().unwrap() = vec![("Counter-Strike 2".into(), wide(key))];
+        let names = |v: Vec<App>| v.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        assert_eq!(names(pinned()), ["Counter-Strike 2"], "the other game is not in the library: its pin waits, no tile");
+        *APPS.lock().unwrap() = Vec::new();
+        assert!(pinned().is_empty(), "the library does not have it now");
+        PINNED.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn a_game_is_found_by_its_name_like_any_app_and_keeps_its_address() {
+        let _g = LIST.lock().unwrap_or_else(|e| e.into_inner());
+        *APPS.lock().unwrap() = vec![("Age of Empires IV".into(), wide("steam://rungameid/1466860")), ("Aegis".into(), wide(r"C:\a\aegis.lnk"))];
+        let found = |q: &str| search(q).into_iter().map(|a| (a.name, wstr_of(&a.path))).collect::<Vec<_>>();
+        assert_eq!(found("age of"), [("Age of Empires IV".to_string(), "steam://rungameid/1466860".to_string())]);
+        assert_eq!(found("aoe")[0].0, "Age of Empires IV", "by initials");
+        *APPS.lock().unwrap() = Vec::new();
+    }
+
+    #[test]
+    fn a_picture_becomes_a_round_cornered_square_icon_and_a_broken_one_does_not() {
+        // SAFETY: COM for WIC on this test thread.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+        let dir = std::env::temp_dir().join(format!("topbar-game-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a poster (taller than wide), as Steam keeps library_600x900.jpg
+        let g = ui::gfx::Gfx::new(1.0).unwrap();
+        let (png, bad) = (dir.join("library_600x900.png"), dir.join("broken.jpg"));
+        g.save_png(&png.to_string_lossy(), 60, 90, &vec![0xff30_80c0u32; 60 * 90]).unwrap();
+        std::fs::write(&bad, b"not a picture").unwrap();
+        let ic = picture_icon(&png, 64).expect("the poster is decoded");
+        assert!(!ic.is_null());
+        assert!(picture_icon(&bad, 64).is_none());
+        // far too big a picture is refused before anything is scaled (a wide one is a small file: 8200 pixels of one colour)
+        let huge = dir.join("huge.png");
+        g.save_png(&huge.to_string_lossy(), 8200, 4, &vec![0xff30_80c0u32; 8200 * 4]).unwrap();
+        assert!(picture_icon(&huge, 64).is_none());
+        assert!(sane_size(600, 900) && sane_size(8192, 4096) && !sane_size(0, 10) && !sane_size(8193, 10) && !sane_size(10, 8193) && !sane_size(8192, 8192));
+        assert!(sane_size(6000, 5000) && !sane_size(6000, 6000), "32 megapixels is the most");
+        assert!(picture_icon(&dir.join("missing.png"), 64).is_none());
+        // SAFETY: the icon is ours.
+        unsafe { DestroyIcon(ic) };
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_corners_are_cut_and_the_middle_is_kept() {
+        let n = 64u32;
+        let mut px = vec![255u8; (n * n * 4) as usize];
+        round_corners(&mut px, n);
+        let alpha = |x: u32, y: u32| px[((y * n + x) * 4 + 3) as usize];
+        assert_eq!((alpha(0, 0), alpha(63, 0), alpha(0, 63), alpha(63, 63)), (0, 0, 0, 0), "the four corners are empty");
+        assert_eq!((alpha(32, 32), alpha(32, 0), alpha(0, 32), alpha(63, 32)), (255, 255, 255, 255), "the middle and the sides stay");
+        assert!(alpha(3, 3) < 255, "the curve is still cutting near the corner");
+        let c = |x: u32, y: u32| (0..3).all(|k| px[((y * n + x) * 4 + k) as usize] <= alpha(x, y)); // premultiplied: no channel above the coverage
+        assert!(c(2, 2) && c(5, 4));
+    }
+
     #[test]
     fn layout_flip_both_ways() {
         assert_eq!(flip_layout("сркщьу"), "chrome");
@@ -1076,8 +1486,12 @@ mod tests {
         assert_eq!(score("v", "v"), Some(0)); // one-letter initials do not count, the prefix does
     }
 
+    /// The tests that put an app list in the process's one (`APPS`) take this first: they run side by side.
+    static LIST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_query_in_the_wrong_layout_ranks_after_the_direct_matches() {
+        let _g = LIST.lock().unwrap_or_else(|e| e.into_inner());
         *APPS.lock().unwrap() = vec![("Chrome".into(), wide("a")), ("Chromium".into(), wide("b")), ("Телеграм".into(), wide("c"))];
         let names = |q: &str| search(q).into_iter().map(|a| a.name).collect::<Vec<_>>();
         assert_eq!(names("chrom"), ["Chrome", "Chromium"]);

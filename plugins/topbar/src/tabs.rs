@@ -460,6 +460,30 @@ mod tests {
     }
 
     #[test]
+    fn a_game_is_kept_by_its_address_in_a_tab_a_folder_and_after_a_restart() {
+        let (cs, aoe) = ("steam://rungameid/730", "steam://rungameid/1466860");
+        let file = std::env::temp_dir().join(format!("topbar-tabs-games-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut t = Tabs::at(file.clone());
+        let games = t.add_tab("Games").unwrap();
+        assert!(t.add_app(games, cs) && t.add_app(games, "mail"));
+        assert_eq!(t.new_folder_with(Place::All, aoe, "Strategy"), Some(0));
+        assert!(t.has(games, cs) && t.has(games, &cs.to_uppercase()), "the address is the same app in any case");
+        // the file has the plain address in it, and a restart reads it back as it was
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("tab\tGames\tsteam://rungameid/730\tmail") && text.contains("folder:Strategy|steam://rungameid/1466860"), "{text}");
+        let back = Tabs::at(file.clone());
+        assert_eq!((&back.all, &back.tabs), (&t.all, &t.tabs));
+        assert!(back.has(games, cs));
+        assert_eq!(back.all, vec![folder("Strategy", &[aoe])]);
+        // taking it out of its folder
+        let mut back = back;
+        back.remove_from_folder(Place::All, 0, aoe);
+        assert!(back.all.is_empty() && Tabs::at(file.clone()).all.is_empty());
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
     fn every_change_is_kept_in_the_file() {
         let file = std::env::temp_dir().join(format!("topbar-tabs-test-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&file);

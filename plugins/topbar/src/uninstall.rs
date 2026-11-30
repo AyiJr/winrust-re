@@ -19,12 +19,17 @@ pub enum Removal {
     Store(String),
     /// A desktop app: the exe its shortcut leads to, lower case ("" when the shortcut does not say).
     Desktop(String),
+    /// A Steam game: its app id. Steam's own uninstall window (`steam://uninstall/<id>`) asks for the confirmation.
+    Steam(u32),
 }
 
 /// What the Start menu may offer for `app`: `None` for the apps that are not removed one by one (WinRust's own parts, Windows'
 /// own programs and Store packages, framework packages) and for entries that are no apps (folders, documents, control panel items).
 pub fn removal(app: &App) -> Option<Removal> {
     const APPS_FOLDER: &str = r"shell:appsfolder\";
+    if let Some(id) = apps::steam_id(&app.path) {
+        return Some(Removal::Steam(id)); // always: the game is Steam's to remove, whatever its folder holds
+    }
     let path = wstr_of(&app.path);
     let low = path.to_lowercase();
     if low.starts_with(APPS_FOLDER) {
@@ -45,6 +50,12 @@ pub fn removal(app: &App) -> Option<Removal> {
         };
     }
     low.ends_with(".exe").then(|| desktop(&path)).flatten()
+}
+
+/// Starts Steam's own uninstall of a game: its window names the game and asks. Opened as any address is (with the user's token).
+pub fn steam_remove(id: u32) {
+    // SAFETY: `open` hands the address to the shell.
+    unsafe { open(&wide(&winrust_common::steam::uninstall_uri(id))) };
 }
 
 fn store(family: &str) -> Option<Removal> {
@@ -426,6 +437,17 @@ mod tests {
     }
 
     #[test]
+    fn a_game_is_always_removed_by_steam_itself() {
+        // by its address alone: no registry, no folder, no confirmation card of ours
+        assert_eq!(removal(&app("steam://rungameid/730")), Some(Removal::Steam(730)));
+        assert_eq!(removal(&app("STEAM://RunGameId/1466860")), Some(Removal::Steam(1466860)));
+        assert_eq!(winrust_common::steam::uninstall_uri(730), "steam://uninstall/730");
+        // an address of Steam that is no game is no entry to remove
+        assert_eq!(removal(&app("steam://open/games")), None);
+        assert_eq!(removal(&app("steam://uninstall/730")), None);
+    }
+
+    #[test]
     fn known_folder_ids_of_the_apps_folder_are_written_out() {
         let pf = std::env::var("ProgramFiles(x86)").or_else(|_| std::env::var("ProgramFiles")).unwrap();
         assert_eq!(shell_path(r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Foo\foo.exe"), Some(format!(r"{pf}\Foo\foo.exe")));
@@ -475,6 +497,7 @@ mod tests {
                     Found::None => println!("NONE     {:<32}    {t}", a.name),
                 },
                 Some(Removal::Store(f)) => println!("STORE    {:<32}    {f}", a.name),
+                Some(Removal::Steam(id)) => println!("STEAM    {:<32}    {}", a.name, winrust_common::steam::uninstall_uri(id)),
                 None => println!("no row   {}", a.name),
             }
         }

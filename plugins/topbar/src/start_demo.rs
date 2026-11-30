@@ -79,6 +79,19 @@ const APPS: [(&str, &str, &str, (u32, u32)); 37] = [
     ("a11y", "Accessibility", "M12 5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM5 8l7 1.5L19 8M12 9.5V15M9 21l3-6 3 6", BLUE),
 ];
 
+/// Made-up Steam games (neutral names, app ids no game has) for the states that show games: the id, the name, a line glyph and the
+/// tile's colours. In the grid they stand where the machine's would, among the apps after the built-in ones.
+const GAMES: [(u32, &str, &str, (u32, u32)); 3] = [
+    (990_001, "Ember Grove", "M12 3c3 4 5 6 5 10a5 5 0 0 1-10 0c0-4 2-6 5-10zM12 21v-3", ORANGE),
+    (990_002, "Quiet Orchard", "M12 21v-8M12 13c-4 0-6-3-6-7 4 0 6 3 6 7zM12 13c4 0 6-3 6-7-4 0-6 3-6 7z", GREEN),
+    (990_003, "Tidal Arcade", "M3 8c3-3 6-3 9 0s6 3 9 0M3 13c3-3 6-3 9 0s6 3 9 0M3 18c3-3 6-3 9 0s6 3 9 0", SKY),
+];
+
+/// The states that have the made-up games: `games*` and the menus of a game.
+fn has_games(state: &str) -> bool {
+    state.starts_with("games") || state.ends_with("-game")
+}
+
 /// The recent files of the design: name, folder, day (0 today, 1 yesterday, 2 earlier), time, is it a folder, and for a file
 /// the two colours and the tag of its picture.
 type File = (&'static str, &'static str, usize, &'static str, bool, Option<(u32, u32, &'static str)>);
@@ -108,9 +121,24 @@ pub fn apps() -> Vec<App> {
     APPS.iter().map(|&(id, name, ..)| App { name: name.to_string(), path: key(id).encode_utf16().collect() }).collect()
 }
 
-/// The tile of a demo app, by the name the tabs know it under.
+/// The apps of a state: the design's, and in the states that have them the made-up games, after the built-in apps (where the machine's
+/// own would stand in "All apps").
+#[must_use]
+pub fn apps_for(state: &str) -> Vec<App> {
+    let mut v = apps();
+    if has_games(state) {
+        let games = GAMES.iter().map(|&(id, name, ..)| App { name: name.to_string(), path: winrust_common::steam::run_uri(id).encode_utf16().collect() });
+        v.splice(12..12, games);
+    }
+    v
+}
+
+/// The tile of a demo app, by the name the tabs know it under (a game by its address).
 #[must_use]
 pub fn art(name: &str) -> Art {
+    if let Some(id) = winrust_common::steam::appid_of_uri(name) {
+        return GAMES.iter().find(|g| g.0 == id).map_or(Art::Wait, |&(_, _, d, (a, b))| Art::Tile(d, a, b));
+    }
     let id = name.strip_prefix(PREFIX).unwrap_or(name);
     APPS.iter().find(|a| a.0.eq_ignore_ascii_case(id)).map_or(Art::Wait, |&(_, _, d, (a, b))| Art::Tile(d, a, b))
 }
@@ -217,7 +245,7 @@ pub fn desks(n: usize) -> Vec<Desk> {
 pub fn data(state: &str, n_desks: usize) -> Data {
     Data {
         tabs: tabs(state),
-        apps: Some(apps()),
+        apps: Some(apps_for(state)),
         recent: if state == "norecent" { Vec::new() } else { recent() },
         user: ("Alex".to_string(), "Local account".to_string()),
         desks: desks(n_desks),

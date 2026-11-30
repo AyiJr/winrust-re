@@ -138,7 +138,7 @@ pub(super) fn find(q: &str, max_rows: usize) -> (Vec<Group>, String) {
     let open = t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开");
     let mut groups: Vec<Group> = Vec::new();
     let found = apps::search(q).into_iter().take(PER_GROUP);
-    let rows = found.map(|a| Row { name: a.name.clone(), sub: sub_app.to_string(), action: open, glyph: Glyph::App(a.path.clone()), run: Run::App(a) }).collect();
+    let rows = found.map(|a| Row { name: a.name.clone(), sub: if apps::steam_id(&a.path).is_some() { apps::steam_game_label() } else { sub_app }.to_string(), action: open, glyph: Glyph::App(a.path.clone()), run: Run::App(a) }).collect();
     groups.push(Group { title: t!("Приложения", "Apps", ja: "アプリ", pt: "Aplicativos", zh: "应用"), rows });
     groups.push(Group { title: t!("Команды", "Commands", ja: "コマンド", pt: "Comandos", zh: "命令"), rows: commands(q).into_iter().take(PER_GROUP).collect() });
     let (seen, files) = {

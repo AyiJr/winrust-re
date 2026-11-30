@@ -648,7 +648,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
             let state = get("state=").unwrap_or("default");
             let desks = get("desks=").and_then(|v| v.parse().ok()).unwrap_or(3);
-            apps::set_demo(crate::start_demo::apps().into_iter().map(|a| (a.name, a.path)).collect()); // what typing finds
+            apps::set_demo(crate::start_demo::apps_for(state).into_iter().map(|a| (a.name, a.path)).collect()); // what typing finds
             ui::search_panel::set_files(&query, crate::start_demo::files_for(&query));
             let room = ui::start_panel::StartPanel::bar_room(&anchor, scale);
             let mut data = crate::start_demo::data(state, desks);

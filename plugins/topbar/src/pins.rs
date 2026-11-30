@@ -411,9 +411,35 @@ pub(crate) fn pin_index(pins: &[(&str, &str, &str)], target: &str, args: &str, a
     pins.iter().position(|p| p.2 == aumid || (!p.0.is_empty() && msix_family(p.0).is_some_and(|f| f.0 == family)))
 }
 
-/// The bar's pin of the app at `path`: a shortcut (by its target and arguments, or its app id when it has no target), an exe, or
-/// `shell:AppsFolder\<app id>` (a Store app).
+/// What the app id of a Steam game's pin begins with.
+pub(crate) const STEAM_PIN: &str = "steam.app.";
+
+/// The app id a pin of a Steam game carries (and so its windows are found by): `steam.app.<appid>`.
+pub(crate) fn steam_pin_id(appid: u32) -> String {
+    format!("{STEAM_PIN}{appid}")
+}
+
+/// The game a pin file is the pin of: only a shortcut of the bar's own pin folder, and only one that carries [`steam_pin_id`].
+pub(crate) unsafe fn steam_pin_game(lnk: &str) -> Option<u32> {
+    steam_pin_game_in(lnk, &pin_dir())
+}
+
+/// [`steam_pin_game`] for the pins kept in `dir`.
+unsafe fn steam_pin_game_in(lnk: &str, dir: &std::path::Path) -> Option<u32> {
+    let low = lnk.to_lowercase();
+    if !low.ends_with(".lnk") || !low.starts_with(&dir.to_string_lossy().to_lowercase()) {
+        return None;
+    }
+    lnk_aumid(&wide(lnk)).to_lowercase().strip_prefix(STEAM_PIN)?.parse().ok()
+}
+
+/// The bar's pin of the app at `path`: a shortcut (by its target and arguments, or its app id when it has no target), an exe,
+/// `shell:AppsFolder\<app id>` (a Store app) or a Steam game's address (by the app id its pin carries).
 pub(crate) unsafe fn bar_pin_of(path: &str) -> Option<usize> {
+    if let Some(id) = winrust_common::steam::appid_of_uri(path) {
+        let key = steam_pin_id(id);
+        return PINS.with_borrow(|p| p.iter().position(|p| p.aumid == key));
+    }
     let lower = path.to_lowercase();
     let (target, args, aumid) = if let Some(id) = lower.strip_prefix(r"shell:appsfolder\") {
         (String::new(), String::new(), id.to_string())
@@ -452,6 +478,9 @@ pub(crate) fn launcher_toggle(app: &apps::App) {
 
 /// Pins the app at `path`: a Store app by its app id, a shortcut as a copy of it (its target, arguments and icon stay), an exe.
 pub(crate) unsafe fn pin_path(path: &str, name: &str) {
+    if let Some(id) = winrust_common::steam::appid_of_uri(path) {
+        return pin_steam(id, name, "");
+    }
     let lower = path.to_lowercase();
     if lower.starts_with(r"shell:appsfolder\") {
         return pin_aumid(&path[r"shell:appsfolder\".len()..], name);
@@ -472,6 +501,7 @@ pub(crate) unsafe fn pin_app(a: &appid::Resolved) {
     match &a.launch {
         appid::Launch::Lnk(p) => pin_path(p, &a.name),
         appid::Launch::Aumid(id) => pin_aumid(id, &a.name),
+        appid::Launch::Steam(id) => pin_steam(*id, &a.name, &a.exe),
         appid::Launch::Exe { exe, args } => pin_exe_named(exe, args, Some(&a.name)),
     }
 }
@@ -526,6 +556,46 @@ unsafe fn write_exe_lnk(lnk: &[u16], exe: &str, args: &str) -> Option<()> {
     if !args.is_empty() {
         sl.SetArguments(PCWSTR(wide(args).as_ptr())).ok()?;
     }
+    sl.cast::<IPersistFile>().ok()?.Save(PCWSTR(lnk.as_ptr()), true).ok()
+}
+
+/// Pins a Steam game: a shortcut to its exe (the running window's, else the library's best guess) that carries the app id
+/// [`steam_pin_id`]. The id finds its windows whatever exe they run; `open` starts it through Steam's address, not the exe.
+pub(crate) unsafe fn pin_steam(appid: u32, name: &str, running_exe: &str) {
+    let key = steam_pin_id(appid);
+    if PINS.with_borrow(|p| p.iter().any(|p| p.aumid == key)) {
+        return;
+    }
+    let exe = if running_exe.is_empty() {
+        // what the load thread found when it read the library (a guess at the game's program), else Steam's own exe as it knew it:
+        // nothing is looked up on this thread. The pin is found by its id, so the target is only what the shell draws the icon from.
+        let games = apps::games();
+        let found = games.iter().find(|g| g.appid == appid).and_then(|g| g.exe.clone());
+        found.or_else(apps::steam_exe).map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
+    } else {
+        running_exe.to_lowercase()
+    };
+    let Some(file) = free_pin_file(name).filter(|_| !exe.is_empty()) else { return };
+    let lnk = wide(&file.to_string_lossy());
+    if write_steam_lnk(&lnk, &exe, &key).is_some() {
+        forget_unpinned(&(exe.clone(), String::new()));
+        let icon = lnk_icon(&lnk, &exe, bar_icon_px());
+        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe, args: String::new(), aumid: key, icon }));
+    }
+}
+
+/// The shortcut file of a Steam game's pin: its exe as the target and icon, and the app id as a property.
+unsafe fn write_steam_lnk(lnk: &[u16], exe: &str, id: &str) -> Option<()> {
+    use windows::{
+        core::GUID,
+        Win32::{Foundation::PROPERTYKEY, System::Com::StructuredStorage::PROPVARIANT, UI::Shell::PropertiesSystem::IPropertyStore},
+    };
+    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    sl.SetPath(PCWSTR(wide(exe).as_ptr())).ok()?;
+    let ps: IPropertyStore = sl.cast().ok()?;
+    let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
+    ps.SetValue(&key, &PROPVARIANT::from(id)).ok()?;
+    ps.Commit().ok()?;
     sl.cast::<IPersistFile>().ok()?.Save(PCWSTR(lnk.as_ptr()), true).ok()
 }
 
@@ -679,6 +749,34 @@ mod tests {
                 eprintln!("no Store app on this machine: the Store shape is not checked");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pin_of_a_game_is_known_by_its_id_after_a_restart_and_starts_through_steam() {
+        let dir = std::env::temp_dir().join(format!("topbar-game-pin-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let lnk = super::wide(&dir.join("Age of Empires IV.lnk").to_string_lossy());
+        let exe = r"c:\windows\system32\calc.exe";
+        let id = super::steam_pin_id(1466860);
+        // SAFETY: COM for this test's thread; the files are in a folder of the test's own.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            super::write_steam_lnk(&lnk, exe, &id).expect("written");
+            // what `load_pins` reads back: the exe as the target, no arguments, the id the game's windows are found by
+            assert_eq!((super::lnk_target(&lnk).as_str(), super::lnk_args(&lnk).as_str(), super::lnk_aumid(&lnk).as_str()), (exe, "", "steam.app.1466860"));
+            assert_eq!(super::pin_key(&lnk), (exe.to_string(), String::new()));
+            assert!(!super::lnk_icon(&lnk, exe, 64).is_null(), "the shell draws the game's exe icon for it");
+            // and it is not taken for a Store pin (no target is what makes one)
+            assert_eq!(crate::launch::store_pin_id(&super::wstr_of(&lnk)), None);
+            // `open` starts a pin of the bar's own folder through Steam; a shortcut anywhere else is opened as it is
+            let path = super::wstr_of(&lnk);
+            assert_eq!(super::steam_pin_game_in(&path, &dir), Some(1466860));
+            assert_eq!(super::steam_pin_game(&path), None, "not in the bar's pin folder: opened as it is");
+            assert_eq!(super::steam_pin_game_in(&path, std::path::Path::new(r"c:\elsewhere")), None);
+        }
+        assert_eq!(super::steam_pin_id(5), "steam.app.5");
+        assert!("steam.app.5".starts_with(super::STEAM_PIN));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
