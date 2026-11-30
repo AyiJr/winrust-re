@@ -131,11 +131,12 @@ pub(crate) unsafe fn open(path: &[u16]) {
     // when started elevated. With an argument and no explorer shell running, explorer.exe hands the target to its COM
     // host and does not become a shell or raise a taskbar.
     //
-    // A web link goes to the default browser itself, with the user's token; when the browser cannot be started that way
-    // (none found, a packaged one), through explorer.exe like the rest.
-    if is_web_link(&p)
-        && let Some(browser) = crate::apps::https_handler()
-        && winrust_common::proc::spawn_as_user(std::path::Path::new(&browser), std::slice::from_ref(&p)).is_ok()
+    // A web link goes to the default browser itself, with the user's token: by the command registered for the link's own
+    // scheme, with its flags, as the shell would run it. When there is no such command (a Store browser, which is started
+    // by its class and not by a command line) or it does not start, through explorer.exe like the rest.
+    if let Some(scheme) = web_scheme(&p)
+        && let Some((exe, args)) = handler_start(handler_command(scheme).as_deref(), &p)
+        && winrust_common::proc::spawn_as_user(std::path::Path::new(&exe), &args).is_ok()
     {
         return;
     }
@@ -145,10 +146,100 @@ pub(crate) unsafe fn open(path: &[u16]) {
     }
 }
 
-/// An address of the web: the default browser's own business.
-fn is_web_link(p: &str) -> bool {
+/// The scheme of an address of the web (`http`, `https`): the default browser's own business. Each has its own handler.
+fn web_scheme(p: &str) -> Option<&'static str> {
     let p = p.to_ascii_lowercase();
-    p.starts_with("https://") || p.starts_with("http://")
+    if p.starts_with("https://") {
+        Some("https")
+    } else if p.starts_with("http://") {
+        Some("http")
+    } else {
+        None
+    }
+}
+
+/// The command line registered for opening links of a scheme (`"C:\..\brave.exe" --single-argument %1`), as Windows reads
+/// the association Settings shows. `None`: there is none, or the handler has no command line (it is started by its class).
+pub(crate) fn handler_command(scheme: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::AssocQueryStringW;
+    const NOTRUNCATE: u32 = 0x20;
+    const IS_PROTOCOL: u32 = 0x1000;
+    const COMMAND: i32 = 1;
+    let mut buf = [0u16; 2048];
+    let mut n = buf.len() as u32;
+    // SAFETY: the text goes into a local buffer of the size given.
+    let rc = unsafe { AssocQueryStringW(NOTRUNCATE | IS_PROTOCOL, COMMAND, wide(scheme).as_ptr(), null(), buf.as_mut_ptr(), &mut n) };
+    (rc == 0 && n > 1).then(|| String::from_utf16_lossy(&buf[..(n as usize - 1).min(buf.len())])).filter(|c| !c.trim().is_empty())
+}
+
+/// The program and the arguments that open `url` by a handler's registered command: the command taken apart as a command
+/// line is (the program may stand unquoted with spaces in its path: it ends at `.exe`), and the link put where `%1` or `%L`
+/// stands, or added at the end when the command names no place for it. The link goes in as it is and is not read again: a
+/// `%20` in it stays what it is. Other placeholders (`%*`, `%2`..) have nothing to stand for and go. `None`: no command, or
+/// no program in it: the caller goes another way.
+fn handler_start(command: Option<&str>, url: &str) -> Option<(String, Vec<String>)> {
+    let command = command?.trim();
+    // the program: in quotes, or up to the end of the first `.exe` that a space or the end follows, or the first word
+    let (exe, rest) = if let Some(quoted) = command.strip_prefix('"') {
+        let (exe, rest) = quoted.split_once('"')?;
+        (exe, rest)
+    } else {
+        let low = command.to_ascii_lowercase();
+        let end = low.match_indices(".exe").map(|(i, _)| i + 4).find(|&e| low[e..].chars().next().is_none_or(char::is_whitespace)).or_else(|| command.find(char::is_whitespace)).unwrap_or(command.len());
+        command.split_at(end)
+    };
+    if exe.trim().is_empty() || !exe.to_ascii_lowercase().ends_with(".exe") {
+        return None; // a handler that is not a program (rundll32-less stubs, a bare class): not ours to guess at
+    }
+    // the arguments: parted at spaces outside quotes, the quotes taken off; then the placeholders
+    let (mut args, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    for ch in rest.chars() {
+        match ch {
+            '"' => (quoted, any) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if std::mem::take(&mut any) {
+                    args.push(std::mem::take(&mut cur));
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        args.push(cur);
+    }
+    let mut placed = false;
+    let mut out = Vec::with_capacity(args.len() + 1);
+    for arg in args {
+        let mut text = String::new();
+        let mut chars = arg.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek().copied()) {
+                ('%', Some('1' | 'L' | 'l')) => {
+                    chars.next();
+                    text.push_str(url);
+                    placed = true;
+                }
+                ('%', Some('%')) => {
+                    chars.next();
+                    text.push('%');
+                }
+                ('%', Some(d)) if d == '*' || d.is_ascii_digit() || matches!(d, 'D' | 'd' | 'V' | 'v' | 'W' | 'w' | 'S' | 's' | 'I' | 'i') => {
+                    chars.next();
+                }
+                _ => text.push(c),
+            }
+        }
+        if !text.is_empty() {
+            out.push(text);
+        }
+    }
+    if !placed {
+        out.push(url.to_string());
+    }
+    Some((exe.trim().to_string(), out))
 }
 
 /// What is handed to explorer.exe as its one argument: always in double quotes. explorer.exe reads its command line by
@@ -329,7 +420,7 @@ pub(crate) unsafe fn start_menu() {
 mod tests {
     #[test]
     fn explorer_gets_its_target_whole_in_quotes() {
-        use super::{explorer_arg, is_web_link};
+        use super::{explorer_arg, web_scheme};
         // what the search's web chip opens: the `=` must not part the argument
         assert_eq!(explorer_arg("https://www.bing.com/search?q=duet"), r#""https://www.bing.com/search?q=duet""#);
         assert_eq!(explorer_arg("claude://claude.ai/new?q=a%20b%26c"), r#""claude://claude.ai/new?q=a%20b%26c""#);
@@ -337,7 +428,46 @@ mod tests {
         assert_eq!(explorer_arg("ms-screenclip:"), r#""ms-screenclip:""#);
         // a quote in it cannot close the quoting and start another argument
         assert_eq!(explorer_arg(r#"https://x/?q=a" /select,C:\"#), r#""https://x/?q=a /select,C:\""#);
-        assert!(is_web_link("https://x") && is_web_link("HTTP://x") && !is_web_link("claude://x") && !is_web_link(r"C:\https://x"));
+        assert_eq!((web_scheme("https://x"), web_scheme("HTTP://x"), web_scheme("claude://x"), web_scheme(r"C:\https://x")), (Some("https"), Some("http"), None, None));
+    }
+
+    #[test]
+    fn a_web_link_is_started_by_its_handlers_registered_command() {
+        use super::handler_start;
+        let url = "https://www.bing.com/search?q=rock%20%26%20roll&form=x";
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let start = |cmd: &str| handler_start(Some(cmd), url);
+        // Brave, Chrome, Edge: a flag, then the link
+        assert_eq!(start(r#""C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe" --single-argument %1"#), Some((r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe".into(), s(&["--single-argument", url]))));
+        // Firefox: the link in quotes of its own
+        assert_eq!(start(r#""C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#), Some((r"C:\Program Files\Mozilla Firefox\firefox.exe".into(), s(&["-osint", "-url", url]))));
+        // no place named for the link: it goes last
+        assert_eq!(start(r#""C:\Tools\open.exe" --new-window"#), Some((r"C:\Tools\open.exe".into(), s(&["--new-window", url]))));
+        assert_eq!(start(r"C:\Tools\open.exe"), Some((r"C:\Tools\open.exe".into(), s(&[url]))));
+        // the program unquoted, spaces in its path: it ends at its .exe
+        assert_eq!(start(r"C:\Program Files\Some Browser\browser.exe -url %L"), Some((r"C:\Program Files\Some Browser\browser.exe".into(), s(&["-url", url]))));
+        assert_eq!(start(r"C:\My.exe.d\Some Browser\b.EXE %1"), Some((r"C:\My.exe.d\Some Browser\b.EXE".into(), s(&[url]))));
+        // the link is put in as it is: its own % and & are not read as anything, and it is one argument
+        let (_, args) = start(r#""C:\b.exe" --a="%1" %* %2 100%%"#).unwrap();
+        assert_eq!(args, s(&[&format!("--a={url}"), "100%"]));
+        let odd = handler_start(Some(r#""C:\b.exe" %1"#), "https://x/?q=%1%L%2&a=%25").unwrap().1;
+        assert_eq!(odd, s(&["https://x/?q=%1%L%2&a=%25"]), "no second expansion inside the link");
+        // a handler started by its class has no command line (a Store browser): nothing to start here, the caller falls back
+        assert_eq!(handler_start(None, url), None);
+        assert_eq!(handler_start(Some("   "), url), None);
+        assert_eq!(start(r#""C:\b.exe"#), None, "a quote that never closes");
+        assert_eq!(start(r"rundll32 url.dll,FileProtocolHandler %1"), None, "not a program by its path: left to the shell's own way");
+    }
+
+    /// What this machine has registered for web links (reads only): `cargo test ... -- --ignored web_handlers_on_this_machine --nocapture`.
+    #[test]
+    #[ignore = "reads this machine's associations"]
+    fn web_handlers_on_this_machine() {
+        for scheme in ["http", "https"] {
+            let command = super::handler_command(scheme);
+            println!("{scheme}: {command:?}");
+            println!("  starts: {:?}", super::handler_start(command.as_deref(), &format!("{scheme}://example.com/?q=a%20b&c=d")));
+        }
     }
 
     #[test]
