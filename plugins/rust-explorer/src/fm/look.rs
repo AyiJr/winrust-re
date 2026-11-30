@@ -77,6 +77,8 @@ pub enum IconKind {
     Drive(DriveKind),
     Pc,
     Home,
+    /// The Recycle Bin.
+    Bin,
 }
 
 pub struct Plates {
@@ -167,6 +169,7 @@ pub fn plates(kind: IconKind) -> Plates {
         IconKind::Drive(DriveKind::Usb) => Plates { back: "M9 2.5h6v5H9z", front: "M7 7h10v12.5a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z", c1: rgb(0x8f96aa), c2: rgb(0x5a6074), glyph: "M10.5 4.5h.01M13.5 4.5h.01", gc: rgb(0x2a2d38), ext: "" },
         IconKind::Drive(DriveKind::Net) => Plates { back: "M3.5 3.5h17v10h-17z", front: "M3.5 15.5h17v4h-17zM11 13.5h2v2h-2z", c1: rgb(0x4a7fe0), c2: rgb(0x5a6074), glyph: "M6.5 17.5h.01", gc: rgb(0x7fe0ad), ext: "" },
         IconKind::Pc => Plates { back: "M3 4h18v12H3z", front: "M9 17.5h6v2H9zM6.5 19.5h11v1.5h-11z", c1: rgb(0x4a7fe0), c2: rgb(0x8f96aa), glyph: "", gc: Rgba::TRANSPARENT, ext: "" },
+        IconKind::Bin => Plates { back: "M9 3.5h6v3H9z", front: "M5 6.5h14l-1.3 14H6.3z", c1: rgb(0x5a6074), c2: rgb(0x8f96aa), glyph: "M10.2 10.5v6M13.8 10.5v6", gc: rgb(0x2a2d38), ext: "" },
         IconKind::Home => Plates { back: "M4 11l8-7 8 7z", front: "M5.5 10h13v10h-13z", c1: rgb(0x4a7fe0), c2: rgb(0x8fb6ff), glyph: "M10 20v-5h4v5", gc: rgb(0x2f5fc8), ext: "" },
     }
 }

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use super::look::{DriveKind, IconKind};
 use crate::Row;
 
+pub use crate::recycle::{BinDone, BinOp, Item as BinItem};
+
 /// How a listing is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opts {
@@ -136,6 +138,14 @@ pub enum Do {
     Start,
     /// Registers the window as a shell window (after the first frame: Windows' shell is asked, which takes a moment).
     Register,
+    /// The Recycle Bin: puts these items (their `$I` files) back where they were deleted from. A worker does it and the window gets
+    /// `MSG_BIN_DONE` with a [`BinDone`].
+    BinRestore(Vec<PathBuf>),
+    /// The Recycle Bin: deletes these items for good (the same way).
+    BinPurge(Vec<PathBuf>),
+    /// The Recycle Bin: deletes these for good: everything it held when the question "Empty the Recycle Bin?" was put up, and nothing
+    /// that came into it since.
+    BinEmpty(Vec<PathBuf>),
 }
 
 pub trait Backend: Send + Sync {
@@ -172,6 +182,10 @@ pub trait Backend: Send + Sync {
     /// Windows' "single-click to open an item" folder option (#139): a click opens, a click on empty space goes up.
     fn single_click(&self) -> bool {
         false
+    }
+    /// What the Recycle Bin holds (the bin is a place of the window like This PC: it is no folder).
+    fn bin_items(&self) -> Vec<BinItem> {
+        Vec::new()
     }
     fn run(&self, owner: isize, d: Do);
 }
@@ -312,6 +326,10 @@ impl Backend for Real {
         let mut f: SHELLFLAGSTATE = unsafe { std::mem::zeroed() };
         unsafe { SHGetSettings(&mut f, SSF_DOUBLECLICKINWEBVIEW) };
         f._bitfield & 0x20 == 0 // fDoubleClickInWebView, the 6th flag
+    }
+
+    fn bin_items(&self) -> Vec<BinItem> {
+        crate::recycle::list()
     }
 
     fn run(&self, owner: isize, d: Do) {

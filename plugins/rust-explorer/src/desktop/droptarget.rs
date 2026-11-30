@@ -18,6 +18,11 @@ pub(super) fn to_do(paths: Vec<PathBuf>, to: &std::path::Path, copy: bool) -> Ve
     paths.into_iter().filter(|p| p != to && (copy || p.parent() != Some(to))).collect()
 }
 
+/// What a drop on the Recycle Bin answers the source: a move when the files were deleted, nothing when they were not.
+fn bin_drop_effect(deleted: bool) -> DROPEFFECT {
+    if deleted { DROPEFFECT_MOVE } else { DROPEFFECT_NONE }
+}
+
 impl DropT {
     /// The folder a drop at screen point `pt` goes into, lighting what the pointer is over (#187): a folder icon,
     /// else the folder the desktop shows.
@@ -29,7 +34,8 @@ impl DropT {
         let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
         ht.pt = p;
         let i = super::put(list, super::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-        let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| r.dir && !r.hdr).map(|r| st.dir.join(&r.name)));
+        // a folder icon, or the Recycle Bin's
+        let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| (r.dir || r.name == crate::recycle::NAME) && !r.hdr).map(|r| super::row_path(&st.dir, &r.name)));
         // a folder that is being dragged is no target for itself
         let row = row.filter(|t| !self.dragged.borrow().contains(t));
         self.light(if row.is_some() { i } else { -1 });
@@ -56,6 +62,7 @@ impl DropT {
         unsafe {
             *e = match to {
                 None => DROPEFFECT_NONE,
+                Some(to) if crate::recycle::is_bin(&to) => DROPEFFECT_MOVE, // into the bin: it can be undone, as in Explorer
                 Some(to) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
                 Some(_) => DROPEFFECT_MOVE,
             }
@@ -91,6 +98,14 @@ impl IDropTarget_Impl for DropT_Impl {
             return Ok(());
         };
         let paths = hdrop_paths(o.ok()?)?;
+        if crate::recycle::is_bin(&to) {
+            // the shell's own confirmation and undo; the source is told it was a move only when the files did go to the bin (it
+            // removes its originals on a move: a cancelled or failed delete must not cost it them)
+            let done = fileop(self.main as *mut c_void, Op::Delete, &paths, &to).is_ok();
+            unsafe { *e = bin_drop_effect(done) };
+            unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
+            return Ok(());
+        }
         if super::desk() { super::desk::want_near((pt.x, pt.y)); } // the new icons appear at the drop point, on whichever monitor
         let copy = copies(k, paths.first(), &to);
         let paths = to_do(paths, &to, copy);
@@ -113,6 +128,12 @@ pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
 #[cfg(test)]
 mod drop_tests {
     use std::path::PathBuf;
+
+    #[test]
+    fn a_drop_on_the_bin_is_a_move_only_when_the_delete_went_through() {
+        assert_eq!(super::bin_drop_effect(true), super::DROPEFFECT_MOVE);
+        assert_eq!(super::bin_drop_effect(false), super::DROPEFFECT_NONE, "cancelled or failed: the source keeps its originals");
+    }
 
     #[test]
     fn a_drop_that_changes_nothing_is_skipped() {

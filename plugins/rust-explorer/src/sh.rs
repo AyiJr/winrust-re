@@ -36,7 +36,12 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<
                 _ => fo.DeleteItem(&it, None)?,
             }
         }
-        fo.PerformOperations()
+        fo.PerformOperations()?;
+        // a delete the user cancelled in the shell's dialog is no error of PerformOperations: it says so here
+        if matches!(op, Op::Delete) && fo.GetAnyOperationsAborted()?.as_bool() {
+            return Err(windows::Win32::Foundation::E_ABORT.into());
+        }
+        Ok(())
     }
 }
 
@@ -146,15 +151,15 @@ pub(crate) fn keep_on_screen(before: Vec<isize>) {
     });
 }
 
-/// A small popup of our own rows (`extra`: id, text), at the pointer: the id picked, None when nothing was. It never asks the
-/// shell for a context menu, which can hang (see `shellmenu`).
+/// A small popup of our own rows (`extra`: id, text; id 0 is a greyed line), at the pointer: the id picked, None when nothing was. It
+/// never asks the shell for a context menu, which can hang (see `shellmenu`).
 pub fn own_menu(h: *mut c_void, extra: &[(u32, &str)]) -> Option<u32> {
     unsafe {
         let hwnd = HWND(h);
         let menu = CreatePopupMenu().ok()?;
         for (id, text) in extra {
             let t: Vec<u16> = text.encode_utf16().chain([0]).collect();
-            let _ = AppendMenuW(menu, MF_STRING, *id as usize, PCWSTR(t.as_ptr()));
+            let _ = AppendMenuW(menu, if *id == 0 { MF_STRING | MF_GRAYED } else { MF_STRING }, *id as usize, PCWSTR(t.as_ptr()));
         }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -187,5 +192,22 @@ pub(crate) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
         }
         ReleaseStgMedium(&mut med);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Recycle Bin on the desktop is dragged like any icon: the shell makes a data object for its address, which is what
+    /// `drag` hands to the drag loop (nothing is dragged here).
+    #[test]
+    fn the_shell_makes_a_drag_object_and_a_menu_for_the_recycle_bin_by_its_address() {
+        init();
+        let bin = [PathBuf::from(crate::recycle::NAME)];
+        let data: Result<IDataObject> = ui(HWND::default(), &bin);
+        assert!(data.is_ok(), "{:?}", data.err());
+        let menu: Result<IContextMenu> = ui(HWND::default(), &bin);
+        assert!(menu.is_ok(), "{:?}", menu.err());
     }
 }

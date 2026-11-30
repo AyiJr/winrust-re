@@ -12,6 +12,7 @@ thread_local! {
 
 pub(crate) const WM_WALL: u32 = WM_APP + 8; // desktop: rs-shell made the new wallpaper BMP, paint it
 pub(crate) const WM_DESKWATCH: u32 = WM_APP + 30; // desktop: the watcher saw a change in a folder it lists
+pub(crate) const WM_BIN: u32 = WM_APP + 31; // desktop: the Recycle Bin's state (empty or full) was found
 
 pub(crate) const MENU_ZIP: u32 = 0x9001;
 pub(crate) const MENU_EXTRACT: u32 = 0x9002;
@@ -28,15 +29,21 @@ pub(crate) fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
 
 /// Enter / double click on a row.
 pub(crate) unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
-    if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
+    if recycle::is_bin(&p) { open_bin(); }
+    else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
     else if is_dir || (look_zip(&p) && p.is_file()) { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
     else { open_file(h, p) }
 }
 
 /// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
 pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
+    // the bin and files have nothing in common to ask the shell for together: the files' menu, or the bin's own when it is alone
+    let files = without_bin(paths);
+    let paths = if files.is_empty() { paths } else { &files[..] };
+    let bin_only = files.is_empty();
     // the bar draws it (and runs nothing here until it is chosen from); from the keyboard it opens at the selected row
     if shellmenu::offer(h, dir, paths, if key { shellmenu::row_at(selected().0) } else { None }) { return; }
+    if bin_only { return bin_menu(h); }
     // the bar is not there (or does not answer): a small menu of our own rows. Windows' own menu (7-Zip, Send to...) is not built here:
     // asking the shell for it on this thread can hang the whole desktop, and `shellmenu::offer` is where it is asked, on a worker.
     let mut extra: Vec<(u32, &str)> = vec![];
@@ -78,6 +85,65 @@ pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
         Some(MENU_EXTRACT) => _ = jobs::extract(h as isize, paths.to_vec(), dir.to_path_buf()),
         _ => reload(h),
     }
+}
+
+/// The system image-list index of the stock Recycle Bin icon, empty or full.
+pub(crate) fn bin_icon(full: bool) -> i32 {
+    use windows_sys::Win32::UI::Shell::{SHGSI_SYSICONINDEX, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL, SHGetStockIconInfo};
+    // SAFETY: a plain query into a struct of ours.
+    unsafe {
+        let mut si: SHSTOCKICONINFO = std::mem::zeroed();
+        si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+        if SHGetStockIconInfo(if full { SIID_RECYCLERFULL } else { SIID_RECYCLER }, SHGSI_SYSICONINDEX, &mut si) < 0 { return -1; }
+        si.iSysImageIndex
+    }
+}
+
+/// The Recycle Bin's menu when the bar does not draw it: Open, and Empty (or that the bin is empty).
+fn bin_menu(h: HWND) {
+    const EMPTY: u32 = 0x900A;
+    let mut extra: Vec<(u32, &str)> = vec![(MENU_OPEN, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"))];
+    // an empty bin says so, greyed
+    extra.push(if recycle::state() == 2 { (EMPTY, t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站")) } else { (0, t!("Корзина пуста", "Recycle Bin is empty", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空")) });
+    match sh::own_menu(h, &extra) {
+        Some(MENU_OPEN) => open_bin(),
+        Some(EMPTY) => { recycle::empty_with_ui(h); bin_changed(h); }
+        _ => {}
+    }
+}
+
+/// Opens the Recycle Bin in the file manager (a window of its own, like a folder opened on the desktop).
+pub(crate) fn open_bin() {
+    let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg("--bin").spawn();
+}
+
+/// The files of a selection: the Recycle Bin's row is no file (it cannot be deleted, cut, copied or compressed).
+pub(crate) fn without_bin(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths.iter().filter(|p| !recycle::is_bin(p)).cloned().collect()
+}
+
+/// The path a row stands for: the folder's entry, or for the bin its shell address (which is no entry of the folder).
+pub(crate) fn row_path(dir: &Path, name: &str) -> PathBuf {
+    if name == recycle::NAME { PathBuf::from(name) } else { dir.join(name) }
+}
+
+thread_local! {
+    static BIN_SHOWN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static BIN_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Something may have changed what the bin holds (a drop on it, the Delete key, the timer): ask again; the icon follows the answer.
+pub(crate) fn bin_changed(h: HWND) {
+    let hw = h as isize;
+    recycle::ask_state(move || unsafe { PostMessageW(hw as HWND, WM_BIN, 0, 0); });
+}
+
+/// The answer came: the bin's icon turns empty or full when its contents are not what it shows.
+fn bin_known() {
+    let now = recycle::state();
+    if now == 0 || BIN_SHOWN.replace(now) == now { return; }
+    let list = ST.with_borrow_mut(|st| { let i = st.rows.iter().position(|r| r.name == recycle::NAME); if let Some(i) = i { st.rows[i].icon = -1; } (st.list, i) });
+    if let (list, Some(i)) = list { put(list, LVM_REDRAWITEMS, i, i as isize); }
 }
 
 /// Right click on empty space: the folder's own menu. On the desktop the bar draws the design's menu when it runs (`desktop::ask_bar`);
@@ -136,6 +202,8 @@ pub fn cur_dir() -> PathBuf { ST.with_borrow(|st| st.dir.clone()) }
 
 /// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
 pub(crate) fn icon_of(p: &Path, dir: bool) -> i32 {
+    // the stock empty or full bin by what was last found; not known yet: empty
+    if recycle::is_bin(p) { return bin_icon(recycle::state() == 2); }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
@@ -149,6 +217,7 @@ pub(crate) fn icon_of(p: &Path, dir: bool) -> i32 {
 /// lose their ".lnk" / ".url" like in Explorer. Other windows show the row as it is.
 pub(crate) fn shown_name(name: &str, desktop: bool) -> String {
     if !desktop { return name.to_string(); }
+    if name == recycle::NAME { return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").to_string(); }
     let file = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
     let lower = file.to_lowercase();
     if lower.ends_with(".lnk") || lower.ends_with(".url") { file[..file.len() - 4].to_string() } else { file }
@@ -167,7 +236,10 @@ pub(crate) fn load(_h: HWND, dir: PathBuf) {
     desk::fill(list, n);
 }
 
-pub(crate) fn reload(h: HWND) { load(h, cur_dir()); }
+pub(crate) fn reload(h: HWND) {
+    load(h, cur_dir());
+    if desk() { bin_changed(h); } // what was deleted may be in the bin now
+}
 
 thread_local! {
     pub(crate) static DESK_WATCH: RefCell<Vec<watch::Watch>> = const { RefCell::new(Vec::new()) }; // the folders the desktop lists, watched
@@ -196,7 +268,7 @@ pub(crate) fn desk_changed(h: HWND) {
     let (_, dir, picked) = selected();
     put(list, WM_SETREDRAW, 0, 0);
     reload(h);
-    let rows: Vec<PathBuf> = ST.with_borrow(|st| st.rows.iter().map(|r| dir.join(&r.name)).collect());
+    let rows: Vec<PathBuf> = ST.with_borrow(|st| st.rows.iter().map(|r| row_path(&dir, &r.name)).collect());
     for (i, _) in rows.iter().enumerate().filter(|(_, p)| picked.contains(p)) {
         // SAFETY: a state change of one item of our own list view.
         unsafe {
@@ -220,7 +292,7 @@ pub(crate) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
         loop {
             i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
             let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
-            if !r.hdr { sel.push(st.dir.join(&r.name)); }
+            if !r.hdr { sel.push(row_path(&st.dir, &r.name)); }
         }
         (st.list, st.dir.clone(), sel)
     })
@@ -295,6 +367,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 // and walks up from there to the desktop window: it must accept the drop too
                 let _ = droptarget::register_drop(h as _, h as isize);
                 load(h, desktop::desktop_dirs().into_iter().next().unwrap_or_default());
+                bin_changed(h); // the bin's icon is empty or full from the start
                 // the folders the desktop lists (the user's and the public one) are watched
                 DESK_WATCH.set(desktop::desktop_dirs().iter().filter_map(|d| {
                     let hw = h as isize;
@@ -365,7 +438,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     }
                     LVN_ITEMACTIVATE => {
                         let i = (*(lp as *const NMITEMACTIVATE)).iItem;
-                        let hit = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
+                        let hit = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (row_path(&st.dir, &r.name), r.dir)));
                         if let Some((p, is_dir)) = hit { activate(h, p, is_dir); }
                     }
                     NM_RCLICK if nm.hwndFrom == list => {
@@ -373,7 +446,11 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         if !paths.is_empty() { item_menu(h, &dir, &paths, false); } else { bg_menu(h); }
                     }
                     LVN_BEGINDRAG => {
-                        let (_, _, paths) = selected();
+                        let (_, _, picked) = selected();
+                        // the icons move with the pointer whatever they are; the Recycle Bin alone is dragged as itself (the shell's own
+                        // data object for it), with others it only follows: what is dragged out of the desktop are the files
+                        let files = without_bin(&picked);
+                        let paths = if files.is_empty() { picked } else { files };
                         let paths = match real_paths(&paths) { Ok(p) => p, Err(e) => { warn(h, &e); return 0; } }; // out of a zip: real files first
                         if !paths.is_empty() {
                             let p = (*(lp as *const NMLISTVIEW)).ptAction;
@@ -390,14 +467,14 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         let (list, dir, paths) = selected();
                         match vk {
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
-                            0x2E if !paths.is_empty() => { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
+                            0x2E if !without_bin(&paths).is_empty() => { let _ = sh::fileop(h, sh::Op::Delete, &without_bin(&paths), &dir); }
                             0x71 => {
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
                             }
                             0x5D if !paths.is_empty() => item_menu(h, &dir, &paths, true),
-                            0x43 | 0x58 if ctrl && !paths.is_empty() => {
-                                match real_paths(&paths) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58); } Err(e) => warn(h, &e) }
+                            0x43 | 0x58 if ctrl && !without_bin(&paths).is_empty() => {
+                                match real_paths(&without_bin(&paths)) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58); } Err(e) => warn(h, &e) }
                                 return 0;
                             }
                             0x41 if ctrl => { // Ctrl+A: select all (state mask LVIS_SELECTED, item -1 = every row)
@@ -416,8 +493,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         reload(h);
                     }
                     LVN_BEGINLABELEDITW => {
-                        let hdr = ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.hdr));
-                        if hdr { return 1; } // a heading cannot be renamed
+                        let hdr = ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.hdr || r.name == recycle::NAME));
+                        if hdr { return 1; } // a heading cannot be renamed, nor can the Recycle Bin
                         let e = SendMessageW(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) as HWND;
                         if e != 0 as HWND { LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed); }
                     }
@@ -451,7 +528,13 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             WM_TIMER if wp == shellmenu::TIMER => { shellmenu::tick(h); 0 }
             WM_DESKWATCH => { desk_changed(h); 0 }
             WM_TIMER if wp == 9 => { KillTimer(h, 9); desk_changed(h); 0 }
-            WM_TIMER if wp == 7 => { desk::check_live(ST.with_borrow(|st| st.list)); 0 }
+            WM_TIMER if wp == 7 => {
+                desk::check_live(ST.with_borrow(|st| st.list));
+                // emptied or filled by someone else: the icon follows (counting a big bin is slow: not at every tick)
+                if BIN_TICKS.replace(BIN_TICKS.get() + 1).is_multiple_of(3) { bin_changed(h); }
+                0
+            }
+            WM_BIN => { bin_known(); 0 }
             // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it
             // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
             WM_CLOSE => { power::ask(); 0 }
@@ -471,5 +554,25 @@ mod tests {
         assert_eq!(shown_name("Notes.txt", true), "Notes.txt");
         assert_eq!(shown_name(r"C:\x\Game.URL", true), "Game");
         assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
+        // the Recycle Bin's row is called by its shell address and shown by its name, whichever window asks for it
+        assert_eq!(shown_name(recycle::NAME, true), "Корзина");
+    }
+
+    #[test]
+    fn the_recycle_bin_row_is_its_address_and_not_a_file_to_delete_cut_copy_or_compress() {
+        let dir = Path::new(r"C:\Users\x\Desktop");
+        assert_eq!(row_path(dir, recycle::NAME), PathBuf::from(recycle::NAME), "no folder in front of it");
+        assert_eq!(row_path(dir, "a.txt"), dir.join("a.txt"));
+        let picked = vec![row_path(dir, "a.txt"), row_path(dir, recycle::NAME), row_path(dir, "b.txt")];
+        assert_eq!(without_bin(&picked), [dir.join("a.txt"), dir.join("b.txt")]);
+        assert!(without_bin(&[PathBuf::from(recycle::NAME)]).is_empty(), "the bin alone: nothing for Delete to take");
+    }
+
+    #[test]
+    fn the_bin_has_one_icon_empty_and_another_full() {
+        let (empty, full) = (bin_icon(false), bin_icon(true));
+        assert!(empty >= 0 && full >= 0, "the system has both stock icons: {empty} {full}");
+        assert_ne!(empty, full, "the icon turns when the bin fills");
+        assert_eq!(icon_of(Path::new(recycle::NAME), false), empty, "a bin whose state is not known yet is shown empty");
     }
 }
