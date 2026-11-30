@@ -71,8 +71,9 @@ impl Content for StartPanel {
         if settled {
             self.reread_at = 0;
         }
-        if self.searching() && (settled || (!self.fixed && find::files_changed(&self.files_seen))) {
-            self.found();
+        // (the list is made again, and what the keys are on is found in it again: its place may have changed)
+        if self.searching() && (settled || (!self.fixed && (find::files_changed(&self.files_seen) || results::command_changed(self.cmd_seen)))) {
+            self.refound();
         }
         // the keys moved the hover to an app on another page, or to another row of what was found: the pages follow, and
         // what Enter opens follows the pointer or the keys when they move, not while they rest
@@ -80,7 +81,13 @@ impl Content for StartPanel {
             self.last_hover = f.hover;
             match f.hover {
                 Some(h) if self.menu.is_some() && (MENU..MENU_DIM).contains(&h) => self.hover_menu(h),
-                Some(h) if self.searching() && (RESULT..RESULT + self.rows.len() as i32).contains(&h) => self.sel = (h - RESULT) as usize,
+                Some(h) if self.searching() && (RESULT..RESULT + self.found.flat.len() as i32).contains(&h) => {
+                    self.sel = (h - RESULT) as usize;
+                    if self.keys.get() {
+                        self.reveal_sel(); // the keys reached an item beyond the window's edge: the list scrolls to it
+                    }
+                }
+                Some(h) if self.searching() && (QUICK..QUICK + 4).contains(&h) => self.sel = 0,
                 Some(h) if (0..self.cells.len() as i32).contains(&h) && self.folder.is_none() => self.page = h as usize / self.lay.per_page(),
                 Some(h) if (R_OPEN..R_FOLDER).contains(&h) && self.recent_view => {
                     // a row the keys reached beyond the list's foot: the list scrolls until it is in view
@@ -162,7 +169,7 @@ impl Content for StartPanel {
         if !self.query.is_empty() && self.clear_rect().contains(x, y) {
             return Some(CLEAR);
         }
-        if self.lay.field().contains(x, y) {
+        if self.field().contains(x, y) {
             return Some(FIELD);
         }
         let foot = [USER, SETTINGS, POWER].into_iter().zip(self.foot_rects()).find(|(_, r)| r.contains(x, y)).map(|(id, _)| id);
@@ -170,7 +177,7 @@ impl Content for StartPanel {
             return foot;
         }
         if self.searching() {
-            return Some(self.rows.iter().position(|r| r.contains(x, y)).map_or(VEIL, |i| RESULT + i as i32));
+            return Some(self.list_hit(x, y).unwrap_or(VEIL));
         }
         if self.recent_view {
             if self.back_rect().contains(x, y) {
@@ -222,7 +229,7 @@ impl Content for StartPanel {
     fn click(&mut self, id: i32, b: Button, cx: &mut Cx) {
         let at = cx.pointer.unwrap_or_else(|| {
             // a click the keys or the renderer played has no pointer: the menu opens at the item
-            let r = if (0..self.cells.len() as i32).contains(&id) { self.lay.cell(id as usize, self.page as f32) } else { self.chip((id - TAB).max(0) as usize).unwrap_or(self.lay.field()) };
+            let r = if (0..self.cells.len() as i32).contains(&id) { self.lay.cell(id as usize, self.page as f32) } else { self.chip((id - TAB).max(0) as usize).unwrap_or(self.field()) };
             (r.cx(), r.cy())
         });
         // a click beside the name that is being typed takes the name as it is (the design's `blur`)
@@ -293,10 +300,26 @@ impl Content for StartPanel {
             n if (RECENT..RECENT + 4).contains(&n) => self.open_recent((n - RECENT) as usize, cx),
             n if (RESULT..BACK).contains(&n) => {
                 self.sel = (n - RESULT) as usize;
-                match (b, self.row(self.sel).map(|r| r.run.clone())) {
-                    (Button::Right, Some(find::Run::App(app))) => self.open_menu(MenuOf::Hit(app), at),
-                    (Button::Right, _) => {}
-                    _ => self.run_selected(false, cx),
+                match b {
+                    Button::Left => self.run_hit(self.sel, results::How::Open, cx),
+                    Button::Right => self.hit_menu(self.sel, at),
+                    Button::Middle => {}
+                }
+            }
+            n if (SCOPE..SCOPE + 5).contains(&n) => {
+                if let Some(&scope) = self.found.scopes(self.scope).get((n - SCOPE) as usize) {
+                    self.set_scope(scope);
+                }
+            }
+            n if (MORE..QUICK).contains(&n) => {
+                if let Some(kind) = self.found.secs.get((n - MORE) as usize).and_then(|s| s.kind) {
+                    self.set_scope(Some(kind)); // "Show all": the list keeps to that kind
+                }
+            }
+            n if (QUICK..QUICK + 4).contains(&n) => {
+                if let Some(&(_, how)) = self.quick().get((n - QUICK) as usize) {
+                    self.sel = 0;
+                    self.run_hit(0, how, cx);
                 }
             }
             n if (R_TERM..KID).contains(&n) => {
@@ -403,7 +426,13 @@ impl Content for StartPanel {
             return;
         }
         if self.searching() {
-            return self.run_selected(mods.ctrl && mods.shift, cx);
+            // Enter opens what is chosen; with Ctrl it shows it in its folder, with Ctrl+Shift it starts as administrator
+            let how = match (mods.ctrl, mods.shift) {
+                (true, true) => results::How::Admin,
+                (true, false) => results::How::Second,
+                _ => results::How::Open,
+            };
+            return self.run_hit(self.sel, how, cx);
         }
         match hover {
             Some(h) if (0..self.cells.len() as i32).contains(&h) && self.folder.is_none() && !self.recent_view => self.activate(h as usize, cx),
@@ -465,8 +494,17 @@ impl Content for StartPanel {
             return grid(n, cols, from.filter(|h| (KID..F_CLOSE).contains(h)).map(|h| h - KID), 0, n - 1).map(|i| KID + i);
         }
         if self.searching() {
-            let ids: Vec<i32> = (0..self.rows.len() as i32).map(|i| RESULT + i).collect();
-            return step(&ids, Some(self.sel));
+            // the arrows walk the list as it stands: along a row of tiles or cards, down to the section under it
+            let last = self.found.flat.len().checked_sub(1)?;
+            let i = match dir {
+                Dir::First => 0,
+                Dir::Last => last,
+                Dir::Up => query::step(&self.found.pos, self.sel, 0, -1),
+                Dir::Down => query::step(&self.found.pos, self.sel, 0, 1),
+                Dir::Left => query::step(&self.found.pos, self.sel, -1, 0),
+                Dir::Right => query::step(&self.found.pos, self.sel, 1, 0),
+            };
+            return Some(RESULT + i as i32);
         }
         if self.recent_view {
             let ids: Vec<i32> = self.recent_indices().into_iter().map(|i| R_OPEN + i as i32).collect();
@@ -477,12 +515,18 @@ impl Content for StartPanel {
         grid(n, self.lay.cols as i32, from.filter(|&h| (0..n).contains(&h)), first, (first + per).min(n) - 1)
     }
 
-    /// Page Up and Page Down turn the pages of the grid; Ctrl+1..9 go to a desktop.
+    /// Page Up and Page Down turn the pages of the grid; Ctrl+1..9 go to a desktop; with a query typed Tab goes round the
+    /// filters (Shift+Tab the other way).
     fn key(&mut self, vk: u32, cx: &mut Cx) -> bool {
+        const VK_TAB: u32 = 0x09;
         const VK_PRIOR: u32 = 0x21;
         const VK_NEXT: u32 = 0x22;
         if cx.mods.ctrl && (0x31..=0x39).contains(&vk) {
             self.go_desk((vk - 0x31) as usize, cx);
+            return true;
+        }
+        if vk == VK_TAB && self.searching() && matches!(self.edit, Edit::None) && self.menu.is_none() {
+            self.set_scope(self.found.next_scope(self.scope, cx.mods.shift));
             return true;
         }
         let plain = matches!(self.edit, Edit::None) && self.menu.is_none() && self.folder.is_none() && !self.searching() && !self.recent_view;
@@ -543,10 +587,14 @@ impl Content for StartPanel {
     }
 
     fn wheel(&mut self, x: f32, y: f32, up: bool) {
-        if self.menu.is_some() || self.folder.is_some() || self.searching() {
+        if self.menu.is_some() || self.folder.is_some() {
             return;
         }
-        if self.recent_view {
+        if self.searching() {
+            if self.list_view().contains(x, y) {
+                self.scroll_list(up);
+            }
+        } else if self.recent_view {
             self.recent_scroll = if up { self.recent_scroll.saturating_sub(1) } else { (self.recent_scroll + 1).min(self.recent_scroll_max()) };
         } else if self.lay.desks && self.desk_row().contains(x, y) && self.desks_w() > self.desk_row().w {
             // more desktops than the screen is wide for: the row scrolls sideways
@@ -599,23 +647,9 @@ impl StartPanel {
         }
     }
 
-    /// Enter on what the query found: the row's own action, or what was typed run as a command.
-    fn run_selected(&mut self, admin: bool, cx: &mut Cx) {
-        if self.fixed {
-            return cx.close();
-        }
-        match self.row(self.sel).cloned() {
-            Some(row) => {
-                if find::run_row(row, admin, cx) {
-                    self.reread_at = find::reread_time();
-                }
-            }
-            None => find::run_typed(&self.query, admin, cx),
-        }
-    }
 }
 
-fn open_str(what: &str) {
+pub(super) fn open_str(what: &str) {
     // SAFETY: `open` hands the path to the shell.
     unsafe { crate::open(&crate::wide(what)) };
 }

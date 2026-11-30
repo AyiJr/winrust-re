@@ -83,8 +83,8 @@ impl StartPanel {
                 self.removal = |_| Some(Removal::Desktop(String::new()));
                 self.focus = true;
                 self.set_query("paint".to_string());
-                if let (Some(r), Some(app)) = (self.rows.first().copied(), app(&self, "Paint")) {
-                    self.open_menu(MenuOf::Hit(app), (r.x + 150.0, r.cy() + 10.0));
+                if let Some(r) = self.spots.first().copied() {
+                    self.hit_menu(0, (r.x + 150.0, self.list_view().y + r.cy() + 10.0)); // on the top hit's card
                 }
             }
             "menu-folder" => {
@@ -116,6 +116,18 @@ impl StartPanel {
             }
             _ => {}
         }
+        self
+    }
+
+    /// The search kept to one kind by name (`apps`, `files`, `settings`, `actions`), for `--render-panel start q=.. scope=<name>`;
+    /// `sel=<n>` has the keys on item `n` of the list.
+    #[must_use]
+    pub fn scoped(mut self, scope: &str, sel: usize) -> Self {
+        let kind = ["apps", "files", "settings", "actions"].iter().position(|s| *s == scope).map(|i| query::Kind::ALL[i]);
+        if kind.is_some() {
+            self.set_scope(kind);
+        }
+        self.sel = sel.min(self.found.flat.len().saturating_sub(1));
         self
     }
 

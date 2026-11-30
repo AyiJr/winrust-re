@@ -317,7 +317,7 @@ fn typing_in_the_picker_narrows_its_apps_and_runs_no_search() {
     p.show_tab(Some(craft));
     let all = p.cells.len();
     type_in(&mut p, "pho");
-    assert!(!p.searching() && p.rows.is_empty(), "no search results over the picker");
+    assert!(!p.searching() && p.found.flat.is_empty(), "no search results over the picker");
     assert!(!p.cells.is_empty() && p.cells.len() < all, "the grid narrowed");
     assert!(p.cells.iter().all(|c| matches!(c, Cell::App(a) if a.name.to_lowercase().contains("pho"))));
     let before = p.tabs.tabs[craft].clone();
@@ -535,17 +535,33 @@ fn a_hit_of_the_search_has_the_flat_menu_with_administrator_location_pin_and_the
 }
 
 #[test]
-fn a_right_click_on_an_app_the_search_found_opens_its_menu_and_one_on_a_command_does_not() {
+fn a_right_click_on_an_app_the_search_found_opens_its_menu_and_one_on_a_file_does_not() {
     let mut p = panel();
-    type_in(&mut p, "paint");
-    let app = p.base.iter().find(|a| a.name == "Paint").cloned().unwrap();
-    // the rows are what the machine's search found: this one is made to be Paint
-    p.groups = vec![find::Group { title: "Apps", rows: vec![find::Row { name: "Paint".into(), sub: String::new(), action: "Open", glyph: find::Glyph::Path(""), run: find::Run::App(app) }] }];
-    p.rows = vec![Rect::new(408.0, 300.0, 600.0, 48.0)];
-    let mut cx = Cx { pointer: Some((500.0, 320.0)), ..Cx::default() };
-    p.click(RESULT, Button::Right, &mut cx);
-    assert!(matches!(p.menu.as_ref().map(|m| &m.of), Some(MenuOf::Hit(a)) if a.name == "Paint"));
-    assert!(!cx.close_asked(), "a right click does not run it");
+    type_in(&mut p, "p");
+    // the top hit is an app, tiles of apps follow, then the cards of the files
+    let file = p.found.flat.iter().position(|h| matches!(h.what.what, results::Do::File { .. })).expect("a file among what was found");
+    assert!(matches!(p.found.flat[0].what.what, results::Do::App(_)) && matches!(p.found.flat[1].what.what, results::Do::App(_)));
+    let v = p.list_view();
+    let at = |p: &StartPanel, i: usize| (p.spots[i].x + 30.0, v.y + p.spots[i].cy());
+    // on a file's card: nothing opens, and nothing runs
+    let (x, y) = at(&p, file);
+    assert_eq!(p.hit(x, y), Some(RESULT + file as i32));
+    let mut cx = Cx { pointer: Some((x, y)), ..Cx::default() };
+    p.click(RESULT + file as i32, Button::Right, &mut cx);
+    assert!(p.menu.is_none() && !cx.close_asked() && p.sel == file);
+    // on an app's tile, and on the top hit's card
+    for i in [1, 0] {
+        let (name, here) = (p.found.flat[i].name.clone(), at(&p, i));
+        right_click(&mut p, here);
+        assert!(matches!(p.menu.as_ref().map(|m| &m.of), Some(MenuOf::Hit(a)) if a.name == name), "{name}");
+        assert_eq!(p.menu.as_ref().map(|m| m.at), Some(here), "it opens at the pointer");
+        assert!(p.escape() && p.menu.is_none() && p.searching(), "Esc closes the menu and the query stays");
+    }
+    // the menu's first row opens the app (here: only closes, the machine is made up)
+    let here = at(&p, 0);
+    right_click(&mut p, here);
+    let cx = choose(&mut p, G_OPEN);
+    assert!(cx.close_asked());
 }
 
 #[test]
@@ -576,16 +592,18 @@ fn typing_searches_and_escape_steps_back_one_thing_at_a_time() {
     type_in(&mut p, " y");
     p.text('\u{7f}', &mut cx); // Ctrl+Backspace drops the last word
     assert_eq!(p.query, "x ");
-    // what was found stands under the field; its last row runs what was typed
-    assert!(p.searching() && !p.rows.is_empty());
-    let last = p.rows.len() - 1;
-    assert_eq!(p.hit(p.rows[last].cx(), p.rows[last].cy()), Some(RESULT + last as i32));
-    assert_eq!(p.rows[0].x, 408.0);
-    assert!(p.rows[last].y + p.rows[last].h < p.lay.foot().y, "the list ends above the foot");
-    assert_eq!(p.nav(None, Dir::Down), Some(RESULT + 1.min(last) as i32));
-    assert_eq!(p.hit(p.chip(1).map_or(0.0, |r| r.cx()), 260.0), Some(VEIL), "the chips are not there while searching");
+    // what was found stands under the field: the top hit (the one file with a word that begins with x), then the chips of
+    // the query itself
+    assert!(p.searching() && p.found.top && !p.nothing());
+    assert_eq!(p.found.flat[0].name, "Budget 2027.xlsx");
+    let (v, last) = (p.list_view(), p.found.flat.len() - 1);
+    assert_eq!(p.hit(p.spots[last].x + 20.0, v.y + p.spots[last].cy()), Some(RESULT + last as i32));
+    assert_eq!((p.field().x, p.spots[0].x, p.spots[0].w), (360.0, 360.0, 720.0), "the field and the list are 720 wide while searching");
+    assert!(v.y + v.h <= p.lay.foot().y, "the list ends above the foot");
+    assert_eq!(p.nav(None, Dir::Down), Some(RESULT + 1));
+    assert_eq!(p.hit(p.chip(1).map_or(0.0, |r| r.cx()), 248.0), Some(VEIL), "the tabs are not there while searching");
     assert!(p.escape(), "the first Esc clears the field");
-    assert!(p.query.is_empty() && p.rows.is_empty());
+    assert!(p.query.is_empty() && p.found.flat.is_empty() && p.field().w == 640.0);
     // the list of recent files, then the search over it, then back out
     let show = middle(p.show_all_rect());
     click(&mut p, show);
@@ -646,6 +664,215 @@ fn a_popup_of_the_launcher_covers_the_screen_and_draws_every_state() {
         let shown = p.frame(&mut g, 9000);
         assert!(shown.scrim.is_none() && !shown.busy, "{state}: nothing moves once it has settled");
     }
+    // and the search: every section, a switch as the top hit, each filter, nothing found, the other keyboard layout
+    for (q, scope) in [("s", ""), ("s", "apps"), ("s", "files"), ("blue", ""), ("blue", "settings"), ("сон", "actions"), ("zzqx", ""), ("zzqx", "files"), ("зфште", ""), ("> ping 1.1.1.1", "")] {
+        let panel = StartPanel::with_data(demo::data("default", 3), Side::Bottom, 56.0).typed(q).scoped(scope, 1);
+        let mut p = Popup::new(&mut g, Box::new(panel), anchor, 0, &mut grab);
+        let shown = p.frame(&mut g, 0);
+        assert!(shown.busy && !shown.done, "{q} {scope}");
+        let shown = p.frame(&mut g, 9000);
+        assert!(shown.scrim.is_none() && !shown.busy, "{q} {scope}: nothing moves once it has settled");
+    }
+}
+
+/// The names of what the search shows, in the order the keys walk it.
+fn shown(p: &StartPanel) -> Vec<&str> {
+    p.found.flat.iter().map(|h| h.name.as_str()).collect()
+}
+
+#[test]
+fn a_query_lists_the_top_hit_the_sections_and_the_chips_of_the_query() {
+    let mut p = panel();
+    type_in(&mut p, "s");
+    // the apps whose name (or a word of it) begins with s, the best of them on top; the one such file; the query's own chips
+    assert_eq!(shown(&p)[..7], ["Store", "Spotify", "Settings", "Snipping", "Inno Setup", "Android Studio", "Screenshot 2026-11-26 194.png"]);
+    assert_eq!((p.found.counts, p.found.top, p.found.flat.len()), ([6, 1, 0, 0], true, 9));
+    assert_eq!(p.found.secs.iter().map(|s| (s.kind, s.items.clone())).collect::<Vec<_>>(), [(Some(query::Kind::App), 1..6), (Some(query::Kind::File), 6..7), (None, 7..9)]);
+    assert!(matches!(p.found.flat[7].what.what, results::Do::Web(_)) && matches!(p.found.flat[8].what.what, results::Do::Claude(_)), "the made-up machine has Claude");
+    // where they stand: the card, a row of tiles under its caption, a card of three to a row, the chips
+    let s = &p.spots;
+    assert_eq!((s[0].x, s[0].y, s[0].w, s[0].h), (360.0, 6.0, 720.0, 80.0));
+    assert_eq!((s[1].x, s[1].y, s[1].w, s[1].h), (356.0, 134.0, 91.0, 104.0)); // 6 + 80, the caption's 18 + 22 + 8
+    assert_eq!((s[5].y, s[5].x - s[1].x), (134.0, 364.0), "five tiles in one row");
+    assert_eq!((s[6].x, s[6].y, s[6].h), (360.0, 286.0, 56.0));
+    assert!((s[6].w - 234.67).abs() < 0.01 && s[7].y == 390.0 && s[8].y == 390.0 && s[8].x == s[7].x + s[7].w + 8.0);
+    // a click on the card's quick buttons, on a tile, beside everything
+    let v = p.list_view();
+    assert_eq!((v.x, v.y, v.w, v.h), (352.0, 270.0, 736.0, 500.0)); // the field's 166 + 56, the chips' 10 + 30, 8
+    assert_eq!(p.hit(400.0, v.y + 40.0), Some(RESULT));
+    assert_eq!(p.quick().len(), 2, "an app: as administrator, and its folder");
+    assert_eq!(p.hit(1080.0 - 16.0 - p.go_w - 6.0 - 16.0, v.y + 46.0), Some(QUICK + 1));
+    assert_eq!(p.hit(s[3].cx(), v.y + s[3].cy()), Some(RESULT + 3));
+    assert_eq!(p.hit(200.0, v.y + 40.0), Some(VEIL));
+    // the arrows walk it as it stands
+    let go = |p: &mut StartPanel, dir| {
+        let id = p.nav(None, dir).expect("somewhere to go");
+        p.sel = (id - RESULT) as usize;
+        p.sel
+    };
+    assert_eq!(go(&mut p, Dir::Down), 4, "from the card down to the tile under its middle");
+    assert_eq!(go(&mut p, Dir::Left), 3);
+    assert_eq!(go(&mut p, Dir::Down), 6, "down to the files' card");
+    assert_eq!(go(&mut p, Dir::Down), 7, "down to the chips");
+    assert_eq!(go(&mut p, Dir::Right), 8);
+    assert_eq!(go(&mut p, Dir::Right), 8, "the end of the list");
+    assert_eq!(go(&mut p, Dir::First), 0);
+    assert_eq!(go(&mut p, Dir::Last), 8);
+    // the made-up machine starts nothing: Enter only closes
+    let mut cx = Cx::default();
+    p.enter(None, Mods::default(), &mut cx);
+    assert!(cx.close);
+}
+
+#[test]
+fn a_list_taller_than_its_window_scrolls_with_the_wheel_and_follows_the_keys() {
+    let mut p = StartPanel::with_data(demo::data("default", 3), Side::Bottom, 56.0);
+    p.fit((1366.0, 640.0));
+    type_in(&mut p, "s");
+    let v = p.list_view();
+    assert!(v.y + v.h <= p.lay.foot().y - 8.0 && p.list_h > v.h, "the window ends over the foot, and the list is taller");
+    assert_eq!(p.hit(p.spots[0].x + 100.0, v.y + 40.0), Some(RESULT));
+    p.wheel(683.0, v.y + 40.0, false);
+    assert_eq!(p.list_scroll, 96.0);
+    assert_eq!(p.hit(p.spots[1].cx(), v.y + p.spots[1].cy() - 96.0), Some(RESULT + 1), "what is under the pointer moved with the list");
+    for _ in 0..20 {
+        p.wheel(683.0, v.y + 40.0, false);
+    }
+    assert_eq!(p.list_scroll, p.list_h - v.h, "it stops at the list's end");
+    p.wheel(683.0, 20.0, true);
+    assert_eq!(p.list_scroll, p.list_h - v.h, "the wheel beside the list leaves it alone");
+    // the keys on the first item again: the list comes back to it
+    p.sel = 0;
+    p.reveal_sel();
+    assert_eq!(p.list_scroll, 0.0);
+    p.sel = p.found.flat.len() - 1;
+    p.reveal_sel();
+    let last = p.spots[p.sel];
+    assert!(last.y - p.list_scroll >= 0.0 && last.y + last.h - p.list_scroll <= v.h, "and goes to the last one when the keys do");
+    // a new query starts at the top
+    type_in(&mut p, "t");
+    assert_eq!((p.list_scroll, p.sel), (0.0, 0));
+}
+
+#[test]
+fn the_keys_stay_on_the_thing_they_were_on_when_the_list_is_made_again() {
+    let mut p = panel();
+    type_in(&mut p, "s");
+    p.sel = 1;
+    assert_eq!(shown(&p)[..2], ["Store", "Spotify"]);
+    // the file service answers (here: a file called just "s" turns up) and everything moves down a place
+    let file = |name: &str| apps::Recent { name: name.to_string(), path: format!(r"C:\{name}"), when: String::new(), day: 0, dir: false };
+    p.recent.insert(0, file("s"));
+    p.refound();
+    assert_eq!(shown(&p)[..3], ["s", "Store", "Spotify"]);
+    assert_eq!((p.sel, p.found.flat[p.sel].name.as_str()), (2, "Spotify"), "Enter still opens Spotify, not what stands in its old place");
+    // a switch is found again too, and turning it turns that one
+    let mut p = panel();
+    type_in(&mut p, "b");
+    let bt = p.found.flat.iter().position(|h| h.name == "Bluetooth").expect("Bluetooth among what b finds");
+    p.sel = bt;
+    p.recent.insert(0, file("b"));
+    p.refound();
+    assert!(p.sel != bt && p.found.flat[p.sel].name == "Bluetooth");
+    let mut cx = Cx::default();
+    p.enter(None, Mods::default(), &mut cx);
+    assert!(matches!(p.found.flat[p.sel].what.what, results::Do::Switch(results::Switch::Bluetooth, Some(false), _)) && !cx.close);
+    // what the keys were on is gone: they are on the first thing, not on whatever took its place
+    p.sel = 0;
+    assert_eq!(p.found.flat[0].name, "b");
+    p.recent.remove(0);
+    p.refound();
+    assert_eq!(p.sel, 0);
+    p.sel = p.found.flat.len() - 1;
+    let last = p.found.flat[p.sel].what.what.id();
+    p.refound();
+    assert_eq!(p.found.flat[p.sel].what.what.id(), last, "the query's own chips are found again as well");
+}
+
+#[test]
+fn whether_a_typed_word_is_a_command_is_never_looked_up_while_typing() {
+    // the word that would be the program: the first, or a quoted part whole, with the quotes off
+    assert_eq!(results::command_word("ping 1.1.1.1 -n 3").as_deref(), Some("ping"));
+    assert_eq!(results::command_word(r#"  "C:\My Tools\x.exe" -f"#).as_deref(), Some(r"C:\My Tools\x.exe"));
+    assert_eq!(results::command_word(r#""\\server\share\tool.exe" a"#).as_deref(), Some(r"\\server\share\tool.exe"), "a quoted share is seen as the share it is");
+    assert_eq!(results::command_word(r#""unclosed path"#).as_deref(), Some("unclosed path"));
+    assert_eq!((results::command_word("   "), results::command_word(r#""""#)), (None, None));
+    // nothing is known until the worker has answered, and then only about that very word
+    assert_eq!(results::command_known("zzlstool --help"), None);
+    results::set_command("zzlstool", true);
+    assert_eq!(results::command_known("zzlstool --help"), Some(true));
+    assert_eq!(results::command_known(r#""zzlstool" x"#), Some(true));
+    assert_eq!(results::command_known("zzlstool2"), None);
+    results::set_command("zzlstool", false);
+    assert_eq!(results::command_known("zzlstool"), Some(false));
+}
+
+#[test]
+fn tab_goes_round_the_filters_and_escape_clears_the_query_and_the_filter() {
+    const VK_TAB: u32 = 0x09;
+    let mut p = panel();
+    type_in(&mut p, "s");
+    let mut cx = Cx::default();
+    assert!(p.key(VK_TAB, &mut cx) && p.scope == Some(query::Kind::App));
+    assert_eq!((shown(&p), p.found.top), (vec!["Store", "Spotify", "Settings", "Snipping", "Inno Setup", "Android Studio"], false), "the apps alone, and no top hit");
+    assert_eq!((p.spots[0].y, p.spots[5].y), (54.0, 54.0)); // 6, the caption: 18 + 22 + 8
+    assert!(p.key(VK_TAB, &mut cx) && p.scope == Some(query::Kind::File));
+    assert_eq!(shown(&p), ["Screenshot 2026-11-26 194.png"]);
+    assert!(p.key(VK_TAB, &mut cx) && p.scope.is_none(), "there is nothing of the settings or the actions: round to All");
+    let mut back = Cx { mods: Mods { shift: true, ..Mods::default() }, ..Cx::default() };
+    assert!(p.key(VK_TAB, &mut back) && p.scope == Some(query::Kind::File), "Shift+Tab goes the other way");
+    // typing on keeps the filter; a filter with nothing left says so and lists nothing
+    type_in(&mut p, "to");
+    assert!(p.scope == Some(query::Kind::File) && p.nothing() && p.found.flat.is_empty());
+    p.enter(None, Mods::default(), &mut cx);
+    assert!(!cx.close, "Enter has nothing to open");
+    // the chips are clicked by their place in the row: All is the first
+    p.click(SCOPE, Button::Left, &mut cx);
+    assert!(p.scope.is_none() && shown(&p)[0] == "Store");
+    // "Show all" of a section keeps the list to its kind ("sto" also finds the Storage page of Settings, by its English name)
+    assert_eq!(p.found.secs[0].kind, Some(query::Kind::Setting));
+    p.click(MORE, Button::Left, &mut cx);
+    assert_eq!((p.scope, p.found.flat.len(), p.found.top), (Some(query::Kind::Setting), 1, false));
+    assert!(p.escape() && p.query.is_empty() && p.scope.is_none(), "Esc clears the query and the filter with it");
+    assert!(!p.key(VK_TAB, &mut cx), "with nothing typed Tab is the frame's again");
+    assert!(!p.escape());
+}
+
+#[test]
+fn a_switch_turns_where_it_stands_and_the_other_layout_is_understood() {
+    let mut p = panel();
+    type_in(&mut p, "blue");
+    let state = |p: &StartPanel| match p.found.flat[0].what.what {
+        results::Do::Switch(results::Switch::Bluetooth, on, _) => on,
+        _ => panic!("the top hit is the Bluetooth switch"),
+    };
+    assert_eq!((shown(&p)[0], state(&p), p.quick().len()), ("Bluetooth", Some(true), 1));
+    let mut cx = Cx::default();
+    p.enter(None, Mods::default(), &mut cx);
+    assert!(!cx.close && state(&p) == Some(false) && p.toast.is_some(), "Enter turns it off and the launcher stays");
+    let v = p.list_view();
+    click(&mut p, (700.0, v.y + 40.0));
+    assert_eq!(state(&p), Some(true), "a click turns it on again");
+    type_in(&mut p, "\u{8}");
+    assert_eq!(state(&p), Some(true), "and it is still on when the list is made again");
+    p.enter(None, Mods { ctrl: true, ..Mods::default() }, &mut cx);
+    assert!(cx.close, "Ctrl+Enter opens its page of Settings instead");
+    // a page of Settings is found by its name in another language too, and is not a switch
+    let mut p = panel();
+    type_in(&mut p, "sound");
+    assert!(matches!(p.found.flat[0].what.what, results::Do::Page("ms-settings:sound")) && p.quick().is_empty());
+    // "paint" typed with the Russian layout on
+    let mut p = panel();
+    type_in(&mut p, "зфште");
+    assert_eq!((shown(&p)[0], p.alt.as_deref()), ("Paint", Some("paint")));
+    assert_eq!(p.list_view().y, 310.0, "the line that says so stands between the chips and the list");
+    // nothing on the machine: only the chips of the query; after `>` what follows is a command, whatever it is
+    let mut p = panel();
+    type_in(&mut p, "zzqx");
+    assert!(p.nothing() && !p.found.top && p.found.flat.len() == 2 && p.spots[0].y == 6.0 + 159.0 + 48.0);
+    let mut p = panel();
+    type_in(&mut p, "> zzqx -a");
+    assert!(!p.nothing() && matches!(&p.found.flat[0].what.what, results::Do::Run(cmd) if cmd == "zzqx -a"));
 }
 
 /// What the machine would say of the made-up apps: Paint is a desktop app, Photos a Store app, the rest are Windows' own or not apps.

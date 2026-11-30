@@ -1124,7 +1124,7 @@ impl Centre {
     }
 }
 
-fn toggle_dnd() {
+pub(crate) fn toggle_dnd() {
     let on = notify::with(|s| {
         let on = !s.dnd();
         s.set_dnd(on);

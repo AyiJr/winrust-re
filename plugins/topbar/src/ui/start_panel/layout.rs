@@ -127,12 +127,16 @@ impl StartPanel {
     }
 
     pub(super) fn clear_rect(&self) -> Rect {
-        let f = self.lay.field();
+        Self::clear_in(self.field())
+    }
+
+    /// The cross that clears the field, in a field that stands at `f`.
+    pub(super) fn clear_in(f: Rect) -> Rect {
         Rect::new(f.x + f.w - 12.0 - 88.0 - 8.0 - 26.0, f.cy() - 13.0, 26.0, 26.0)
     }
 
     /// The width of a chip's text: as it was measured when drawn, an estimate before that.
-    fn text_w(&self, s: &str) -> f32 {
+    pub(super) fn text_w(&self, s: &str) -> f32 {
         self.widths.get(s).copied().unwrap_or_else(|| s.chars().count() as f32 * 7.4)
     }
 
