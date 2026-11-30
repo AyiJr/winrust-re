@@ -31,6 +31,11 @@ impl Content for StartPanel {
         self.screen = screen;
         self.relay();
         self.fill();
+        if self.searching() {
+            // the list's window is this screen's now: what the keys are on (a preview's `sel`) stays in it
+            self.lay_list();
+            self.reveal_sel();
+        }
     }
 
     /// `veilIn`: the veil fades in over .2 s; what stands on it zooms in by itself (see `draw`).

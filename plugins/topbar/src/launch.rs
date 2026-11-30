@@ -130,9 +130,34 @@ pub(crate) unsafe fn open(path: &[u16]) {
     // cannot receive files dragged in from normal windows (UIPI), and PrtSc / Win+Shift+S (ms-screenclip:) do not work
     // when started elevated. With an argument and no explorer shell running, explorer.exe hands the target to its COM
     // host and does not become a shell or raise a taskbar.
-    if Command::new("explorer.exe").arg(&p).spawn().is_err() {
+    //
+    // A web link goes to the default browser itself, with the user's token; when the browser cannot be started that way
+    // (none found, a packaged one), through explorer.exe like the rest.
+    if is_web_link(&p)
+        && let Some(browser) = crate::apps::https_handler()
+        && winrust_common::proc::spawn_as_user(std::path::Path::new(&browser), std::slice::from_ref(&p)).is_ok()
+    {
+        return;
+    }
+    use std::os::windows::process::CommandExt;
+    if Command::new("explorer.exe").raw_arg(explorer_arg(&p)).spawn().is_err() {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
+}
+
+/// An address of the web: the default browser's own business.
+fn is_web_link(p: &str) -> bool {
+    let p = p.to_ascii_lowercase();
+    p.starts_with("https://") || p.starts_with("http://")
+}
+
+/// What is handed to explorer.exe as its one argument: always in double quotes. explorer.exe reads its command line by
+/// rules of its own, where a comma and an equals sign part the arguments: `explorer.exe https://site/search?q=word` (which is
+/// what the standard quoting gives for an argument without spaces) lost everything from the `=` on and opened Documents, and
+/// so did a folder with a comma in its name. In quotes it is one target, whatever is in it. A quote cannot be in a path or in
+/// an address that is written out properly (`%22`): one that is there is dropped, so nothing can end the quoting early.
+fn explorer_arg(target: &str) -> String {
+    format!("\"{}\"", target.replace('"', ""))
 }
 
 pub(crate) use winrust_common::from_wide as wstr_of;
@@ -302,6 +327,19 @@ pub(crate) unsafe fn start_menu() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explorer_gets_its_target_whole_in_quotes() {
+        use super::{explorer_arg, is_web_link};
+        // what the search's web chip opens: the `=` must not part the argument
+        assert_eq!(explorer_arg("https://www.bing.com/search?q=duet"), r#""https://www.bing.com/search?q=duet""#);
+        assert_eq!(explorer_arg("claude://claude.ai/new?q=a%20b%26c"), r#""claude://claude.ai/new?q=a%20b%26c""#);
+        assert_eq!(explorer_arg(r"C:\Users\A\Docs, old\a=b.txt"), r#""C:\Users\A\Docs, old\a=b.txt""#);
+        assert_eq!(explorer_arg("ms-screenclip:"), r#""ms-screenclip:""#);
+        // a quote in it cannot close the quoting and start another argument
+        assert_eq!(explorer_arg(r#"https://x/?q=a" /select,C:\"#), r#""https://x/?q=a /select,C:\""#);
+        assert!(is_web_link("https://x") && is_web_link("HTTP://x") && !is_web_link("claude://x") && !is_web_link(r"C:\https://x"));
+    }
+
     #[test]
     fn windows_settings_is_told_apart_from_other_store_apps() {
         assert!(super::is_windows_settings("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"));

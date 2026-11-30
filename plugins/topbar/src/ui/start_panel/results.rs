@@ -21,13 +21,16 @@ const APP_ROW: f32 = 104.0;
 const CARD: (f32, f32) = (56.0, 8.0);
 const CHIP: (f32, f32) = (36.0, 8.0);
 const PILL_H: f32 = 30.0;
+/// The list's window fades out over this much of its edge where the list goes on beyond it (the design's 26 px mask); the
+/// 30 under the last row let it be scrolled clear of that.
+const FADE: f32 = 26.0;
 /// The room "nothing matches" takes over the list: the picture, two lines and the space around them.
 const NONE_H: f32 = 159.0;
 
 /// Where the web is searched: the address the query is added to, opened in the default browser.
-const WEB: &str = "https://www.bing.com/search?q=";
+pub(super) const WEB: &str = "https://www.bing.com/search?q=";
 /// Claude's own address for a new chat with a question in it.
-const CLAUDE: &str = "claude://claude.ai/new?q=";
+pub(super) const CLAUDE: &str = "claude://claude.ai/new?q=";
 
 const G_ALL: &str = "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
 const G_APPS: &str = "M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z";
@@ -290,6 +293,34 @@ fn escaped(q: &str) -> String {
     q.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// The address that hands the query to a service (`WEB`, `CLAUDE`): the query written so that nothing in it means anything
+/// to a command line or to the address itself (a space, `&`, `"`, `%`, `#`, letters of any alphabet), and no longer than an
+/// address may be (2000 in all): what does not fit is left off at a whole character.
+pub(super) fn link(base: &str, q: &str) -> String {
+    let mut out = String::from(base);
+    for ch in q.trim().chars() {
+        let part = escaped(ch.encode_utf8(&mut [0; 4]));
+        if out.len() + part.len() > 2000 {
+            break;
+        }
+        out.push_str(&part);
+    }
+    out
+}
+
+/// Where Claude's address (`claude:`) is registered when Claude is installed: for the user, for the machine, and the two as
+/// Windows merges them. The merged view alone is not asked: a process sees it as it was when it first looked, and the bar
+/// starts before much else at sign-in.
+const CLAUDE_KEYS: [&str; 3] = [r"HKCU\Software\Classes\claude\shell\open\command", r"HKLM\SOFTWARE\Classes\claude\shell\open\command", r"HKCR\claude\shell\open\command"];
+/// Claude's package among the apps (`shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude`), lower case.
+const CLAUDE_APP: &str = "claude_pzs8sxrjxfjjc!";
+
+/// Is Claude installed? Its address is registered (`key_exists` says whether a registry key is there), or its package is
+/// among the apps of the launcher's list.
+pub(super) fn has_claude(key_exists: impl Fn(&str) -> bool, apps: &[App]) -> bool {
+    CLAUDE_KEYS.iter().any(|k| key_exists(k)) || apps.iter().any(|a| key_of(a).to_lowercase().contains(CLAUDE_APP))
+}
+
 /// A section's title; `None` is the chips.
 fn title_of(kind: Option<Kind>) -> &'static str {
     match kind {
@@ -303,10 +334,6 @@ fn title_of(kind: Option<Kind>) -> &'static str {
 impl StartPanel {
     // ---- what there is to find ----
 
-    /// Is Claude installed? Its address (`claude:`) is registered then, and a question can be handed to it.
-    pub(super) fn has_claude() -> bool {
-        winrust_common::reg::exists(r"HKCR\claude\shell\open\command", None)
-    }
 
     /// A switch as it stands: the machine's, or the made-up machine's own.
     fn switch_on(&self, sw: Switch) -> Option<bool> {
@@ -543,13 +570,25 @@ impl StartPanel {
         self.list_scroll = self.list_scroll.clamp(0.0, self.scroll_max());
     }
 
-    /// Scrolls the list until the item the keys are on is in its window.
+    /// How much of the window's lower and upper edge fades out (`FADE`) while there is more of the list beyond it.
+    pub(super) fn list_fades(&self, scroll: f32) -> (f32, f32) {
+        if self.scroll_max() <= 0.0 { (0.0, 0.0) } else { (scroll.clamp(0.0, FADE), FADE) }
+    }
+
+    /// Scrolls the list until the item the keys are on is whole in its window, clear of the edges that fade: going up, with
+    /// the caption of its section when it stands under one; going down, with the room under it.
     pub(super) fn reveal_sel(&mut self) {
         let (v, Some(r)) = (self.list_view(), self.spots.get(self.sel).copied()) else { return };
-        if r.y < self.list_scroll + 6.0 {
-            self.list_scroll = r.y - 40.0;
-        } else if r.y + r.h > self.list_scroll + v.h - 6.0 {
-            self.list_scroll = r.y + r.h - v.h + 14.0;
+        // the caption over the item's row, when the row is the first of its section
+        let head = self.found.secs.iter().zip(&self.heads).find(|(s, _)| s.items.contains(&self.sel)).map(|(s, &y)| (self.spots[s.items.start].y, y));
+        let top = match head {
+            Some((first_row, y)) if first_row == r.y => y,
+            _ => r.y,
+        };
+        if top - FADE < self.list_scroll {
+            self.list_scroll = top - FADE - 4.0;
+        } else if r.y + r.h + FADE > self.list_scroll + v.h {
+            self.list_scroll = r.y + r.h + FADE + 4.0 - v.h;
         }
         self.list_scroll = self.list_scroll.clamp(0.0, self.scroll_max());
     }
@@ -643,8 +682,8 @@ impl StartPanel {
                 cx.close_then(move || on(DeskPick::New));
             }
             (Do::Run(cmd), how) => find::run_typed(&cmd, how == How::Admin, cx),
-            (Do::Web(q), _) => cx.close_then(move || open(&format!("{WEB}{}", escaped(&q)))),
-            (Do::Claude(q), _) => cx.close_then(move || open(&format!("{CLAUDE}{}", escaped(&q)))),
+            (Do::Web(q), _) => cx.close_then(move || open(&link(WEB, &q))),
+            (Do::Claude(q), _) => cx.close_then(move || open(&link(CLAUDE, &q))),
         }
     }
 
@@ -999,8 +1038,11 @@ impl StartPanel {
         }
         let v = self.list_view();
         let scroll = f.tween(K_LIST, 0, self.list_scroll, 180, EASE);
-        // the list is cut where its window begins and ends; sideways a card's shadow has all the room it wants
-        c.clipped(Rect::new(self.lay.area.x, v.y, self.lay.area.w, v.h), |c| {
+        // The list is kept to its window; sideways a card's shadow has all the room it wants. A list taller than the window
+        // fades out at the lower edge (the design's `mask-image`), and at the upper one once it is scrolled: that there is
+        // more is seen, and nothing is ever cut in half.
+        let (top, bottom) = self.list_fades(scroll);
+        c.faded_edges(Rect::new(self.lay.area.x, v.y, self.lay.area.w, v.h), top, bottom, |c| {
             c.transformed(0.0, 0.0, 1.0, 0.0, v.y - scroll, |c| {
                 if self.nothing() {
                     self.draw_nothing(c);
