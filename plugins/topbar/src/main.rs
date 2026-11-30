@@ -67,6 +67,7 @@ mod fs_peek;
 mod appbar;
 mod icons;
 mod pins;
+mod appid;
 mod fullscreen;
 mod snap;
 mod launch;

@@ -38,10 +38,20 @@ pub(crate) unsafe fn jump_list(h: i32) {
     let Some(anchor) = anchor(h) else { return };
     let (pin, wins, bicon) = btn_at(h).unwrap_or((None, vec![], null_mut()));
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
+    // the app the first window stands for: Steam for a window of steamwebhelper.exe
+    let app = wins.first().map(|&w| appid::of(w, &win_meta(w).0));
     let (lnk, picon) = pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| (wstr_of(&x.lnk), x.icon)))).unwrap_or_default();
-    let launch = if lnk.is_empty() { exe.clone() } else { lnk.clone() };
-    let stem = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
+    let launch = match (&app, lnk.is_empty()) {
+        (_, false) => lnk.clone(),
+        (Some(a), true) => a.open_target(),
+        (None, true) => exe.clone(),
+    };
+    let stem = std::path::Path::new(&lnk).file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let name: String = match (&app, lnk.is_empty()) {
+        (Some(a), true) => a.name.clone(),
+        (None, true) => appid::stem_title(&exe),
+        _ => stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect(),
+    };
     let meta = match (wins.len(), pin.is_some()) {
         (0, _) => t!("Закреплено · не запущено", "Pinned · not running", ja: "固定済み · 未起動", pt: "Fixado · não está em execução", zh: "已固定 · 未运行").to_string(),
         (n, true) => tf!("Закреплено · {}", "Pinned · {}", ja: "固定済み · {}", pt: "Fixado · {}", zh: "已固定 · {}", windows_ru(n)),
@@ -61,9 +71,9 @@ pub(crate) unsafe fn jump_list(h: i32) {
         add(A::Open, "M4 5h16v14H4zM12 9v6M9 12h6", if wins.is_empty() { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开") } else { t!("Новое окно", "New window", ja: "新しいウィンドウ", pt: "Nova janela", zh: "新建窗口") });
     }
     if pin.is_some() {
-        add(A::Pin, "M12 17v5M9 4h6l-1 5 3 3v2H7v-2l3-3zM3 3l18 18", t!("Открепить от панели", "Unpin from the bar", ja: "バーから固定を外す", pt: "Desafixar da barra", zh: "从任务栏取消固定"));
+        add(A::Pin, G_UNPIN_BAR, pin_bar_label(true));
     } else if !exe.is_empty() {
-        add(A::Pin, "M12 17v5M9 4h6l-1 5 3 3v2H7v-2l3-3z", t!("Закрепить на панели", "Pin to the bar", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏"));
+        add(A::Pin, G_PIN_BAR, pin_bar_label(false));
     }
     if let Some(p) = pin.filter(|_| !lnk.is_empty()) {
         let n = PINS.with_borrow(|p| p.len());
@@ -110,6 +120,7 @@ pub(crate) unsafe fn jump_list(h: i32) {
         close: running.then(|| if wins.len() > 1 { t!("Закрыть все окна", "Close all windows", ja: "すべてのウィンドウを閉じる", pt: "Fechar todas as janelas", zh: "关闭所有窗口") } else { t!("Закрыть окно", "Close window", ja: "ウィンドウを閉じる", pt: "Fechar janela", zh: "关闭窗口") }.to_string()),
         kill: running.then(|| t!("Завершить процесс", "End process", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程").to_string()),
     };
+    let app = app.map(|a| (*a).clone());
     let first_pid = wins.first().map_or(0, |&w| { let mut pid = 0; GetWindowThreadProcessId(w, &mut pid); pid });
     let pick = move |p: Pick| unsafe {
         match p {
@@ -124,7 +135,11 @@ pub(crate) unsafe fn jump_list(h: i32) {
                     // by path, not by the index seen when the menu opened: PINS may have changed meanwhile
                     match PINS.with_borrow(|p| p.iter().position(|x| !lnk.is_empty() && wstr_of(&x.lnk) == lnk)) {
                         Some(p) => unpin(p),
-                        None if lnk.is_empty() => pin_exe(&exe, &proc_args(first_pid)),
+                        // the app the window stands for, not the exe of its helper process
+                        None if lnk.is_empty() => match wins.first().map(|&w| (*appid::fresh(w)).clone()).filter(|a| !a.exe.is_empty()).or_else(|| app.clone()) {
+                            Some(a) => pin_app(&a),
+                            None => pin_exe(&exe, &proc_args(first_pid)),
+                        },
                         None => {}
                     }
                     refresh_buttons(); // the buttons hold indices into PINS: a stale one would index past the end on the next paint

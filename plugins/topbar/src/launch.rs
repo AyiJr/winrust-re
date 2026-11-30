@@ -70,6 +70,14 @@ unsafe fn msix_app_id(lnk: &str) -> Option<String> {
     apps::apps_folder().into_iter().map(|a| a.1).find(|id| id.to_lowercase().starts_with(&prefix))
 }
 
+/// The app id a pin of a Store app carries: a shortcut with no exe of its own (see `pin_aumid`) is started by that id.
+pub(crate) unsafe fn store_pin_id(lnk: &str) -> Option<String> {
+    if !lnk.to_lowercase().ends_with(".lnk") || !lnk_target(&wide(lnk)).is_empty() {
+        return None;
+    }
+    Some(lnk_aumid(&wide(lnk))).filter(|id| !id.is_empty())
+}
+
 /// The app id of Windows' own Settings app (ImmersiveControlPanel), whatever its letter case.
 fn is_windows_settings(aumid: &str) -> bool {
     aumid.to_lowercase().starts_with("windows.immersivecontrolpanel_")
@@ -96,7 +104,7 @@ pub(crate) unsafe fn open(path: &[u16]) {
     }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
     // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
-    let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p) };
+    let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p).or_else(|| store_pin_id(&p)) };
     if let Some(id) = aumid {
         // Windows' Settings app does not start without Explorer as the shell: the same way as ms-settings: (WinRust
         // Settings when installed, else Explorer lent for the time Settings is open)

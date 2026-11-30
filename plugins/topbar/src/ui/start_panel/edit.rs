@@ -198,6 +198,12 @@ impl StartPanel {
         v
     }
 
+    /// "Pin to the bar" (or "Unpin from the bar" when the app is on it): the same words and glyph as the bar's own menu of a button.
+    fn bar_row(&self, app: &App) -> MenuRow {
+        let on = (self.bar_pinned)(app);
+        MenuRow::Item { icon: if on { G_BAR_UNPIN } else { G_BAR_PIN }, label: crate::pins::pin_bar_label(on).to_string(), act: Act::BarPin(app.clone()), danger: false, on: false, hint: "" }
+    }
+
     /// The rows of a menu, as the design lists them (an app of the grid: Open, two submenus, Uninstall; an app the search found: the
     /// flat menu with as administrator, the file's place, the pin and the tabs).
     fn menu_of(&self, of: &MenuOf) -> Vec<MenuRow> {
@@ -215,6 +221,7 @@ impl StartPanel {
                     Some(slot) => v.push(item(G_OUT, t!("Убрать из папки", "Remove from folder", ja: "フォルダーから出す", pt: "Remover da pasta", zh: "移出文件夹"), Act::RemoveFromFolder(*slot, app.clone()))),
                     None => v.push(MenuRow::Sub { icon: G_FOLDER, label: t!("Переместить в папку", "Move to folder", ja: "フォルダーに移動", pt: "Mover para a pasta", zh: "移到文件夹").to_string(), note: String::new(), of: SubOf::Folders }),
                 }
+                v.push(self.bar_row(app));
                 // a destructive row stands apart, in the danger colour (as "Delete tab" does)
                 if let Some(r) = (self.removal)(app) {
                     v.push(MenuRow::Rule);
@@ -235,6 +242,7 @@ impl StartPanel {
                     t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单")
                 };
                 v.push(item(G_PIN, label, Act::Pin(app.clone())));
+                v.push(self.bar_row(app));
                 if !self.tabs.tabs.is_empty() {
                     v.push(MenuRow::Rule);
                     v.push(MenuRow::Head(t!("Показывать во вкладках", "Show in tabs", ja: "タブに表示", pt: "Mostrar nas abas", zh: "显示在标签页中").to_string()));
@@ -306,6 +314,11 @@ impl StartPanel {
             Act::Uninstall(app, Removal::Desktop(target)) => self.pending = Some((app.name.clone(), crate::uninstall::lookup(&app, &target))),
             Act::Pin(app) => {
                 apps::start_toggle(&key_of(&app));
+                self.update();
+            }
+            // the bar's own list, as its own menu changes it; the bar shows the change at once
+            Act::BarPin(app) => {
+                (self.bar_pin)(&app);
                 self.update();
             }
             Act::ToggleTab(t, app) => {
