@@ -98,6 +98,10 @@ pub(crate) unsafe fn open(path: &[u16]) {
     let p = String::from_utf16_lossy(&path[..n]);
     if p.to_lowercase().ends_with(".lnk") {
         bump(&p);
+        // the pin of a Steam game is started by Steam, as its Start entry is: the game's own exe often fails outside it
+        if let Some(id) = pins::steam_pin_game(&p) {
+            return open(&wide(&winrust_common::steam::run_uri(id)));
+        }
     }
     if p.to_lowercase().starts_with("ms-settings:") {
         return winrust_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
@@ -154,13 +158,16 @@ pub(crate) unsafe fn open(path: &[u16]) {
     }
 }
 
-/// The scheme of an address of the web (`http`, `https`): the default browser's own business. Each has its own handler.
+/// The scheme of an address that is started by the command registered for its scheme: the web (`http`, `https`: the default
+/// browser's own business) and Steam's (`steam`: its client starts the game, or Steam itself first). Each has its own handler.
 fn web_scheme(p: &str) -> Option<&'static str> {
     let p = p.to_ascii_lowercase();
     if p.starts_with("https://") {
         Some("https")
     } else if p.starts_with("http://") {
         Some("http")
+    } else if p.starts_with("steam://") {
+        Some("steam")
     } else {
         None
     }
@@ -440,6 +447,22 @@ mod tests {
     }
 
     #[test]
+    fn a_game_address_reaches_steam_with_the_users_token() {
+        use super::{explorer_arg, handler_start, web_scheme};
+        let uri = winrust_common::steam::run_uri(730);
+        assert_eq!(uri, "steam://rungameid/730");
+        assert_eq!(web_scheme(&uri), Some("steam"), "the command Steam registered for its address starts it (as the user)");
+        // Steam registers: "C:\Program Files (x86)\Steam\steam.exe" -- "%1"
+        let cmd = r#""C:\Program Files (x86)\Steam\steam.exe" -- "%1""#;
+        assert_eq!(handler_start(Some(cmd), &uri), Some((r"C:\Program Files (x86)\Steam\steam.exe".into(), vec!["--".into(), uri.clone()])));
+        // no registered command (Steam not installed, or a handler without a command line): explorer.exe gets the address whole, in quotes
+        assert_eq!(handler_start(None, &uri), None);
+        assert_eq!(explorer_arg(&uri), r#""steam://rungameid/730""#);
+        // and nothing of a game's address is taken for a program or a Store app
+        assert!(!winrust_common::launch::is_program(&uri));
+    }
+
+    #[test]
     fn a_web_link_is_started_by_its_handlers_registered_command() {
         use super::handler_start;
         let url = "https://www.bing.com/search?q=rock%20%26%20roll&form=x";
@@ -476,6 +499,10 @@ mod tests {
             println!("{scheme}: {command:?}");
             println!("  starts: {:?}", super::handler_start(command.as_deref(), &format!("{scheme}://example.com/?q=a%20b&c=d")));
         }
+        // a game's address: what would be run for it (nothing is started)
+        let command = super::handler_command("steam");
+        println!("steam: {command:?}");
+        println!("  starts: {:?}", super::handler_start(command.as_deref(), &winrust_common::steam::run_uri(730)));
     }
 
     #[test]

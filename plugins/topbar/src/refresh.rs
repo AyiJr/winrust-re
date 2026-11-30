@@ -54,10 +54,12 @@ pub(crate) fn pin_of_window(p: &[Pin], exes: &[&str], id: &str) -> Option<usize>
     {
         return Some(i);
     }
+    // the pin of a Steam game is found by its id alone: its exe is only a guess (or Steam's own, which is Steam's windows' pin to take)
+    let by_exe = |i: usize| !p[i].aumid.starts_with(crate::pins::STEAM_PIN);
     exes.iter().find_map(|exe| {
-        let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == *exe).collect();
+        let mine: Vec<usize> = (0..p.len()).filter(|&i| by_exe(i) && !p[i].target.is_empty() && p[i].target == *exe).collect();
         if mine.is_empty() {
-            return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, exe, id));
+            return (0..p.len()).find(|&i| by_exe(i) && pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, exe, id));
         }
         // a pin with no id takes a window with none; a window that has one belongs to the pin of that id, not to the pin of a host exe
         // (ApplicationFrameHost.exe, javaw.exe) that says nothing
@@ -83,6 +85,8 @@ pub(crate) fn refresh_buttons() {
         let app_exe = as_pinned_exe(&app.exe, &explorer, explorer_pinned);
         let id = match &app.launch {
             appid::Launch::Aumid(a) if id.is_empty() => a.to_lowercase(),
+            // a game has no id of its own: the pin of that game (made from its window or the launcher) carries the one Steam's id makes
+            appid::Launch::Steam(n) if id.is_empty() => steam_pin_id(*n),
             _ => id,
         };
         let pin = PINS.with_borrow(|p| pin_of_window(p, &[&app_exe, &exe], &id));
@@ -299,6 +303,31 @@ mod tests {
         // two profiles of one browser: the window's own id tells them apart
         let two = [pin(r"c:\b\brave.exe", "", "brave.a"), pin(r"c:\b\brave.exe", "", "brave.b")];
         assert_eq!(pin_of_window(&two, &[r"c:\b\brave.exe"], "brave.b"), Some(1));
+    }
+
+    #[test]
+    fn a_game_window_finds_the_pin_of_its_game_by_the_id_and_the_launchers_pin_row_sees_it() {
+        use super::pin_of_window;
+        let id = crate::pins::steam_pin_id(1466860);
+        let (game, other) = (r"h:\lib\steamapps\common\aoe\relicardinal.exe", r"h:\lib\steamapps\common\other\other.exe");
+        // the pin made from the launcher guessed another exe of the game: the window is found by the id all the same
+        let pins = || [pin(other, "", &crate::pins::steam_pin_id(5)), pin(r"h:\lib\steamapps\common\aoe\launcher.exe", "", &id)];
+        assert_eq!(pin_of_window(&pins(), &[game, game], &id), Some(1));
+        // a game that has no pin is a loose button, though another game's pin stands there
+        assert_eq!(pin_of_window(&pins()[..1], &[game, game], &id), None);
+        // a pin that guessed Steam's own exe is not the pin of Steam's windows: Steam's pin is
+        let steam = r"c:\steam\steam.exe";
+        let guessed = [pin(steam, "", &crate::pins::steam_pin_id(730)), pin(steam, "", "")];
+        assert_eq!(pin_of_window(&guessed, &[steam, steam], ""), Some(1));
+        assert_eq!(pin_of_window(&guessed[..1], &[steam, steam], ""), None);
+        // the launcher's "Pin to the bar" row finds the pin of a game by its address
+        crate::PINS.with_borrow_mut(|p| *p = pins().into());
+        // SAFETY: reads the pin list of this thread; no shortcut is opened for a game's address.
+        let at = |uri: &str| unsafe { crate::pins::bar_pin_of(uri) };
+        assert_eq!(at("steam://rungameid/1466860"), Some(1));
+        assert_eq!(at("steam://rungameid/5"), Some(0));
+        assert_eq!(at("steam://rungameid/6"), None);
+        crate::PINS.with_borrow_mut(Vec::clear);
     }
 
     #[test]

@@ -186,11 +186,38 @@ fn icon(root: &Path, id: u32, dir: &Path) -> Option<PathBuf> {
     for suffix in ["icon.jpg", "library_600x900.jpg", "header.jpg"] {
         let p = cache.join(format!("{id}_{suffix}")); if p.is_file() { return Some(p); }
     }
-    fs::read_dir(dir).ok()?.flatten().filter_map(|e| {
-        let p = e.path(); let m = e.metadata().ok()?;
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        (m.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) && !["unins", "crash", "unitycrashhandler", "vc_redist", "dxsetup", "bssndrpt", "bugsplat", "dotnet", "ndp", "dxwebsetup", "easyanticheat", "eac", "launcher_helper"].iter().any(|s| name.starts_with(s))).then_some((m.len(), p))
-    }).max().map(|(_, p)| p)
+    main_exe(dir)
+}
+/// The game's likely main program: the largest .exe in its folder, up to three folders down (Unreal keeps it in
+/// `Binaries\Win64`, Valve's in `game\bin\win64`), that is not a crash reporter, an installer, an anti-cheat stub or in a folder of
+/// redistributables. (A guess: Steam does not record it; it only picks a picture and a pin's fallback target.)
+pub fn main_exe(dir: &Path) -> Option<PathBuf> {
+    const JUNK: [&str; 15] = ["vconsole", "unins", "crash", "unitycrashhandler", "vc_redist", "vcredist", "dxsetup", "bssndrpt", "bugsplat", "dotnet", "ndp", "dxwebsetup", "easyanticheat", "eac", "launcher_helper"];
+    const SKIP_DIRS: [&str; 7] = ["redist", "installer", "easyanticheat", "battleye", "directx", "thirdparty", "__installer"];
+    fn walk(dir: &Path, depth: u8, best: &mut Option<(u64, PathBuf)>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if m.is_dir() {
+                if depth < 3 && !SKIP_DIRS.iter().any(|s| name.contains(s)) { walk(&e.path(), depth + 1, best); }
+            } else if m.is_file() && name.ends_with(".exe") && !JUNK.iter().any(|s| name.starts_with(s)) && best.as_ref().is_none_or(|b| m.len() > b.0) {
+                *best = Some((m.len(), e.path()));
+            }
+        }
+    }
+    let mut best = None;
+    walk(dir, 0, &mut best);
+    best.map(|(_, p)| p)
+}
+/// The game whose folder holds `path` (an exe of a running window, any spelling of case and separators).
+pub fn owner<'a>(games: &'a [Game], path: &str) -> Option<&'a Game> {
+    let norm = |s: &str| s.replace('/', "\\").to_lowercase();
+    let p = norm(path);
+    games.iter().find(|g| {
+        let d = norm(&g.dir.to_string_lossy());
+        let d = d.trim_end_matches('\\');
+        !d.is_empty() && p.len() > d.len() && p.starts_with(d) && p.as_bytes()[d.len()] == b'\\'
+    })
 }
 /// Steam's launch URI.
 pub fn run_uri(appid: u32) -> String { format!("steam://rungameid/{appid}") }
@@ -289,11 +316,11 @@ mod tests {
         assert_eq!(libraries(&root), [root.clone(), other.clone()]);
         // A missing library folder is dropped; a damaged or non-UTF-8 vdf leaves just the root.
         put(&vdf, "\"libraryfolders\" { \"1\" \"Z:\\\\nowhere-at-all\" }");
-        assert_eq!(libraries(&root), [root.clone()]);
+        assert_eq!(libraries(&root), std::slice::from_ref(&root));
         fs::write(&vdf, [0xff, 0xfe, b'"', 0x80, b'{', 0xc3]).unwrap();
-        assert_eq!(libraries(&root), [root.clone()]);
+        assert_eq!(libraries(&root), std::slice::from_ref(&root));
         fs::write(&vdf, b"").unwrap();
-        assert_eq!(libraries(&root), [root.clone()]);
+        assert_eq!(libraries(&root), std::slice::from_ref(&root));
         // Truncated, binary and non-UTF-8 manifests are skipped without a panic; a good one still shows.
         let apps = root.join("steamapps");
         manifest(&root, 10, "Good", 4, true);
@@ -340,6 +367,40 @@ mod tests {
             println!("{:>8}  {}  | dir {} | icon {} | size {} | played {}", g.appid, g.name, g.dir.display(), g.icon.as_ref().map_or("-".into(), |p| p.display().to_string()), g.size, g.last_played);
         }
         println!("games: {}", games.len());
+    }
+    #[test]
+    fn no_steam_is_no_games_and_no_panic() {
+        let nowhere = Path::new(r"Z:
+o\such\steam");
+        assert!(libraries(nowhere).is_empty() && games_in(nowhere).is_empty());
+        let t = Temp::new(); // a Steam folder with no steamapps at all
+        assert_eq!(libraries(&t.0), std::slice::from_ref(&t.0));
+        assert!(games_in(&t.0).is_empty());
+    }
+    #[test]
+    fn the_game_a_path_belongs_to() {
+        let game = |id, dir: &str| Game { appid: id, name: format!("g{id}"), dir: PathBuf::from(dir), size: 0, last_played: 0, icon: None };
+        let games = [game(1, r"H:\SteamLibrary\steamapps\common\Age of Empires IV"), game(2, r"H:\SteamLibrary\steamapps\common\Age")];
+        let of = |p: &str| owner(&games, p).map(|g| g.appid);
+        assert_eq!(of(r"h:\steamlibrary\steamapps\common\age of empires iv\RelicCardinal.exe"), Some(1));
+        assert_eq!(of("H:/SteamLibrary/steamapps/common/Age/bin/x64/a.exe"), Some(2));
+        assert_eq!(of(r"H:\SteamLibrary\steamapps\common\Age of Empires IV"), None); // the folder itself is no program in it
+        assert_eq!(of(r"H:\SteamLibrary\steamapps\common\Age of Empires V\a.exe"), None);
+        assert_eq!(of(r"C:\Program Files (x86)\Steam\steam.exe"), None);
+    }
+    #[test]
+    fn the_main_program_is_the_biggest_plain_exe() {
+        let t = Temp::new();
+        assert_eq!(main_exe(&t.0), None);
+        put(&t.0.join("game.exe"), "12345"); put(&t.0.join("UnityCrashHandler64.exe"), "1234567890"); put(&t.0.join("unins000.exe"), "123456789012"); put(&t.0.join("readme.txt"), "123456789012345");
+        assert_eq!(main_exe(&t.0), Some(t.0.join("game.exe")));
+        // down in the folders: the real program of an Unreal or Source game, not a redistributable's or an anti-cheat's
+        put(&t.0.join("Game/Binaries/Win64/Game-Win64-Shipping.exe"), "1234567890123456");
+        put(&t.0.join("_CommonRedist/vcredist/vcredist_x64.exe"), "12345678901234567890123456789012");
+        put(&t.0.join("EasyAntiCheat/EasyAntiCheat_EOS_Setup.exe"), "12345678901234567890123456789012");
+        put(&t.0.join("game/bin/win64/vconsole2.exe"), "12345678901234567890123456789012345678901234567890"); // Source 2's console tool, not the game
+        put(&t.0.join("a/b/c/d/too-deep.exe"), "12345678901234567890123456789012345678901234567890");
+        assert_eq!(main_exe(&t.0), Some(t.0.join("Game/Binaries/Win64/Game-Win64-Shipping.exe")));
     }
     #[test]
     fn uris() {

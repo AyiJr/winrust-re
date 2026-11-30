@@ -232,8 +232,11 @@ impl StartPanel {
             // an app the search found: what the old Start menu offered, then the tabs as rows, then Uninstall
             MenuOf::Hit(app) => {
                 let mut v = vec![MenuRow::Item { icon: G_OPEN, label: open.to_string(), act: Act::Open(app.clone()), danger: false, on: false, hint: "\u{21b5}" }];
+                // a game is started by Steam: no "as administrator" for it, but its folder can be shown
                 if apps::is_file(app) {
                     v.push(item(G_SHIELD, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行"), Act::Admin(app.clone())));
+                }
+                if apps::has_place(app) {
                     v.push(item(G_REVEAL, t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置"), Act::Reveal(app.clone())));
                 }
                 let label = if apps::start_pinned(&key_of(app)) {
@@ -305,6 +308,8 @@ impl StartPanel {
             Act::Admin(app) => cx.close_then(move || apps::launch_admin(&app)),
             Act::Reveal(app) => cx.close_then(move || apps::reveal(&app)),
             Act::Uninstall(..) if self.fixed => cx.close(),
+            // Steam's own window asks for the confirmation: nothing of ours in between
+            Act::Uninstall(_, Removal::Steam(id)) => cx.close_then(move || crate::uninstall::steam_remove(id)),
             Act::Uninstall(app, Removal::Store(family)) => cx.close_then(move || {
                 // SAFETY: on the bar's thread, which opens its panels.
                 unsafe { crate::remove_confirm(app.name, family) }
