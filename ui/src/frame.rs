@@ -323,6 +323,8 @@ pub enum Cursor {
     SizeWE,
     SizeNS,
     Move,
+    /// The arrow with the little wheel: something the pointer asked for is being started (`IDC_APPSTARTING`).
+    Working,
 }
 
 /// What the window knows of an item from the frame it drew last: where it is, and what the pointer may do over it.

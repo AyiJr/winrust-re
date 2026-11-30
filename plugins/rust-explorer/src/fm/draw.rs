@@ -5,7 +5,7 @@ use std::path::Path;
 use winrust_common::{t, tf};
 use winrust_ui::{
     anim::EASE,
-    frame::{Frame, Id},
+    frame::{Cursor, Frame, Id},
     gfx::{Align, Canvas, Font, Picture, Rect, Rgba, Xf},
     widgets::{
         caption::window_buttons,
@@ -582,7 +582,8 @@ impl Fm {
         let mut vis: Vec<(Rect, usize)> = Vec::new();
         let dir = self.dir.clone();
         {
-            let Fm { rows, drives, bin, places, thumbs, ren, .. } = self;
+            let Fm { rows, drives, bin, places, thumbs, ren, launch, .. } = self;
+            let starting = launch.starting(f.now);
             let kinds = |i: usize| row_kind(rows, drives, bin, places, &dir, pc, i);
             list_grouped(
                 c,
@@ -606,6 +607,14 @@ impl Fm {
                     let row = &rows[i];
                     let x0 = rect.x + 6.0;
                     vis.push((rect, i));
+                    // something was asked to start: the pointer over the rows is the arrow with the little wheel, and the row being started waits
+                    if starting {
+                        f.cursor(Cursor::Working);
+                    }
+                    let waiting = starting && launch.is_starting(&dir.join(&row.name), f.now);
+                    if waiting {
+                        c.ring(rect, 8.0, 1.5, accent().alpha(0.8));
+                    }
                     if hl_row == Some(i) {
                         c.fill(rect, 8.0, accent().alpha(0.14));
                         c.ring(rect, 8.0, 1.5, accent());
@@ -654,7 +663,7 @@ impl Fm {
                             });
                         }
                     } else {
-                        c.text_fit(&name, Rect::new(name_x, rect.y, name_w, rect.h), BODY_M, T1, Align::Start);
+                        c.text_fit(&name, Rect::new(name_x, rect.y, name_w, rect.h), BODY_M, if waiting { T3 } else { T1 }, Align::Start);
                     }
                     // the date (or the free space), the type, the size
                     let tab = BODY.tabular();
@@ -721,10 +730,17 @@ impl Fm {
         let mut vis: Vec<(Rect, usize)> = Vec::new();
         let single = list.sel.len() == 1;
         let cols = {
-            let Fm { rows, drives, bin, places, thumbs, ren, .. } = self;
+            let Fm { rows, drives, bin, places, thumbs, ren, launch, .. } = self;
+            let starting = launch.starting(f.now);
             grid(c, f, ID_LIST, r, &mut list, n, 112.0, 124.0, |c, f, i, rect, st| {
                 let row = &rows[i];
                 vis.push((rect, i));
+                if starting {
+                    f.cursor(Cursor::Working);
+                    if launch.is_starting(&dir.join(&row.name), f.now) {
+                        c.ring(rect, 12.0, 1.5, accent().alpha(0.8));
+                    }
+                }
                 if hl_row == Some(i) {
                     c.fill(rect, 12.0, accent().alpha(0.14));
                     c.ring(rect, 12.0, 1.5, accent());
@@ -877,6 +893,12 @@ impl Fm {
             let lw = (c.measure(&j.label, SMALL.tabular()).ceil() + 2.0).min(right - r.x - 200.0).max(40.0);
             c.text_fit(&j.label, Rect::new(right - lw, r.y, lw, r.h), SMALL.tabular(), T2, Align::End);
             right -= lw + 12.0;
+        }
+        self.launch_shown = self.launch.starting(f.now);
+        if self.launch_shown {
+            let s = tf!("Запуск «{}»…", "Starting \u{201C}{}\u{201D}\u{2026}", ja: "「{}」を起動しています…", pt: "Iniciando \u{201C}{}\u{201D}\u{2026}", zh: "正在启动「{}」…", self.launch_name);
+            c.text_fit(&s, Rect::new(r.x + 20.0, r.y, (right - r.x - 20.0).max(40.0), r.h), SMALL.tabular(), accent(), Align::Start);
+            return;
         }
         let s = self.status();
         c.text_fit(&s, Rect::new(r.x + 20.0, r.y, (right - r.x - 20.0).max(40.0), r.h), SMALL.tabular(), T3, Align::Start);

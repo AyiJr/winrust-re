@@ -4,6 +4,7 @@ pub mod svg;
 pub mod pacing;
 pub mod frame;
 pub mod core;
+pub mod dblclick;
 pub mod window;
 pub mod dnd;
 pub mod widgets;

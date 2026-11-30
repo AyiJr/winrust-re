@@ -118,20 +118,38 @@ pub(crate) fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 pub(crate) fn look_zip(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) }
 
 /// A file: in the photo viewer when it is a picture, in its own app otherwise. A file inside a zip is taken out into the temp folder first.
-pub(crate) fn open_file(h: HWND, p: PathBuf) {
+/// `done` is the message the window gets (wp = `Box<(PathBuf, isize)>`: the file as asked for and the shell's answer, 33 and up is
+/// success) once the start returned; 0 for none.
+pub(crate) fn open_file(h: HWND, p: PathBuf, done: u32) {
+    let asked = p.clone();
     let p = match zip_names(std::slice::from_ref(&p)) {
         Some((arc, names)) => match materialize(&arc, &names) {
             Ok(mut v) => v.remove(0),
-            Err(e) => return warn(h, &e),
+            Err(e) => {
+                told(h as isize, done, asked, 0);
+                return warn(h, &e);
+            }
         },
         None => p,
     };
-    if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) { let _ = std::process::Command::new(exe).arg(&p).spawn(); }
-    else { shell_start(h, None, &p) }
+    if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) {
+        let _ = std::process::Command::new(exe).arg(&p).spawn();
+        told(h as isize, done, asked, 33);
+    } else {
+        let owner = h as isize;
+        shell_call(h, None, &p, None, move |code| told(owner, done, asked, code));
+    }
+}
+
+/// Tells the window (message `msg`, none when 0) that the start of `file` returned with the shell's answer `code`.
+fn told(owner: isize, msg: u32, file: PathBuf, code: isize) {
+    if msg != 0 {
+        fm::live::post_boxed(owner, msg, (file, code));
+    }
 }
 
 /// "Run as administrator".
-pub(crate) fn run_as(h: HWND, p: &Path) { shell_start(h, Some("runas"), p) }
+pub(crate) fn run_as(h: HWND, p: &Path) { shell_call(h, Some("runas"), p, None, |_| {}) }
 
 /// Starts a file through the shell on a thread of its own, the way Explorer does. Before an exe that came from the internet
 /// runs, the shell checks its signature, which reads the whole file (seconds for a 1.5 GB installer), and then asks in its
@@ -139,8 +157,9 @@ pub(crate) fn run_as(h: HWND, p: &Path) { shell_start(h, Some("runas"), p) }
 /// still owned by the window. Like Explorer, the exe starts in its own folder (games look for files next to it).
 /// It has to be ShellExecuteW: ShellExecuteExW, with or without SEE_MASK_NOASYNC and on any thread, cancels a file that came
 /// from the internet (ERROR_CANCELLED) without showing the warning at all (measured on 10.0.28000), so nothing started.
-pub(crate) fn shell_start(h: HWND, verb: Option<&str>, p: &Path) {
-    let (verb, file, dir) = (verb.map(w), w(&p.to_string_lossy()), p.parent().map(|d| w(&d.to_string_lossy())));
+/// `done` gets the shell's answer (`ShellExecuteW`'s: 33 and up started it, the rest is an `SE_ERR_*` or a Windows error) on that thread.
+pub(crate) fn shell_call(h: HWND, verb: Option<&str>, p: &Path, args: Option<&str>, done: impl FnOnce(isize) + Send + 'static) {
+    let (verb, file, dir, args) = (verb.map(w), w(&p.to_string_lossy()), p.parent().map(|d| w(&d.to_string_lossy())), args.map(w));
     let owner = h as isize;
     std::thread::spawn(move || {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
@@ -150,8 +169,10 @@ pub(crate) fn shell_start(h: HWND, verb: Option<&str>, p: &Path) {
             let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
             let verb = verb.as_ref().map_or(ptr::null(), |v| v.as_ptr());
             let dir = dir.as_ref().map_or(ptr::null(), |d| d.as_ptr());
-            ShellExecuteW(owner as HWND, verb, file.as_ptr(), ptr::null(), dir, SW_SHOWNORMAL);
+            let args = args.as_ref().map_or(ptr::null(), |a| a.as_ptr());
+            let code = ShellExecuteW(owner as HWND, verb, file.as_ptr(), args, dir, SW_SHOWNORMAL) as isize;
             if com { CoUninitialize() }
+            done(code);
         }
     });
 }

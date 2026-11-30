@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use crate::dblclick::{Click, DoubleClick, is_double};
 use crate::frame::{Button, Cursor, Cx, Frame, Hits, Id, Mods, Motion, Req, WIN_CLOSE, WIN_MAX, WIN_MIN};
 use crate::gfx::{Canvas, Rect, Rgba};
 use crate::widgets::overlay::{OvKey, Overlays};
@@ -135,7 +136,12 @@ pub struct Core {
     pub hover: Option<Id>,
     press: Option<(Id, Button)>,
     pub pointer: Option<(f32, f32)>,
-    last_click: Option<(Id, u64, f32, f32)>,
+    last_click: Option<Click>,
+    /// When and where the button that is down went down (the clock of the message, see `set_input`).
+    pressed_at: (u64, u64, f32, f32),
+    /// The time the next press or release was posted at, and the system's limits for a double click (the host says; see `set_input`).
+    input_at: Option<u64>,
+    dbl: DoubleClick,
     /// Until when (the clock of `draw`) the item under a pointer that stands still is looked up again after every frame: a wheel
     /// notch moves the content under it and Windows sends no mouse message for that.
     rehover_until: u64,
@@ -163,6 +169,9 @@ impl Core {
             press: None,
             pointer: None,
             last_click: None,
+            pressed_at: (0, 0, 0.0, 0.0),
+            input_at: None,
+            dbl: DoubleClick::DEFAULT,
             rehover_until: 0,
             cursor: None,
             hwnd: 0,
@@ -306,7 +315,15 @@ impl Core {
         self.press.map(|p| p.0)
     }
 
+    /// What the host knows of the press or release it is about to hand over: when the message was posted (on `now`'s clock; a busy
+    /// window handles it later) and the system's double-click limits. Without it the click is taken to be at `now`, as before.
+    pub fn set_input(&mut self, posted: u64, dbl: DoubleClick) {
+        self.input_at = Some(posted);
+        self.dbl = dbl;
+    }
+
     pub fn down(&mut self, b: Button, x: f32, y: f32, now: u64) {
+        self.pressed_at = (self.input_at.take().unwrap_or(now), now, x, y);
         self.pointer_move(x, y, now);
         let id = self.hover;
         self.press = id.map(|i| (i, b));
@@ -324,6 +341,7 @@ impl Core {
 
     /// The button went up; the window action a click on one of the window's own buttons asks for.
     pub fn up(&mut self, _b: Button, x: f32, y: f32, now: u64) -> Option<Act> {
+        self.input_at = None;
         let (pid, pb) = self.press.take()?;
         let over = self.mo.hits.at(x, y).map(|h| h.id);
         if pid >= 0 {
@@ -349,12 +367,12 @@ impl Core {
         }
         let mut cx = self.cx();
         self.app.click(pid, pb, x, y, &mut cx);
-        let twice = self.last_click.is_some_and(|(id, t, lx, ly)| id == pid && now.saturating_sub(t) < 500 && (lx - x).abs() < 4.0 && (ly - y).abs() < 4.0);
-        if twice && pb == Button::Left {
+        let click = Click { id: pid, b: pb, at: self.pressed_at.0, seen: self.pressed_at.1, x: self.pressed_at.2, y: self.pressed_at.3 };
+        if pb == Button::Left && is_double(self.last_click, click, self.dbl) {
             self.app.double(pid, &mut cx);
             self.last_click = None;
         } else {
-            self.last_click = Some((pid, now, x, y));
+            self.last_click = Some(click);
         }
         self.finish(cx, now);
         self.redraw = true;

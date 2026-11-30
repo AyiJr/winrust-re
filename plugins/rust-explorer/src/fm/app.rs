@@ -2,6 +2,7 @@
 //! what the model does. Nothing here knows of an `HWND`; the keys that are listed at the top of `main.rs` are all here.
 use std::path::PathBuf;
 
+use winrust_common::tf;
 use winrust_ui::{
     anim::now_ms,
     core::{App, DropFx},
@@ -18,7 +19,7 @@ use winrust_ui::{
 
 use super::{
     backend::{BinDone, Do},
-    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NEWTAB, MSG_OPEN, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
+    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NEWTAB, MSG_OPEN, MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
     model::*,
 };
 
@@ -86,7 +87,10 @@ impl Fm {
                 // a quick look at the picked file; with nothing to open the preview pane is shown or hidden
                 self.skip_space = true;
                 match self.one().filter(|&i| !self.rows[i].dir && !self.virtual_dir()) {
-                    Some(i) => self.be.run(self.hwnd, Do::Open(self.row_path(i))),
+                    Some(i) => {
+                        let p = self.row_path(i);
+                        self.start_file(p, cx);
+                    }
                     None => self.toggle_pv(cx),
                 }
             }
@@ -267,6 +271,9 @@ impl App for Fm {
             match b {
                 Button::Left => {
                     self.list.press(i, cx.mods.ctrl, cx.mods.shift);
+                    // a press with the mouse never scrolls its own row into view: the row would slide from under the pointer before the
+                    // second click of a double click, which would land on its neighbour (the keys still bring the cursor into view)
+                    self.list.shown = self.list.cursor;
                     self.press = Some((i, x, y));
                 }
                 Button::Right => {
@@ -364,6 +371,9 @@ impl App for Fm {
             match b {
                 Button::Left => {
                     self.list.lift(i);
+                    self.list.shown = self.list.cursor;
+                    self.click_paths[0] = self.click_paths[1].take();
+                    self.click_paths[1] = Some(self.row_path(i));
                     // single-click mode: the press that was no drag and no Ctrl / Shift selection opens the row (#139)
                     if self.be.single_click() && !cx.mods.ctrl && !cx.mods.shift && !self.dragging && self.ren.is_none() {
                         self.open_row(i, false, cx);
@@ -496,7 +506,9 @@ impl App for Fm {
             return;
         }
         if let Some(i) = self.row_at_id(id) {
-            if self.ren.is_none() {
+            // a listing taken between the clicks (the folder's watcher) may have put another file at this row's number: the file that
+            // was clicked twice is the one opened, and when it is gone nothing is
+            if self.ren.is_none() && self.click_paths[0].is_some() && self.click_paths[0] == self.click_paths[1] {
                 self.open_row(i, false, cx);
             }
         } else if id == ID_LIST || id == ID_CONTENT {
@@ -625,7 +637,7 @@ impl App for Fm {
                 // SAFETY: `lp` is the `Box<PathBuf>` the bar's menu posted for this message, taken back exactly once.
                 let p = unsafe { *Box::from_raw(lp as *mut PathBuf) };
                 let dir = p.is_dir();
-                if dir || (crate::look_zip(&p) && self.be.is_target(&p)) { self.go(p, cx) } else { self.be.run(self.hwnd, Do::Open(p)) }
+                if dir || (crate::look_zip(&p) && self.be.is_target(&p)) { self.go(p, cx) } else { self.start_file(p, cx) }
             }
             MSG_NEWTAB => {
                 // SAFETY: `lp` is the `Box<PathBuf>` the bar's menu posted for this message, taken back exactly once.
@@ -676,6 +688,16 @@ impl App for Fm {
                     r.size = n;
                 }
             }
+            MSG_OPENED => {
+                // SAFETY: `wp` is the `Box<(PathBuf, isize)>` the starting thread posted for this window, taken back exactly once.
+                let (p, code) = unsafe { *Box::from_raw(wp as *mut (PathBuf, isize)) };
+                self.launch.done(&p, winrust_ui::anim::now_ms());
+                // 33 and up started it; 5 is also what "No" to the security warning or the UAC prompt answers: the user said so
+                if code <= 32 && code != 5 {
+                    let name = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+                    cx.toast(tf!("Не удаётся открыть «{}»", "Can\u{2019}t open \u{201C}{}\u{201D}", ja: "「{}」を開けません", pt: "Não foi possível abrir \u{201C}{}\u{201D}", zh: "无法打开「{}」", name), None);
+                }
+            }
             MSG_BIN_DONE => {
                 // SAFETY: `wp` is the `Box<BinDone>` the bin's worker posted for this window, taken back exactly once.
                 let d = unsafe { *Box::from_raw(wp as *mut BinDone) };
@@ -701,6 +723,11 @@ impl App for Fm {
         if self.watch_pending {
             self.watch_event(false, cx);
             self.settle(cx);
+        }
+        // a start the shell never answered stops being shown as starting
+        if self.launch_shown && !self.launch.starting(now_ms()) {
+            self.launch_shown = false;
+            cx.invalidate();
         }
     }
 

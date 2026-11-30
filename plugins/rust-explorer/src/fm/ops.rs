@@ -89,8 +89,20 @@ impl Fm {
             // a zip opens like a folder; "Extract here" is in its menu
             if new_tab { self.tab_open(p, cx) } else { self.go(p, cx) }
         } else {
-            self.be.run(self.hwnd, Do::Open(p));
+            self.start_file(p, cx);
         }
+    }
+
+    /// Starts a file in its program, once: while the shell is still starting it (it checks a downloaded exe first, which takes seconds)
+    /// the same wish again, a second or third click, starts nothing more. The window shows that it is starting.
+    pub fn start_file(&mut self, p: PathBuf, cx: &mut Cx) {
+        if self.launch.begin(&p, winrust_ui::anim::now_ms()) {
+            self.launch_name = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            self.be.run(self.hwnd, Do::Open(p));
+            // the "starting" ends by itself when the shell does not answer
+            cx.wake_in(crate::gate::PATIENCE as u32 + 50);
+        }
+        cx.invalidate();
     }
 
     // -----------------------------------------------------------------------------------------------------------------
