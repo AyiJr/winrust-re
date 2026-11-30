@@ -184,6 +184,62 @@ fn a_second_click_in_the_same_place_is_a_double_click() {
     assert_eq!(r.log.borrow().doubles, 1);
 }
 
+impl Rig {
+    /// A click whose messages were posted at `posted` (on the clock of `t`) and handled now, as the window hands them over.
+    fn click_posted(&mut self, id: Id, b: Button, posted: u64, dbl: crate::dblclick::DoubleClick) {
+        let (x, y) = self.centre(id);
+        self.core.pointer_move(x, y, self.t);
+        self.core.set_input(posted, dbl);
+        self.core.down(b, x, y, self.t);
+        self.core.set_input(posted + 60, dbl);
+        self.core.up(b, x, y, self.t);
+        self.frame();
+    }
+
+    /// The same, handled as soon as it was posted.
+    fn click_live(&mut self, id: Id, b: Button, posted: u64, dbl: crate::dblclick::DoubleClick) {
+        self.t = posted + 10;
+        self.click_posted(id, b, posted, dbl);
+    }
+}
+
+#[test]
+fn a_double_click_is_judged_by_when_the_buttons_went_down_not_when_the_window_got_to_them() {
+    use crate::dblclick::DoubleClick;
+    let mut r = Rig::new();
+    // the window was busy: both clicks are handled seconds after they were made, 300 ms apart, and a second apart when handled
+    r.t += 5000;
+    r.click_posted(10, Button::Left, 1000, DoubleClick::DEFAULT);
+    r.t += 1000;
+    r.click_posted(10, Button::Left, 1300, DoubleClick::DEFAULT);
+    assert_eq!(r.log.borrow().doubles, 1);
+    // the same handling times without the stamps: the clicks look a second apart and none is a double click
+    r.t += 5000;
+    r.click(10);
+    r.t += 1000;
+    r.click(10);
+    assert_eq!(r.log.borrow().doubles, 1);
+}
+
+#[test]
+fn the_system_double_click_time_decides_and_a_right_click_before_a_left_one_is_no_first_click() {
+    use crate::dblclick::DoubleClick;
+    let mut r = Rig::new();
+    let slow = DoubleClick { ms: 900, ..DoubleClick::DEFAULT };
+    r.click_live(10, Button::Left, 1000, slow);
+    r.click_live(10, Button::Left, 1800, slow);
+    assert_eq!(r.log.borrow().doubles, 1, "a user who set 900 ms");
+    let fast = DoubleClick { ms: 200, ..DoubleClick::DEFAULT };
+    r.click_live(10, Button::Left, 5000, fast);
+    r.click_live(10, Button::Left, 5300, fast);
+    assert_eq!(r.log.borrow().doubles, 1, "a user who set 200 ms");
+    r.click_live(10, Button::Right, 9000, DoubleClick::DEFAULT);
+    r.click_live(10, Button::Left, 9100, DoubleClick::DEFAULT);
+    assert_eq!(r.log.borrow().doubles, 1, "the right click is no first click");
+    r.click_live(10, Button::Left, 9200, DoubleClick::DEFAULT);
+    assert_eq!(r.log.borrow().doubles, 2, "a third click in a row after a first is a second click");
+}
+
 #[test]
 fn frames_are_wanted_only_while_something_moves() {
     let mut r = Rig::new();

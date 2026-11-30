@@ -32,10 +32,18 @@ pub(crate) unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
     if recycle::is_bin(&p) { open_bin(); }
     else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
     else if is_dir || (look_zip(&p) && p.is_file()) { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
-    else { open_file(h, p) }
+    else if DOUBLE_START.with_borrow_mut(|g| {
+        // a second Enter or double click on the icon while the shell is still starting it starts nothing more
+        let now = winrust_ui::anim::now_ms();
+        let go = g.begin(&p, now);
+        g.done(&p, now);
+        go
+    }) { open_file(h, p, 0) }
 }
 
 thread_local! {
+    /// The file the desktop started last: asking again within a moment does not start it twice.
+    static DOUBLE_START: RefCell<crate::gate::Gate> = RefCell::new(crate::gate::Gate::default());
     /// How many menus of ours are open (their message loops run the window's timers and posts): the list is not rebuilt under one.
     static MENUS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// What a failed rename has to say, shown once the edit box is gone (see `WM_APP`).

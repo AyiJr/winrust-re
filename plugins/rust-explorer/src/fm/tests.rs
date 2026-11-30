@@ -853,6 +853,8 @@ fn a_double_click_on_empty_space_goes_up_and_a_double_click_on_a_row_opens_it() 
     let mut t = T::new("folder");
     let i = t.row("Projects");
     let mut cx = Cx::default();
+    t.click(row_id(ID_LIST, i), Button::Left);
+    t.click(row_id(ID_LIST, i), Button::Left);
     t.fm.double(row_id(ID_LIST, i), &mut cx);
     assert_eq!(t.dir(), r"C:\Projects");
     t.fm.double(ID_LIST, &mut cx);
@@ -1522,4 +1524,119 @@ fn an_empty_bin_and_a_filter_with_no_hit_say_so() {
     assert!(t.fm.rows.is_empty() && t.fm.bin_filtering() && t.fm.bin_all.len() == 12);
     t.click(ID_EMPTY_BTN, Button::Left); // "Clear search"
     assert_eq!(t.fm.bin.len(), 12);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// starting a file: the double click, a listing between the clicks, one start at a time
+
+/// What the host does for a double click on `id`: the first click, then the second and the `double` that follows it.
+fn double_click_with(t: &mut T, id: Id, between: impl FnOnce(&mut T)) {
+    t.click(id, Button::Left);
+    between(t);
+    t.click(id, Button::Left);
+    let mut cx = t.cx(false);
+    t.fm.double(id, &mut cx);
+    t.settle(cx);
+}
+
+#[test]
+fn a_watcher_reload_between_the_two_clicks_does_not_lose_the_open() {
+    let mut t = T::new("folder");
+    let id = row_id(ID_LIST, t.row("config.toml"));
+    // something is written after the file in the listing: the folder is listed again between the clicks, the row keeps its number
+    double_click_with(&mut t, id, |t| {
+        let era = t.fm.era;
+        add_file(t, r"C:\", "zzz new.txt");
+        watch(t, false);
+        assert!(t.fm.era > era && t.fm.rows.len() == 11, "the folder really was listed again");
+        assert_eq!(t.one().as_deref(), Some("config.toml"), "and the pick is kept");
+    });
+    assert_eq!(t.calls(), [r#"Open("C:\\config.toml")"#], "one open, not none and not two");
+}
+
+#[test]
+fn a_listing_that_moves_the_clicked_file_between_the_clicks_opens_nothing_it_was_not_asked_to() {
+    let mut t = T::new("folder");
+    let old = t.row("config.toml");
+    let id = row_id(ID_LIST, old);
+    // a file that sorts before it arrives: the second click lands on the row number of the first, on another file
+    double_click_with(&mut t, id, |t| {
+        add_file(t, r"C:\", "aaa new.txt");
+        watch(t, false);
+        assert_ne!(t.row("config.toml"), old, "the file moved down");
+    });
+    assert!(t.calls().is_empty(), "the file under the pointer now was clicked once, not twice");
+}
+
+#[test]
+fn a_double_click_needs_two_clicks_on_one_file() {
+    let mut t = T::new("folder");
+    let a = row_id(ID_LIST, t.row("config.toml"));
+    // a double click that was never preceded by clicks on the same file (a first click that went elsewhere) opens nothing
+    let mut cx = t.cx(false);
+    t.fm.double(a, &mut cx);
+    assert!(t.calls().is_empty());
+    t.click(row_id(ID_LIST, t.row("install.log")), Button::Left);
+    t.click(a, Button::Left);
+    let mut cx = t.cx(false);
+    t.fm.double(a, &mut cx);
+    assert!(t.calls().is_empty(), "two rows, one click each");
+    t.click(a, Button::Left);
+    t.fm.double(a, &mut cx);
+    assert_eq!(t.calls(), [r#"Open("C:\\config.toml")"#]);
+}
+
+#[test]
+fn a_press_with_the_mouse_does_not_slide_its_row_into_view() {
+    let mut t = T::new("many");
+    let i = t.row("file 00003.txt");
+    t.click(row_id(ID_LIST, i), Button::Left);
+    assert_eq!(t.fm.list.cursor, Some(i));
+    assert_eq!(t.fm.list.shown, t.fm.list.cursor, "the list does not scroll to the row that was clicked: it would slide from under the pointer");
+    // the keys still bring the cursor row into view
+    t.press(VK_DOWN);
+    assert_ne!(t.fm.list.shown, t.fm.list.cursor);
+}
+
+#[test]
+fn a_file_is_started_once_while_it_is_starting_and_the_window_says_so() {
+    let mut t = T::new("folder");
+    t.select("config.toml");
+    for _ in 0..3 {
+        t.press(VK_RETURN);
+    }
+    assert_eq!(t.calls(), [r#"Open("C:\\config.toml")"#], "three Enters, one start");
+    let now = winrust_ui::anim::now_ms();
+    assert!(t.fm.launch.is_starting(&PathBuf::from(r"C:\config.toml"), now), "the row waits");
+    assert!(!t.fm.launch.is_starting(&PathBuf::from(r"C:\install.log"), now));
+    assert!(t.fm.launch.starting(now) && t.fm.launch_name == "config.toml");
+    // another file is no repeat
+    t.select("install.log");
+    t.press(VK_RETURN);
+    assert_eq!(t.calls(), [r#"Open("C:\\install.log")"#]);
+    // the shell answered: it is no longer starting, and a repeat a moment after is still the same wish
+    opened(&mut t, r"C:\install.log", 33);
+    assert!(!t.fm.launch.starting(winrust_ui::anim::now_ms()));
+    t.press(VK_RETURN);
+    assert!(t.calls().is_empty());
+    assert!(t.toasts.is_empty());
+}
+
+fn opened(t: &mut T, path: &str, code: isize) {
+    let mut cx = t.cx(false);
+    t.fm.message(super::live::MSG_OPENED, Box::into_raw(Box::new((PathBuf::from(path), code))) as usize, 0, &mut cx);
+    t.settle(cx);
+}
+
+#[test]
+fn a_start_the_shell_refused_says_so_but_a_no_to_its_question_does_not() {
+    let mut t = T::new("folder");
+    t.select("config.toml");
+    t.press(VK_RETURN);
+    opened(&mut t, r"C:\config.toml", 31); // SE_ERR_NOASSOC
+    assert_eq!(t.toasts.len(), 1, "nothing may start in silence");
+    t.select("install.log");
+    t.press(VK_RETURN);
+    opened(&mut t, r"C:\install.log", 5); // "No" to the security warning or the UAC prompt
+    assert_eq!(t.toasts.len(), 1, "the user said so themselves");
 }

@@ -45,6 +45,8 @@ pub const MSG_WATCH: u32 = WM_APP + 21;
 pub const MSG_FORWARD: u32 = WM_APP + 20;
 /// The Recycle Bin's worker is done: `wp` is a `Box<BinDone>`.
 pub const MSG_BIN_DONE: u32 = WM_APP + 22;
+/// The shell's call that starts a file returned: `wp` is a `Box<(PathBuf, isize)>`, the file and the shell's answer (33 and up: started).
+pub const MSG_OPENED: u32 = WM_APP + 23;
 /// Posted to wake the subclass so that it runs what was queued.
 const MSG_WAKE: u32 = WM_APP + 60;
 /// The timer that waits for a plugged-in drive to settle: a drive's arrival is several messages, and the first of them comes before
@@ -260,7 +262,7 @@ fn post(owner: isize, msg: u32) {
 pub fn run(owner: isize, d: Do) {
     let h = hw(owner);
     match d {
-        Do::Open(p) => crate::open_file(h, p),
+        Do::Open(p) => crate::open_file(h, p, MSG_OPENED),
         Do::RunAs(p) => crate::run_as(h, &p),
         Do::Clip { paths, cut } => _ = crate::sh::clip_set(h, &paths, cut),
         Do::Paste(dir) => defer(move || {
