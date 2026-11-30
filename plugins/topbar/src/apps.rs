@@ -14,6 +14,7 @@ pub struct App {
 }
 
 static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new());
+static RANKS: Mutex<Option<HashMap<Vec<u16>, u8>>> = Mutex::new(None); // by path: where the app stands in the launcher's "All apps"
 static PINNED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // paths of .lnk / .exe files, in the order they were added
 static JUST: Mutex<(String, u64)> = Mutex::new((String::new(), 0)); // the app pinned last and when: its tile pulses
 static NOTE: Mutex<(String, u64)> = Mutex::new((String::new(), 0)); // a line for the Start menu's footer and when it was set
@@ -69,12 +70,14 @@ pub fn load() {
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    // where each app stands in "All apps" is settled before the list is published, so the first open is already in order
+    *RANKS.lock().unwrap() = Some(rank_all(&v));
     *APPS.lock().unwrap() = v;
     GEN.fetch_add(1, Rlx);
     ui::panel::refresh(); // a panel that opened before the list was ready fills in
     // the grid is drawn the moment the menu opens: its first page's icons should be there (all apps' when nothing is pinned)
     let first = pinned();
-    let first = if first.is_empty() { all().into_iter().take(12).collect() } else { first };
+    let first = if first.is_empty() { launcher_all().into_iter().take(12).collect() } else { first };
     for app in first {
         icon(&app.path);
     }
@@ -169,6 +172,72 @@ pub fn search(q: &str) -> Vec<App> {
 /// Every app, A to Z.
 pub fn all() -> Vec<App> {
     APPS.lock().unwrap().iter().map(|a| App { name: a.0.clone(), path: a.1.clone() }).collect()
+}
+
+/// Every app in the order of the launcher's "All apps": WinRust's own, the default browser, the built-in apps the design draws as
+/// glyphs, then the rest A to Z. ([`all`] stays A to Z for search and the uninstall list.)
+pub fn launcher_all() -> Vec<App> {
+    let ranks = RANKS.lock().unwrap();
+    launcher_order(all(), |a| ranks.as_ref().and_then(|m| m.get(&a.path)).copied().unwrap_or(REST))
+}
+
+const OURS: [&str; 6] = ["rust-explorer.exe", "rtaskmgr-win32.exe", "rust-settings.exe", "rs-term.exe", "photoview.exe", "winrust-disk.exe"]; // by exe, the order they are listed in
+const BROWSER_RANK: u8 = 10;
+const GLYPH_RANK: u8 = 20;
+const REST: u8 = 30;
+/// The browsers looked for when the default one has no entry among the apps, in this order (by exe).
+const BROWSERS: [&str; 9] = ["msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "browser.exe", "arc.exe", "zen.exe"];
+
+/// Stable sort by rank; A to Z (any case) inside a rank below [`REST`]. The rest keeps the order it came in (A to Z from `load`, apps
+/// found later at the end), so nothing moves when one is added.
+fn launcher_order(mut list: Vec<App>, rank: impl Fn(&App) -> u8) -> Vec<App> {
+    list.sort_by_cached_key(|a| {
+        let r = rank(a);
+        (r, if r < REST { a.name.to_lowercase() } else { String::new() })
+    });
+    list
+}
+
+/// 0..=5 one of ours (in the order of [`OURS`]), 20 a built-in app with a design glyph, 30 any other.
+fn rank_of(exe: &str, glyph: bool) -> u8 {
+    OURS.iter().position(|o| *o == exe).map_or(if glyph { GLYPH_RANK } else { REST }, |i| i as u8)
+}
+
+/// The one browser that goes up front: the default one if the apps have it (by exe), else the first known browser they have.
+fn pick_browser(default: Option<&str>, exes: &[String]) -> Option<usize> {
+    default.filter(|d| !d.is_empty()).and_then(|d| exes.iter().position(|e| e == d)).or_else(|| BROWSERS.iter().find_map(|b| exes.iter().position(|e| e == b)))
+}
+
+/// The exe of the default handler of `https`, as Windows reads it (the same association Settings shows), lower case.
+fn default_browser_exe() -> Option<String> {
+    use windows_sys::Win32::UI::Shell::AssocQueryStringW;
+    const NOTRUNCATE: u32 = 0x20;
+    const IS_PROTOCOL: u32 = 0x1000;
+    const EXECUTABLE: i32 = 2;
+    let mut buf = [0u16; 520];
+    let mut n = buf.len() as u32;
+    // SAFETY: the text goes into a local buffer of the size given.
+    let rc = unsafe { AssocQueryStringW(NOTRUNCATE | IS_PROTOCOL, EXECUTABLE, wide("https").as_ptr(), std::ptr::null(), buf.as_mut_ptr(), &mut n) };
+    let path = (rc == 0 && n > 1).then(|| String::from_utf16_lossy(&buf[..(n as usize - 1).min(buf.len())]))?;
+    Some(path.rsplit(['\\', '/']).next().unwrap_or(&path).to_lowercase())
+}
+
+/// Where every app of the list stands in "All apps". Runs on the loading thread: it reads each shortcut's target (the exe that
+/// tells ours and the browsers apart) and so settles its glyph too, which the panels then find in the cache.
+fn rank_all(list: &[(String, Vec<u16>)]) -> HashMap<Vec<u16>, u8> {
+    let exes: Vec<String> = list
+        .iter()
+        .map(|(_, p)| {
+            let s = wstr_of(p);
+            // SAFETY: a shell link read on this thread (COM is up: the Apps folder was listed here).
+            let target = if s.to_lowercase().ends_with(".lnk") { unsafe { lnk_target(p) } } else { s };
+            glyph_with(p, || target.clone());
+            let exe = target.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+            if exe.ends_with(".exe") { exe } else { String::new() }
+        })
+        .collect();
+    let browser = pick_browser(default_browser_exe().as_deref(), &exes);
+    list.iter().zip(&exes).enumerate().map(|(i, ((_, p), exe))| (p.clone(), if Some(i) == browser { BROWSER_RANK } else { rank_of(exe, glyph_ready(p).is_some()) })).collect()
 }
 
 /// What the user pinned to Start, in the order they pinned it (an app that is not a Start menu shortcut joins the list).
@@ -902,6 +971,7 @@ pub fn glyph_tint(d: &str) -> (u32, u32) {
 /// this machine's apps. The list is kept in the order given (the design's), not A to Z.
 pub fn set_demo(list: Vec<(String, Vec<u16>)>) {
     *APPS.lock().unwrap() = list;
+    *RANKS.lock().unwrap() = None;
     PINNED.lock().unwrap().clear();
 }
 
@@ -919,8 +989,10 @@ pub fn add_demo_builtins() {
         ("Weather", r"shell:AppsFolder\Microsoft.BingWeather_8wekyb3d8bbwe!App"),
     ];
     let mut apps = APPS.lock().unwrap();
+    let mut ranks = RANKS.lock().unwrap();
     for (i, (name, id)) in DEMO.iter().enumerate() {
         apps.insert(i, (name.to_string(), wide(id)));
+        ranks.get_or_insert_with(HashMap::new).insert(wide(id), GLYPH_RANK);
     }
 }
 
@@ -1005,6 +1077,49 @@ mod tests {
         assert_eq!(names("сркщь"), ["Chrome", "Chromium"]); // "chrom" on a Russian layout
         assert_eq!(names("ntktu"), ["Телеграм"]);
         assert!(names("  ").is_empty());
+    }
+
+    #[test]
+    fn all_apps_stand_ours_then_the_browser_then_built_ins_then_the_rest() {
+        let no = String::new;
+        let aumid = |a: &str| builtin_glyph(a, no).is_some(); // a Store app is known by its AUMID alone
+        let list = [
+            ("7-Zip File Manager", "7zfm.exe"),
+            ("Weather", "Microsoft.BingWeather_8wekyb3d8bbwe!App"),
+            ("Terminal", r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rs-term\rs-term.exe"),
+            ("calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            ("Brave", "brave.exe"),
+            ("Task Manager", "rtaskmgr-win32.exe"),
+            ("AdsPower", "adspower.exe"),
+            ("Camera", "Microsoft.WindowsCamera_8wekyb3d8bbwe!App"),
+            ("File manager", "rust-explorer.exe"),
+            ("Chrome", "chrome.exe"),
+        ];
+        let exes: Vec<String> = list.iter().map(|a| a.1.rsplit(['\\', '/']).next().unwrap().to_lowercase()).collect();
+        let browser = pick_browser(Some("brave.exe"), &exes);
+        let rank = |a: &App| {
+            let i = list.iter().position(|x| x.0 == a.name).unwrap();
+            if Some(i) == browser { BROWSER_RANK } else { rank_of(&exes[i], aumid(list[i].1)) }
+        };
+        let apps: Vec<App> = list.iter().map(|a| App { name: a.0.into(), path: wide(a.1) }).collect();
+        let names = |v: Vec<App>| v.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        assert_eq!(names(launcher_order(apps, rank)), ["File manager", "Task Manager", "Terminal", "Brave", "calculator", "Camera", "Weather", "7-Zip File Manager", "AdsPower", "Chrome"]);
+        // the rest keeps the order it came in
+        let rest = |n: &[&str]| names(launcher_order(n.iter().map(|n| App { name: (*n).into(), path: wide(n) }).collect(), |_| REST));
+        assert_eq!(rest(&["b", "C", "a"]), ["b", "C", "a"]);
+    }
+
+    #[test]
+    fn one_browser_goes_up_front() {
+        let e = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pick_browser(Some("brave.exe"), &e(&["chrome.exe", "brave.exe", "msedge.exe"])), Some(1), "the default wins");
+        assert_eq!(pick_browser(Some("zen.exe"), &e(&["chrome.exe", "firefox.exe"])), Some(0), "no entry for the default: the first known browser, in the list's order");
+        assert_eq!(pick_browser(None, &e(&["firefox.exe", "msedge.exe"])), Some(1), "Edge comes before Firefox in the list");
+        assert_eq!(pick_browser(Some(""), &e(&["notepad.exe", "7zfm.exe"])), None, "none installed: nothing goes up");
+        assert_eq!(rank_of("rust-settings.exe", true), 2);
+        assert_eq!(rank_of("winrust-disk.exe", true), 5);
+        assert_eq!(rank_of("x.exe", true), GLYPH_RANK);
+        assert_eq!(rank_of("", false), REST);
     }
 
     #[test]
