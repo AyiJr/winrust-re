@@ -85,14 +85,18 @@ fn text<'a>(v: &'a [(String, Value)], name: &str) -> Option<&'a str> {
 fn block<'a>(v: &'a [(String, Value)], name: &str) -> Option<&'a [(String, Value)]> {
     match field(v, name)? { Value::Block(b) => Some(b), Value::Text(_) => None }
 }
+// Steam's files are a few KB; a hostile or damaged one is cut at 8 MB instead of read whole.
 fn read(path: &Path) -> Vec<(String, Value)> {
-    fs::read(path).map_or_else(|_| Vec::new(), |b| parse(&String::from_utf8_lossy(&b)))
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    if fs::File::open(path).and_then(|f| f.take(8 << 20).read_to_end(&mut bytes)).is_err() && bytes.is_empty() { return Vec::new(); }
+    parse(&String::from_utf8_lossy(&bytes))
 }
 
 /// Steam's registered folder, if it exists.
 pub fn root() -> Option<PathBuf> {
     [(r"HKCU\Software\Valve\Steam", "SteamPath"), (r"HKLM\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath")]
-        .iter().filter_map(|(key, name)| crate::reg::get_text(key, name)).map(PathBuf::from).find(|p| p.is_dir())
+        .iter().filter_map(|(key, name)| crate::reg::get_text(key, name)).map(|s| PathBuf::from(s.replace('/', "\\"))).find(|p| p.is_dir())
 }
 /// Existing library folders, including the root, without case-insensitive duplicates.
 pub fn libraries(root: &Path) -> Vec<PathBuf> {
@@ -134,6 +138,8 @@ pub fn games_in(root: &Path) -> Vec<Game> {
             let Some(name) = text(state, "name") else { continue };
             let Some(installdir) = text(state, "installdir") else { continue };
             if text(state, "StateFlags").and_then(|s| s.parse::<u32>().ok()).unwrap_or(0) & 4 == 0 || tool(appid, name) { continue; }
+            // installdir is a folder name; an absolute or `..` value is not ours to follow.
+            if name.trim().is_empty() || !Path::new(installdir).components().all(|c| matches!(c, std::path::Component::Normal(_))) { continue; }
             let dir = apps.join("common").join(installdir);
             if !dir.is_dir() || !seen.insert(appid) { continue; }
             let number = |key| text(state, key).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
@@ -149,24 +155,41 @@ fn tool(id: u32, name: &str) -> bool {
     [228980, 1070560, 1391110, 1628350, 1493710, 2180100].contains(&id)
         || ["proton ", "steam linux runtime", "steamworks common redistributables", "steamworks sdk redist"].iter().any(|p| name.to_lowercase().starts_with(p))
 }
+// Newer Steam keeps `<appid>\<40 hex>.jpg` (the client icon) next to library_600x900.jpg and the like, and
+// older/other pictures one folder deeper in hash-named folders; older Steam used flat `<appid>_icon.jpg`.
+fn picture_rank(file: &str) -> Option<u8> {
+    let lower = file.to_lowercase();
+    let (stem, ext) = lower.rsplit_once('.')?;
+    if ext != "jpg" && ext != "png" { return None; }
+    if stem.len() == 40 && stem.bytes().all(|b| b.is_ascii_hexdigit()) { return Some(0); }
+    if ["hero", "logo", "blur", "marker"].iter().any(|s| stem.contains(s)) { return None; }
+    if stem.contains("icon") { Some(1) } else if stem.contains("600x900") || stem.contains("capsule") { Some(2) } else if stem.contains("header") { Some(3) } else { None }
+}
 fn icon(root: &Path, id: u32, dir: &Path) -> Option<PathBuf> {
     let cache = root.join("appcache").join("librarycache");
+    let mut found: Vec<(u8, u8, PathBuf)> = Vec::new();
+    let mut scan = |folder: &Path, depth: u8| {
+        for e in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let is_file = e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+            if is_file && let Some(rank) = picture_rank(&name) { found.push((depth, rank, e.path())); }
+        }
+    };
     let sub = cache.join(id.to_string());
-    let mut images: Vec<_> = fs::read_dir(sub).ok().into_iter().flatten().flatten().filter_map(|e| {
-        let p = e.path(); let m = e.metadata().ok()?;
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        let ext = p.extension()?.to_string_lossy().to_lowercase();
-        (m.is_file() && (ext == "jpg" || ext == "png") && !["header", "library_hero", "logo"].iter().any(|s| name.contains(s))).then_some((!name.contains("icon"), m.len(), p))
-    }).collect();
-    images.sort();
-    if let Some((_, _, p)) = images.into_iter().next() { return Some(p); }
+    scan(&sub, 0);
+    for e in fs::read_dir(&sub).into_iter().flatten().flatten() {
+        if e.metadata().is_ok_and(|m| m.is_dir()) { scan(&e.path(), 1); }
+    }
+    // The folder's own pictures first (icon, poster, header), then the deeper ones.
+    found.sort();
+    if let Some((_, _, p)) = found.into_iter().next() { return Some(p); }
     for suffix in ["icon.jpg", "library_600x900.jpg", "header.jpg"] {
         let p = cache.join(format!("{id}_{suffix}")); if p.is_file() { return Some(p); }
     }
     fs::read_dir(dir).ok()?.flatten().filter_map(|e| {
         let p = e.path(); let m = e.metadata().ok()?;
         let name = e.file_name().to_string_lossy().to_lowercase();
-        (m.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) && !["unins", "crash", "unitycrashhandler", "vc_redist", "dxsetup"].iter().any(|s| name.starts_with(s))).then_some((m.len(), p))
+        (m.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) && !["unins", "crash", "unitycrashhandler", "vc_redist", "dxsetup", "bssndrpt", "bugsplat", "dotnet", "ndp", "dxwebsetup", "easyanticheat", "eac", "launcher_helper"].iter().any(|s| name.starts_with(s))).then_some((m.len(), p))
     }).max().map(|(_, p)| p)
 }
 /// Steam's launch URI.
@@ -231,15 +254,92 @@ mod tests {
     #[test]
     fn images_and_executable_fallback() {
         let t = Temp::new(); let root = &t.0; let dir = root.join("game"); fs::create_dir_all(&dir).unwrap();
-        put(&dir.join("game.exe"), "1234"); put(&dir.join("crash.exe"), "123456789");
+        put(&dir.join("game.exe"), "1234"); put(&dir.join("crash.exe"), "123456789"); put(&dir.join("BsSndRpt.exe"), "123456789012");
         assert_eq!(icon(root, 9, &dir), Some(dir.join("game.exe")));
         let cache = root.join("appcache/librarycache");
         put(&cache.join("9_header.jpg"), "a"); put(&cache.join("9_icon.jpg"), "a");
         assert_eq!(icon(root, 9, &dir), Some(cache.join("9_icon.jpg")));
-        put(&cache.join("9/small.png"), "a"); put(&cache.join("9/my_icon.jpg"), "123"); put(&cache.join("9/header.png"), "");
-        assert_eq!(icon(root, 9, &dir), Some(cache.join("9/my_icon.jpg")));
-        fs::remove_file(cache.join("9/my_icon.jpg")).unwrap();
-        assert_eq!(icon(root, 9, &dir), Some(cache.join("9/small.png")));
+        // Newer Steam: the folder's hash-named jpg is the icon, ahead of the poster and header.
+        let hash = "0123456789abcdef0123456789abcdef01234567.jpg";
+        put(&cache.join("9/library_header.jpg"), "a"); put(&cache.join("9/library_600x900.jpg"), "a"); put(&cache.join("9/library_hero.jpg"), "a"); put(&cache.join("9/logo.png"), "a");
+        assert_eq!(icon(root, 9, &dir), Some(cache.join("9/library_600x900.jpg")));
+        put(&cache.join(format!("9/{hash}")), "a");
+        assert_eq!(icon(root, 9, &dir), Some(cache.join(format!("9/{hash}"))));
+        // Only a header, or only pictures in hashed sub-folders.
+        fs::remove_file(cache.join(format!("9/{hash}"))).unwrap(); fs::remove_file(cache.join("9/library_600x900.jpg")).unwrap();
+        assert_eq!(icon(root, 9, &dir), Some(cache.join("9/library_header.jpg")));
+        fs::remove_file(cache.join("9/library_header.jpg")).unwrap();
+        let deep = cache.join("9/aa249c5e8cc8f90941bd1dbdc311773cd1afe065/library_header.jpg");
+        put(&deep, "a");
+        assert_eq!(icon(root, 9, &dir), Some(deep));
+        // Hero, logo and empty files are never the picture.
+        fs::remove_dir_all(cache.join("9")).unwrap(); fs::remove_file(cache.join("9_icon.jpg")).unwrap(); fs::remove_file(cache.join("9_header.jpg")).unwrap();
+        put(&cache.join("9/library_hero.jpg"), "a"); put(&cache.join("9/library_600x900.jpg"), "");
+        assert_eq!(icon(root, 9, &dir), Some(dir.join("game.exe")));
+    }
+    #[test]
+    fn both_library_formats_and_broken_files() {
+        let t = Temp::new(); let root = t.0.join("root"); let other = t.0.join("other"); fs::create_dir_all(&other).unwrap();
+        let enc = other.to_string_lossy().replace('\\', "\\\\");
+        let vdf = root.join("steamapps/libraryfolders.vdf");
+        // New format: numbered blocks with "path"; old format: numbered plain values next to non-library keys.
+        put(&vdf, &format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{enc}\"\n\t\t\"apps\"\n\t\t{{\n\t\t\t\"228980\"\t\t\"1\"\n\t\t}}\n\t}}\n}}"));
+        assert_eq!(libraries(&root), [root.clone(), other.clone()]);
+        put(&vdf, &format!("\"LibraryFolders\"\n{{\n\t\"TimeNextStatsReport\"\t\t\"99\"\n\t\"ContentStatsID\"\t\t\"-5\"\n\t\"1\"\t\t\"{enc}\"\n}}"));
+        assert_eq!(libraries(&root), [root.clone(), other.clone()]);
+        // A missing library folder is dropped; a damaged or non-UTF-8 vdf leaves just the root.
+        put(&vdf, "\"libraryfolders\" { \"1\" \"Z:\\\\nowhere-at-all\" }");
+        assert_eq!(libraries(&root), [root.clone()]);
+        fs::write(&vdf, [0xff, 0xfe, b'"', 0x80, b'{', 0xc3]).unwrap();
+        assert_eq!(libraries(&root), [root.clone()]);
+        fs::write(&vdf, b"").unwrap();
+        assert_eq!(libraries(&root), [root.clone()]);
+        // Truncated, binary and non-UTF-8 manifests are skipped without a panic; a good one still shows.
+        let apps = root.join("steamapps");
+        manifest(&root, 10, "Good", 4, true);
+        let cut: &[u8] = b"\"AppState\" { \"appid\" \"11\" \"name\" \"Cut";
+        let lossy: &[u8] = b"\"AppState\" { \"appid\" \"14\" \"name\" \"X\xff\" \"installdir\" \"g14\" \"StateFlags\" \"4\" }";
+        for (id, bytes) in [(11, cut), (12, &[0xff, 0xfe, 0, 0x80][..]), (13, &b""[..]), (14, lossy)] {
+            fs::write(apps.join(format!("appmanifest_{id}.acf")), bytes).unwrap();
+        }
+        fs::create_dir_all(apps.join("common/g14")).unwrap();
+        // Bad bytes in a name are replaced, not fatal.
+        let games = games_in(&root);
+        assert_eq!(games.iter().map(|g| g.appid).collect::<Vec<_>>(), [10, 14]);
+        assert!(games[1].name.starts_with('X'));
+        // A manifest whose installdir climbs out of steamapps\common, or whose id disagrees with its file name, is ignored.
+        put(&apps.join("appmanifest_20.acf"), "\"AppState\" { \"appid\" \"20\" \"name\" \"Up\" \"installdir\" \"..\\\\..\" \"StateFlags\" \"4\" }");
+        put(&apps.join("appmanifest_21.acf"), "\"AppState\" { \"appid\" \"99\" \"name\" \"Liar\" \"installdir\" \"g10\" \"StateFlags\" \"4\" }");
+        assert_eq!(games_in(&root).len(), 2);
+    }
+    #[test]
+    fn flags_folder_duplicates_and_order() {
+        let t = Temp::new(); let root = t.0.join("root"); let other = t.0.join("other"); fs::create_dir_all(&other).unwrap();
+        let enc = other.to_string_lossy().replace('\\', "\\\\");
+        put(&root.join("steamapps/libraryfolders.vdf"), &format!("\"libraryfolders\" {{ \"0\" {{ \"path\" \"{enc}\" }} }}"));
+        // 4 = fully installed (a bit test, so an update running on top, 1028, still counts); 1026, 2 and 0 do not; no folder, no game.
+        manifest(&root, 1, "beta", 4, true); manifest(&other, 2, "Alpha", 1028, true); manifest(&root, 3, "Half", 1026, true);
+        manifest(&root, 4, "Gone", 4, false); manifest(&root, 5, "Zero", 0, true); manifest(&other, 6, "alpha", 4, true);
+        // Same appid in both libraries: a stale copy without a folder does not shadow the real one.
+        manifest(&root, 7, "Twice", 4, false); manifest(&other, 7, "Twice", 4, true);
+        let games = games_in(&root);
+        assert_eq!(games.iter().map(|g| (g.appid, g.name.as_str())).collect::<Vec<_>>(), [(2, "Alpha"), (6, "alpha"), (1, "beta"), (7, "Twice")]);
+        assert!(games[3].dir.starts_with(&other));
+        manifest(&root, 8, "Twice", 4, true); // another app with the same name stays a separate game
+        assert_eq!(games_in(&root).len(), 5);
+    }
+    /// `cargo test -p winrust-common --release --offline -- --ignored --nocapture steam_live`: read-only, prints this machine's Steam.
+    #[test]
+    #[ignore]
+    fn steam_live() {
+        let Some(root) = root() else { println!("steam: not installed"); return };
+        println!("root: {}", root.display());
+        for l in libraries(&root) { println!("library: {}", l.display()); }
+        let games = games_in(&root);
+        for g in &games {
+            println!("{:>8}  {}  | dir {} | icon {} | size {} | played {}", g.appid, g.name, g.dir.display(), g.icon.as_ref().map_or("-".into(), |p| p.display().to_string()), g.size, g.last_played);
+        }
+        println!("games: {}", games.len());
     }
     #[test]
     fn uris() {
