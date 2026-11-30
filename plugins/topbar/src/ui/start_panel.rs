@@ -641,10 +641,10 @@ impl StartPanel {
     fn update(&mut self) {
         self.gen_seen = apps::GEN.load(std::sync::atomic::Ordering::Relaxed);
         if !self.fixed {
-            // what the user pinned to Start stands first, then every other app A to Z
+            // what the user pinned to Start stands first, then ours, the default browser and the built-ins with a glyph, then every other app A to Z
             let mut base = apps::pinned();
             let pinned: std::collections::HashSet<Vec<u16>> = base.iter().map(|a| a.path.clone()).collect();
-            base.extend(apps::all().into_iter().filter(|a| !pinned.contains(&a.path)));
+            base.extend(apps::launcher_all().into_iter().filter(|a| !pinned.contains(&a.path)));
             self.base = base;
         }
         self.index = self.base.iter().enumerate().map(|(i, a)| (key_of(a).to_lowercase(), i)).collect();
