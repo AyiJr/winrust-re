@@ -19,6 +19,7 @@ pub mod notice;
 pub mod notice_pop;
 pub mod panel;
 pub mod power_popup;
+pub mod remove_popup;
 pub mod preview;
 pub mod qs_order;
 pub mod quick_popup;

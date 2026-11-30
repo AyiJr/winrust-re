@@ -61,6 +61,29 @@ pub fn delete_value(path: &str, name: &str) -> bool {
     rc == 0 || rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND
 }
 
+/// The names of the subkeys of a key (`HKLM\SOFTWARE\X`); empty when the key is missing.
+pub fn subkeys(path: &str) -> Vec<String> {
+    use windows_sys::Win32::System::Registry::*;
+    let mut v = vec![];
+    let Some((root, sub)) = split(path) else { return v };
+    unsafe {
+        let mut k = std::ptr::null_mut();
+        if RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ, &mut k) != 0 {
+            return v;
+        }
+        let mut name = [0u16; 256]; // 255 characters = the longest key name
+        for i in 0.. {
+            let mut n = name.len() as u32;
+            if RegEnumKeyExW(k, i, name.as_mut_ptr(), &mut n, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
+                break;
+            }
+            v.push(String::from_utf16_lossy(&name[..n as usize]));
+        }
+        RegCloseKey(k);
+    }
+    v
+}
+
 /// Every value of a key as (name, type, data); empty when the key is missing.
 pub fn values(path: &str) -> Vec<(String, u32, Vec<u8>)> {
     use windows_sys::Win32::{Foundation::ERROR_MORE_DATA, System::Registry::*};

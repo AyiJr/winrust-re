@@ -241,36 +241,66 @@ impl StartPanel {
         });
     }
 
-    /// The launcher's own menu (`.cm`): 236 wide, rows of 36 with an icon, captions and rules between the groups.
+    /// The launcher's own menu (`.cm`): 236 wide, rows of 36 with an icon, captions and rules between the groups; a submenu stands
+    /// beside it in the same style.
     pub(super) fn draw_menu(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, accent: Rgba) {
         let open = f.tween(K_MENU, 0, f32::from(self.menu.is_some()), 140, SNAP);
         let Some(m) = &self.menu else { return };
         let b = self.menu_rect(m);
-        let rows = self.menu_rows();
+        let (rows, sub) = (self.menu_rows(), self.sub_rect().zip(m.sub.as_ref()));
+        let sub_rows = self.sub_rows();
         c.faded(open, |c| {
             c.transformed(b.x, b.y, 0.95 + 0.05 * open, 0.0, 0.0, |c| {
-                c.shadow(b, 14.0, 20.0, 50.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
-                c.ring(b.inset(-1.0), 15.0, 1.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
-                c.fill(b, 14.0, Rgba::css(16, 17, 24, 0.92));
-                c.ring(b, 14.0, 1.0, Rgba::white(0.1));
-                for (i, r) in rows {
-                    match &m.rows[i] {
-                        MenuRow::Rule => c.fill(Rect::new(r.x + 2.0, r.y + 5.0, r.w - 4.0, 1.0), 0.0, Rgba::white(0.08)),
-                        MenuRow::Head(text) => c.text_fit(text, Rect::new(r.x + 10.0, r.y + 7.0, r.w - 20.0, 16.0), Font::new(12.0, 500), DIM, Align::Start),
-                        MenuRow::Item { icon, label, danger, on, .. } => {
-                            let hot = f.hover(MENU + i as i32, 120, EASE);
-                            c.fill(r, 9.0, if *danger { Rgba::new(229.0 / 255.0, 72.0 / 255.0, 77.0 / 255.0, 0.14 * hot) } else { Rgba::white(0.09 * hot) });
-                            c.icon(icon, (r.x + 10.0 + 8.0, r.cy()), 16.0, 1.9, if *danger { DANGER } else { MUTED }, 0.0);
-                            let tw = r.w - 36.0 - 10.0 - if *on { 22.0 } else { 0.0 };
-                            c.text_fit(label, Rect::new(r.x + 36.0, r.y, tw, r.h), Font::new(13.0, 400), if *danger { DANGER } else { INK }, Align::Start);
-                            if *on {
-                                c.icon(CHECK, (r.x + r.w - 10.0 - 7.5, r.cy()), 15.0, 2.6, accent.accent_text(), 0.0);
-                            }
-                        }
-                    }
+                Self::draw_menu_box(c, f, accent, b, &m.rows, rows, MENU, sub.map(|s| s.1.0));
+                if let Some((sb, (_, srows))) = sub {
+                    Self::draw_menu_box(c, f, accent, sb, srows, sub_rows, MENU_SUB, None);
                 }
             });
         });
+    }
+
+    /// One box of the menu: `ids` are the rows' places, `base` the first id (`MENU` or `MENU_SUB`), `open` the submenu that is open
+    /// beside it (its row stays lit).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_menu_box(c: &mut Canvas<'_>, f: &mut Frame<'_>, accent: Rgba, b: Rect, menu: &[MenuRow], ids: Vec<(usize, Rect)>, base: i32, open: Option<SubOf>) {
+        c.shadow(b, 14.0, 20.0, 50.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
+        c.ring(b.inset(-1.0), 15.0, 1.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
+        c.fill(b, 14.0, Rgba::css(16, 17, 24, 0.92));
+        c.ring(b, 14.0, 1.0, Rgba::white(0.1));
+        for (i, r) in ids {
+            match &menu[i] {
+                MenuRow::Rule => c.fill(Rect::new(r.x + 2.0, r.y + 5.0, r.w - 4.0, 1.0), 0.0, Rgba::white(0.08)),
+                MenuRow::Head(text) => c.text_fit(text, Rect::new(r.x + 10.0, r.y + 7.0, r.w - 20.0, 16.0), Font::new(12.0, 500), DIM, Align::Start),
+                MenuRow::Sub { icon, label, note, of } => {
+                    let hot = f.hover(base + i as i32, 120, EASE).max(f32::from(open == Some(*of)));
+                    c.fill(r, 9.0, Rgba::white(0.09 * hot));
+                    c.icon(icon, (r.x + 10.0 + 8.0, r.cy()), 16.0, 1.9, MUTED, 0.0);
+                    let chevron = r.x + r.w - 10.0 - 7.0;
+                    c.icon(G_RIGHT, (chevron, r.cy()), 14.0, 2.0, DIM, 0.0);
+                    let mut right = chevron - 7.0 - 6.0;
+                    if !note.is_empty() {
+                        let w = c.measure(note, Font::new(12.0, 500));
+                        c.text(note, Rect::new(right - w, r.y, w, r.h), Font::new(12.0, 500), DIM, Align::Start);
+                        right -= w + 8.0;
+                    }
+                    c.text_fit(label, Rect::new(r.x + 36.0, r.y, (right - r.x - 36.0).max(0.0), r.h), Font::new(13.0, 400), INK, Align::Start);
+                }
+                MenuRow::Item { icon, label, danger, on, hint, .. } => {
+                    let hot = f.hover(base + i as i32, 120, EASE);
+                    c.fill(r, 9.0, if *danger { Rgba::new(229.0 / 255.0, 72.0 / 255.0, 77.0 / 255.0, 0.14 * hot) } else { Rgba::white(0.09 * hot) });
+                    c.icon(icon, (r.x + 10.0 + 8.0, r.cy()), 16.0, 1.9, if *danger { DANGER } else { MUTED }, 0.0);
+                    let mut tw = r.w - 36.0 - 10.0 - if *on { 22.0 } else { 0.0 };
+                    if !hint.is_empty() {
+                        let left = crate::ui::menu::kbd(c, r.x + r.w - 10.0, r.cy(), hint);
+                        tw = tw.min(left - (r.x + 36.0));
+                    }
+                    c.text_fit(label, Rect::new(r.x + 36.0, r.y, tw, r.h), Font::new(13.0, 400), if *danger { DANGER } else { INK }, Align::Start);
+                    if *on {
+                        c.icon(CHECK, (r.x + r.w - 10.0 - 7.5, r.cy()), 15.0, 2.6, accent.accent_text(), 0.0);
+                    }
+                }
+            }
+        }
     }
 
     /// The line at the foot of the launcher that says what just happened, with Undo for a deleted tab.

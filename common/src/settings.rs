@@ -338,6 +338,16 @@ pub fn open(uri: &str) {
     open_windows(uri);
 }
 
+/// WinRust Settings on its Apps page with `query` in the page's search box (an app's name: its row is the one left). Windows' own
+/// Apps page when WinRust Settings is not installed: that one has no way to be given a query.
+pub fn open_apps(query: &str) {
+    if let Some(exe) = own_exe()
+        && Command::new(exe).args(["apps", query]).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
+        return;
+    }
+    open_windows("ms-settings:appsfeatures");
+}
+
 /// Windows' own Settings page, never WinRust Settings: for a WinRust Settings page that sends the user on to Windows (Default
 /// apps for links and email, Windows Update's advanced options). Explorer is lent for as long as that page is open.
 pub fn open_windows(uri: &str) {

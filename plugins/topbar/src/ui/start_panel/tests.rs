@@ -417,28 +417,135 @@ fn a_tabs_menu_renames_moves_and_deletes_it_and_undo_brings_it_back() {
     assert!(matches!(p.edit, Edit::NewTab { .. }));
 }
 
+/// Opens the submenu of the open menu whose row carries this icon (a click on the row, as the pointer's would).
+fn open_sub_of(p: &mut StartPanel, icon: &str) {
+    let rows = p.menu_rows();
+    let i = p.menu.as_ref().expect("a menu is open").rows.iter().position(|r| matches!(r, MenuRow::Sub { icon: d, .. } if *d == icon)).expect("the menu has that submenu");
+    click(p, middle(rows[i].1));
+    assert!(p.menu.as_ref().is_some_and(|m| m.sub.is_some()), "the submenu opened and the menu stays");
+}
+
+/// Chooses the row of the open submenu that carries this icon.
+fn choose_in_sub(p: &mut StartPanel, icon: &str) -> Cx {
+    let rows = p.sub_rows();
+    let i = p.menu.as_ref().and_then(|m| m.sub.as_ref()).expect("a submenu is open").1.iter().position(|r| matches!(r, MenuRow::Item { icon: d, .. } if *d == icon)).expect("the submenu has that row");
+    click(p, middle(rows[i].1))
+}
+
 #[test]
-fn an_apps_menu_ticks_the_tabs_it_shows_in_and_stays_open_for_the_next_tick() {
+fn an_apps_menu_has_its_tabs_and_folders_in_submenus_and_the_tabs_tick_without_closing_it() {
     let mut p = panel();
     let paint = middle(p.lay.cell(cell_named(&p, "Paint"), 0.0));
     right_click(&mut p, paint);
-    let ticked = |p: &StartPanel| p.menu.as_ref().map(|m| m.rows.iter().filter(|r| matches!(r, MenuRow::Item { on: true, .. })).count());
+    // the design's menu: Open, "Show in tabs" with the count, "Move to folder"; nothing of the tabs is in the menu itself
+    let rows = &p.menu.as_ref().unwrap().rows;
+    assert!(matches!(rows[0], MenuRow::Item { act: Act::Open(_), .. }));
+    assert!(matches!(&rows[1], MenuRow::Sub { of: SubOf::Tabs, note, .. } if note == "1"), "Paint is in one tab");
+    assert!(matches!(rows[2], MenuRow::Sub { of: SubOf::Folders, .. }));
+    assert!(!rows.iter().any(|r| matches!(r, MenuRow::Head(_))) && rows.len() == 3, "no Admin, location or pin in the grid's menu");
+    assert!(p.menu.as_ref().unwrap().sub.is_none());
+
+    open_sub_of(&mut p, G_TAG);
+    let ticked = |p: &StartPanel| p.menu.as_ref().and_then(|m| m.sub.as_ref()).map(|s| s.1.iter().filter(|r| matches!(r, MenuRow::Item { on: true, .. })).count());
     assert_eq!(ticked(&p), Some(1), "Paint is in Craft");
-    let rows = p.menu_rows();
-    let internet = p.menu.as_ref().unwrap().rows.iter().position(|r| matches!(r, MenuRow::Item { label, .. } if label == "Internet")).unwrap();
+    let rows = p.sub_rows();
+    let sub = &p.menu.as_ref().unwrap().sub.as_ref().unwrap().1;
+    assert!(matches!(sub.last(), Some(MenuRow::Item { act: Act::NewTabWith(_), .. })) && matches!(sub[sub.len() - 2], MenuRow::Rule), "tabs, a rule, a new tab with the app");
+    let internet = sub.iter().position(|r| matches!(r, MenuRow::Item { label, .. } if label == "Internet")).unwrap();
     click(&mut p, middle(rows[internet].1));
-    assert_eq!(ticked(&p), Some(2), "the menu stays, with the new tick");
+    assert_eq!(ticked(&p), Some(2), "the menu and its submenu stay, with the new tick");
     assert!(p.tabs.has(3, "demo:paint"));
+    assert!(matches!(&p.menu.as_ref().unwrap().rows[1], MenuRow::Sub { note, .. } if note == "2"), "the count follows");
+    assert!(p.escape() && p.menu.as_ref().is_some_and(|m| m.sub.is_none()), "the first Esc closes the submenu");
     assert!(p.escape() && p.menu.is_none());
-    // "New folder with this app" and "New tab with this app"
+
+    // "New folder with this app" is in the folders' submenu, "New tab with this app" in the tabs'
     right_click(&mut p, paint);
-    choose(&mut p, G_NEW_FOLDER);
+    open_sub_of(&mut p, G_TAG);
+    choose_in_sub(&mut p, PLUS);
+    assert!(matches!(p.edit, Edit::NewTab { with: Some(_), .. }));
+    assert!(p.escape());
+    right_click(&mut p, paint);
+    open_sub_of(&mut p, G_FOLDER);
+    choose_in_sub(&mut p, G_NEW_FOLDER);
     assert!(p.folder.is_some() && matches!(p.edit, Edit::Folder { .. }));
     assert!(p.escape() && p.escape() && p.folder.is_none());
     let folder = middle(p.lay.cell(cell_named(&p, StartPanel::new_folder_name()), 0.0));
     right_click(&mut p, folder);
     choose(&mut p, G_UNPACK);
     assert!(p.cells.iter().any(|c| matches!(c, Cell::App(a) if a.name == "Paint")), "unpacked: Paint is loose again");
+}
+
+#[test]
+fn the_pointer_or_the_keys_on_a_row_open_its_submenu_and_another_row_closes_it() {
+    let mut p = panel();
+    let paint = middle(p.lay.cell(cell_named(&p, "Paint"), 0.0));
+    right_click(&mut p, paint);
+    // what the frame does when the hover moves
+    p.hover_menu(MENU + 1);
+    assert!(matches!(p.menu.as_ref().unwrap().sub, Some((SubOf::Tabs, _))));
+    p.hover_menu(MENU + 2);
+    assert!(matches!(p.menu.as_ref().unwrap().sub, Some((SubOf::Folders, _))), "the other submenu takes its place");
+    p.hover_menu(MENU);
+    assert!(p.menu.as_ref().unwrap().sub.is_none(), "Open has none");
+    // the submenu is hit before the menu under it, and keys go in and out of it
+    p.hover_menu(MENU + 1);
+    let first = p.sub_rows()[0].1;
+    assert_eq!(p.hit(first.cx(), first.cy()), Some(MENU_SUB));
+    assert_eq!(p.nav(Some(MENU + 1), Dir::Right), Some(MENU_SUB));
+    assert_eq!(p.nav(Some(MENU_SUB), Dir::Left), Some(MENU + 1));
+    assert_eq!(p.nav(Some(MENU_SUB), Dir::Down), Some(MENU_SUB + 1));
+    assert_eq!(p.nav(Some(MENU + 1), Dir::Down), Some(MENU + 2), "Down goes on down the menu");
+}
+
+#[test]
+fn a_hit_of_the_search_has_the_flat_menu_with_administrator_location_pin_and_the_tabs_as_rows() {
+    let mut p = panel();
+    p.removal = pretend_removal;
+    let app = p.base.iter().find(|a| a.name == "Paint").cloned().unwrap();
+    p.open_menu(MenuOf::Hit(app), (300.0, 300.0));
+    let rows = &p.menu.as_ref().unwrap().rows;
+    let acts: Vec<&str> = rows
+        .iter()
+        .map(|r| match r {
+            MenuRow::Item { act: Act::Open(_), hint, .. } => if *hint == "\u{21b5}" { "open+enter" } else { "open" },
+            MenuRow::Item { act: Act::Admin(_), .. } => "admin",
+            MenuRow::Item { act: Act::Reveal(_), .. } => "reveal",
+            MenuRow::Item { act: Act::Pin(_), .. } => "pin",
+            MenuRow::Item { act: Act::ToggleTab(..), .. } => "tab",
+            MenuRow::Item { act: Act::Uninstall(..), danger: true, .. } => "uninstall",
+            MenuRow::Rule => "|",
+            MenuRow::Head(_) => "head",
+            _ => "?",
+        })
+        .collect();
+    let tabs = p.tabs.tabs.len();
+    let mut want = vec!["open+enter", "admin", "reveal", "pin", "|", "head"];
+    want.extend(std::iter::repeat_n("tab", tabs));
+    want.extend(["|", "uninstall"]);
+    assert_eq!(acts, want);
+    // a tick leaves it open
+    let first_tab = rows.iter().position(|r| matches!(r, MenuRow::Item { act: Act::ToggleTab(..), .. })).unwrap();
+    let at = p.menu_rows()[first_tab].1;
+    click(&mut p, middle(at));
+    assert!(p.menu.is_some(), "the menu stays for the next tick");
+    // and the made-up machine starts and changes nothing of its own from it
+    let cx = choose(&mut p, G_SHIELD);
+    assert!(cx.close_asked() && cx.then.is_none());
+}
+
+#[test]
+fn a_right_click_on_an_app_the_search_found_opens_its_menu_and_one_on_a_command_does_not() {
+    let mut p = panel();
+    type_in(&mut p, "paint");
+    let app = p.base.iter().find(|a| a.name == "Paint").cloned().unwrap();
+    // the rows are what the machine's search found: this one is made to be Paint
+    p.groups = vec![find::Group { title: "Apps", rows: vec![find::Row { name: "Paint".into(), sub: String::new(), action: "Open", glyph: find::Glyph::Path(""), run: find::Run::App(app) }] }];
+    p.rows = vec![Rect::new(408.0, 300.0, 600.0, 48.0)];
+    let mut cx = Cx { pointer: Some((500.0, 320.0)), ..Cx::default() };
+    p.click(RESULT, Button::Right, &mut cx);
+    assert!(matches!(p.menu.as_ref().map(|m| &m.of), Some(MenuOf::Hit(a)) if a.name == "Paint"));
+    assert!(!cx.close_asked(), "a right click does not run it");
 }
 
 #[test]
@@ -539,4 +646,73 @@ fn a_popup_of_the_launcher_covers_the_screen_and_draws_every_state() {
         let shown = p.frame(&mut g, 9000);
         assert!(shown.scrim.is_none() && !shown.busy, "{state}: nothing moves once it has settled");
     }
+}
+
+/// What the machine would say of the made-up apps: Paint is a desktop app, Photos a Store app, the rest are Windows' own or not apps.
+fn pretend_removal(app: &App) -> Option<Removal> {
+    match app.name.as_str() {
+        "Paint" => Some(Removal::Desktop(r"c:\apps\paint\paint.exe".into())),
+        "Photos" => Some(Removal::Store("Demo.Photos_8wekyb3d8bbwe".into())),
+        _ => None,
+    }
+}
+
+fn uninstall_row(p: &StartPanel) -> Option<(usize, bool, Removal)> {
+    let rows = &p.menu.as_ref()?.rows;
+    rows.iter().enumerate().find_map(|(i, r)| match r {
+        MenuRow::Item { act: Act::Uninstall(_, what), danger, .. } => Some((i, *danger, what.clone())),
+        _ => None,
+    })
+}
+
+fn has_trash(p: &StartPanel) -> bool {
+    p.menu.as_ref().unwrap().rows.iter().any(|r| matches!(r, MenuRow::Item { icon, .. } if *icon == G_TRASH))
+}
+
+#[test]
+fn an_apps_menu_offers_uninstall_for_a_desktop_app_and_a_store_app_and_not_for_a_folder_or_a_system_app() {
+    let mut p = panel();
+    // the made-up machine knows of nothing to remove
+    let paint = middle(p.lay.cell(cell_named(&p, "Paint"), 0.0));
+    right_click(&mut p, paint);
+    assert!(uninstall_row(&p).is_none());
+    assert!(p.escape());
+
+    p.removal = pretend_removal;
+    // a desktop app: the last row, in the danger colour, under a rule, as the design has it
+    right_click(&mut p, paint);
+    let (at, danger, what) = uninstall_row(&p).expect("Paint can be removed");
+    assert!(danger && matches!(what, Removal::Desktop(_)));
+    let rows = &p.menu.as_ref().unwrap().rows;
+    assert!(matches!(rows[0], MenuRow::Item { act: Act::Open(_), .. }) && matches!(rows[at - 1], MenuRow::Rule) && at == rows.len() - 1);
+    assert!(matches!(&rows[at], MenuRow::Item { icon, .. } if *icon == G_TRASH));
+    assert!(p.escape());
+
+    // a Store app
+    let photos = middle(p.lay.cell(cell_named(&p, "Photos"), 0.0));
+    right_click(&mut p, photos);
+    assert!(matches!(uninstall_row(&p), Some((_, true, Removal::Store(f))) if f.starts_with("Demo.Photos")));
+    assert!(p.escape());
+
+    // Windows' own app: no row at all, and the rows around stay as they were
+    let settings = middle(p.lay.cell(cell_named(&p, "Settings"), 0.0));
+    right_click(&mut p, settings);
+    assert!(uninstall_row(&p).is_none() && !has_trash(&p));
+    assert_eq!(p.menu.as_ref().unwrap().rows.len(), 3);
+    assert!(p.escape());
+
+    // a folder never has it
+    let folder = middle(p.lay.cell(cell_named(&p, "Craft"), 0.0));
+    right_click(&mut p, folder);
+    assert!(p.menu.is_some() && uninstall_row(&p).is_none() && !has_trash(&p));
+}
+
+#[test]
+fn choosing_uninstall_on_the_made_up_machine_removes_and_starts_nothing() {
+    let mut p = panel();
+    p.removal = pretend_removal;
+    let paint = middle(p.lay.cell(cell_named(&p, "Paint"), 0.0));
+    right_click(&mut p, paint);
+    let cx = choose(&mut p, G_TRASH);
+    assert!(cx.close_asked() && cx.then.is_none() && p.menu.is_none(), "the menu is gone, and with the made-up data that is all that happens");
 }

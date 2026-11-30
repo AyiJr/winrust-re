@@ -938,5 +938,6 @@ fn main() {
     if let Some(code) = demo::cli(&args) {
         winrust_ui::window::quit(code as u32);
     }
-    app::run(args.first().map_or(0, |a| page_for(a)));
+    // `rust-settings apps <text>`: the Apps page with the text in its search box (the bar's Start menu: "Uninstall" of an app)
+    app::run(args.first().map_or(0, |a| page_for(a)), args.get(1).map_or("", String::as_str));
 }

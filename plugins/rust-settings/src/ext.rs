@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     Foundation::*,
     NetworkManagement::Rras::*,
     Networking::WinInet::{INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW},
-    System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    System::Registry::HKEY_CURRENT_USER,
 };
 
 use winrust_common::from_wide as utf16;
@@ -348,75 +348,11 @@ pub fn night_helper() {
     }
 }
 
-// ---- installed programs ----
+// ---- installed programs (read and started by winrust_common::uninstall, which the bar's Start menu uses as well) ----
 
-#[derive(Clone)]
-pub struct App {
-    pub name: String,
-    pub version: String,
-    pub publisher: String,
-    pub uninstall: String,
-    /// What the installer says the program takes (`EstimatedSize`, KB; 0: it does not say).
-    pub size_kb: u64,
-    /// When it was installed (`InstallDate`, "YYYYMMDD"): year, month, day.
-    pub date: Option<(u32, u32, u32)>,
-}
-
-/// An `InstallDate` ("20260721") as year, month, day.
-pub fn install_date(s: &str) -> Option<(u32, u32, u32)> {
-    let s = s.trim();
-    if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let (y, m, d) = (s[..4].parse().ok()?, s[4..6].parse().ok()?, s[6..].parse().ok()?);
-    ((1..=12).contains(&m) && (1..=31).contains(&d) && y > 1980).then_some((y, m, d))
-}
-
-/// The programs of the classic list (HKLM 64/32-bit and HKCU), by name; components and updates are left out.
-pub fn programs() -> Vec<App> {
-    let base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-    let wow = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
-    let mut out: Vec<App> = vec![];
-    for (root, path) in [(HKEY_LOCAL_MACHINE, base), (HKEY_LOCAL_MACHINE, wow), (HKEY_CURRENT_USER, base)] {
-        for sub in sys::subkeys(root, path) {
-            let key = format!(r"{path}\{sub}");
-            let Some(name) = sys::string_long(root, &key, "DisplayName").filter(|n| !n.trim().is_empty()) else { continue };
-            let Some(cmd) = sys::string_long(root, &key, "UninstallString").filter(|c| !c.trim().is_empty()) else { continue };
-            if sys::dword(root, &key, "SystemComponent") == Some(1) || sys::string_long(root, &key, "ParentKeyName").is_some() {
-                continue;
-            }
-            if !out.iter().any(|a| a.name == name) {
-                out.push(App {
-                    version: sys::string_long(root, &key, "DisplayVersion").unwrap_or_default(),
-                    publisher: sys::string_long(root, &key, "Publisher").unwrap_or_default(),
-                    name,
-                    uninstall: cmd,
-                    size_kb: u64::from(sys::dword(root, &key, "EstimatedSize").unwrap_or(0)),
-                    date: sys::string_long(root, &key, "InstallDate").and_then(|d| install_date(&d)),
-                });
-            }
-        }
-    }
-    out.sort_by_key(|a| a.name.to_lowercase());
-    out
-}
-
-/// Starts a program's own uninstaller (the command line it registered, as Windows' own list does).
-pub fn uninstall(cmd: &str) -> bool {
-    use windows_sys::Win32::System::Threading::*;
-    unsafe {
-        let mut si: STARTUPINFOW = std::mem::zeroed();
-        si.cb = size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let mut line = wide(cmd);
-        if CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, 0, null(), null(), &si, &mut pi) == 0 {
-            return false;
-        }
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        true
-    }
-}
+pub use winrust_common::uninstall::{Program as App, programs, run as uninstall};
+#[cfg(test)]
+pub use winrust_common::uninstall::install_date;
 
 #[cfg(test)]
 mod tests {

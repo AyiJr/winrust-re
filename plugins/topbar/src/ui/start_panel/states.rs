@@ -63,10 +63,28 @@ impl StartPanel {
                     self.merge_into(to, app);
                 }
             }
-            "menu-app" => {
+            "menu-app" | "menu-uninstall" | "menu-app-tabs" | "menu-app-folders" => {
+                if state != "menu-app" {
+                    // the made-up apps have no machine to ask: this one is taken for a desktop app that may be removed
+                    self.removal = |_| Some(Removal::Desktop(String::new()));
+                }
                 if let (Some(i), Some(app)) = (cell(&self, "Paint"), app(&self, "Paint")) {
                     let m = middle(&self, i);
                     self.open_menu(MenuOf::App(app, None), (m.0 + 16.0, m.1 + 12.0));
+                    match state {
+                        "menu-app-tabs" => self.open_sub(SubOf::Tabs),
+                        "menu-app-folders" => self.open_sub(SubOf::Folders),
+                        _ => {}
+                    }
+                }
+            }
+            // the menu of an app the search found (the first hit of "paint")
+            "menu-hit" => {
+                self.removal = |_| Some(Removal::Desktop(String::new()));
+                self.focus = true;
+                self.set_query("paint".to_string());
+                if let (Some(r), Some(app)) = (self.rows.first().copied(), app(&self, "Paint")) {
+                    self.open_menu(MenuOf::Hit(app), (r.x + 150.0, r.cy() + 10.0));
                 }
             }
             "menu-folder" => {
