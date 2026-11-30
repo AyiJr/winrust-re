@@ -28,6 +28,8 @@ const RULE: f32 = 13.0;
 const FOOT: f32 = 49.0;
 /// How many rows of each kind the mockup lists.
 const PER_GROUP: usize = 3;
+/// How many files of the service's answer are kept: the launcher's "Show all" lists more than the box does.
+const FILES_KEPT: usize = 24;
 
 const INK: Rgba = Rgba::css(236, 238, 244, 1.0);
 const MUTED: Rgba = Rgba::css(163, 169, 184, 1.0);
@@ -102,7 +104,7 @@ pub(super) fn ask_files(q: &str) {
             // the shortcuts of the Start menu are the apps above, not files
             .filter(|p| !(p.to_lowercase().ends_with(".lnk") && p.to_lowercase().contains(r"\start menu\")))
             .filter_map(|p| Some(FileHit { dir: std::fs::metadata(&p).ok()?.is_dir(), path: p }))
-            .take(PER_GROUP)
+            .take(FILES_KEPT)
             .collect();
         if FILE_GEN.load(Relaxed) == gen_ {
             *FILES.lock().unwrap() = (q.to_lowercase(), hits);
@@ -116,14 +118,21 @@ pub(super) fn files_changed(seen: &str) -> bool {
     FILES.lock().unwrap().0 != seen
 }
 
+/// The files the service has answered for `q` so far, as (path, is it a folder), and the query its last answer belongs to. The
+/// Start launcher lists them in its own cards (see `start_panel::results`).
+pub(super) fn files(q: &str) -> (Vec<(String, bool)>, String) {
+    let f = FILES.lock().unwrap();
+    (if f.0 == q { f.1.iter().map(|h| (h.path.clone(), h.dir)).collect() } else { Vec::new() }, f.0.clone())
+}
+
 /// Makes up what the file search answered for `q` (the renderer of previews: the service is not asked).
 pub(crate) fn set_files(q: &str, files: Vec<(String, bool)>) {
     *FILES.lock().unwrap() = (q.trim().to_lowercase(), files.into_iter().map(|(path, dir)| FileHit { path, dir }).collect());
 }
 
 /// What a typed query finds, in the groups the box lists: apps, commands, files (what the service has answered for this very
-/// query so far) and Windows settings, `PER_GROUP` of each and `max_rows` in all; and the query the files belong to. The Start
-/// launcher lists the same groups under its own field, so both find the same things.
+/// query so far) and Windows settings, `PER_GROUP` of each and `max_rows` in all; and the query the files belong to. (The Start
+/// launcher has its own list, see `start_panel::results`; it shares the files and the Settings pages with this one.)
 pub(super) fn find(q: &str, max_rows: usize) -> (Vec<Group>, String) {
     let sub_app = t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用");
     let open = t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开");
@@ -138,6 +147,7 @@ pub(super) fn find(q: &str, max_rows: usize) -> (Vec<Group>, String) {
     };
     let rows = files
         .into_iter()
+        .take(PER_GROUP)
         .map(|h| {
             let name = std::path::Path::new(&h.path).file_name().map_or_else(|| h.path.clone(), |n| n.to_string_lossy().to_string());
             let _ = h.dir;
@@ -430,7 +440,7 @@ pub(super) fn reread_time() -> u64 {
     unsafe { crate::now_ms() + 400 }
 }
 
-fn parent_of(path: &str) -> String {
+pub(super) fn parent_of(path: &str) -> String {
     std::path::Path::new(path).parent().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| path.to_string())
 }
 
@@ -472,17 +482,74 @@ fn split_command(cmd: &str, exists: impl Fn(&str) -> bool) -> (String, String) {
     }
 }
 
+/// How a typed command is started.
+#[derive(Debug, PartialEq, Eq)]
+enum Start {
+    /// Handed to the bar's `open`, which starts everything with the user's normal token.
+    Open(String),
+    /// A program with arguments, with the user's normal token (the bar itself may run elevated, and must not pass that on).
+    User(String, Vec<String>),
+    /// Asked for by name (Ctrl+Shift+Enter): elevated, through the UAC prompt.
+    Admin(String, String),
+}
+
+/// Elevation is only ever what the user asked for: a command with arguments is no reason for it.
+fn start_of(target: String, args: &str, admin: bool) -> Start {
+    if admin {
+        Start::Admin(target, args.to_string())
+    } else if args.is_empty() {
+        Start::Open(target)
+    } else {
+        Start::User(target, split_args(args))
+    }
+}
+
+/// The arguments of a typed command one by one: split at spaces, a part in double quotes kept whole (without the quotes).
+fn split_args(args: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    for ch in args.chars() {
+        match ch {
+            '"' => (quoted, any) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
 /// Runs a command the way the Run box does: environment variables expanded, a bare name looked up on PATH, the arguments passed on.
 fn run_command(cmd: &str, admin: bool) {
-    // SAFETY: shell calls with NUL-terminated strings.
-    unsafe {
-        let (exe, args) = split_command(&crate::expand_env(cmd), |p| std::path::Path::new(p).exists());
-        let target = crate::resolve_cmd(&exe);
-        if !args.is_empty() || admin {
+    let (exe, args) = split_command(&crate::expand_env(cmd), |p| std::path::Path::new(p).exists());
+    // SAFETY: a lookup on PATH.
+    let target = unsafe { crate::resolve_cmd(&exe) };
+    match start_of(target, &args, admin) {
+        // SAFETY: `open` hands the path to the shell with the user's token.
+        Start::Open(target) => unsafe { crate::open(&crate::wide(&target)) },
+        Start::User(target, argv) => {
+            use winrust_common::proc::spawn_as_user;
+            // not a program the system can start by itself (a script, a document): through `cmd /c start`, still as the user.
+            // When neither can be given the user's token, nothing starts: never with the bar's own.
+            if spawn_as_user(std::path::Path::new(&target), &argv).is_err() {
+                let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\cmd.exe");
+                let line: Vec<String> = ["/c", "start", ""].into_iter().map(str::to_string).chain([target]).chain(argv).collect();
+                let _ = spawn_as_user(&cmd, &line);
+            }
+        }
+        Start::Admin(target, args) => {
             let params = crate::wide(&args);
-            crate::ShellExecuteW(crate::null_mut(), crate::wide(if admin { "runas" } else { "open" }).as_ptr(), crate::wide(&target).as_ptr(), if args.is_empty() { crate::null() } else { params.as_ptr() }, crate::null(), crate::SW_SHOWNORMAL);
-        } else {
-            crate::open(&crate::wide(&target));
+            // SAFETY: a shell call with NUL-terminated strings.
+            unsafe { crate::ShellExecuteW(crate::null_mut(), crate::wide("runas").as_ptr(), crate::wide(&target).as_ptr(), if args.is_empty() { crate::null() } else { params.as_ptr() }, crate::null(), crate::SW_SHOWNORMAL) };
         }
     }
 }
@@ -520,24 +587,26 @@ fn recent_commands() -> Vec<Row> {
         .collect()
 }
 
+/// The Settings pages the search knows: the name in the five languages, the address and the line icon.
+pub(super) const PAGES: [(&str, &str, &str, &str, &str, &str, &str); 14] = [
+    ("Дисплей", "Display", "ディスプレイ", "Tela", "显示", "ms-settings:display", "M3 5h18v11H3zM8 20h8M12 16v4"),
+    ("Звук", "Sound", "サウンド", "Som", "声音", "ms-settings:sound", "M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 0 1 0 6"),
+    ("Ночной свет", "Night light", "夜間モード", "Luz noturna", "夜间模式", "ms-settings:nightlight", "M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"),
+    ("Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "蓝牙", "ms-settings:bluetooth", "M7 7l10 10-5 4V3l5 4L7 17"),
+    ("Wi‑Fi", "Wi-Fi", "Wi‑Fi", "Wi‑Fi", "Wi‑Fi", "ms-settings:network-wifi", "M3 9.5a13 13 0 0 1 18 0M6 13a8.5 8.5 0 0 1 12 0M9 16.5a4 4 0 0 1 6 0M12 19.5h.01"),
+    ("Персонализация", "Personalization", "個人用設定", "Personalização", "个性化", "ms-settings:personalization", "M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3 3h-2a2 2 0 0 0-1.5 3.3A2 2 0 0 1 12 21zM7.5 11h.01M10 7.5h.01M14.5 7.5h.01"),
+    ("Приложения", "Apps", "アプリ", "Aplicativos", "应用", "ms-settings:appsfeatures", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"),
+    ("Язык и клавиатура", "Language and keyboard", "言語とキーボード", "Idioma e teclado", "语言和键盘", "ms-settings:regionlanguage", "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8"),
+    ("Дата и время", "Date and time", "日付と時刻", "Data e hora", "日期和时间", "ms-settings:dateandtime", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"),
+    ("Питание и батарея", "Power and battery", "電源とバッテリー", "Energia e bateria", "电源和电池", "ms-settings:powersleep", "M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"),
+    ("Центр обновления Windows", "Windows Update", "Windows Update", "Windows Update", "Windows 更新", "ms-settings:windowsupdate", "M4 12a8 8 0 1 0 2.5-5.8M4 4v5h5"),
+    ("Конфиденциальность", "Privacy", "プライバシー", "Privacidade", "隐私", "ms-settings:privacy", "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"),
+    ("Память", "Storage", "記憶域", "Armazenamento", "存储", "ms-settings:storagesense", "M4 6h16v5H4zM4 13h16v5H4zM7.5 8.5h.01M7.5 15.5h.01"),
+    ("О системе", "About", "バージョン情報", "Sobre", "关于", "ms-settings:about", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01"),
+];
+
 /// The Windows Settings pages (and the two switches) that match the query.
 fn settings(q: &str) -> Vec<Row> {
-    let pages: [(&str, &str, &str, &str, &str, &'static str, &'static str); 14] = [
-        ("Дисплей", "Display", "ディスプレイ", "Tela", "显示", "ms-settings:display", "M3 5h18v11H3zM8 20h8M12 16v4"),
-        ("Звук", "Sound", "サウンド", "Som", "声音", "ms-settings:sound", "M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 0 1 0 6"),
-        ("Ночной свет", "Night light", "夜間モード", "Luz noturna", "夜间模式", "ms-settings:nightlight", "M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"),
-        ("Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "蓝牙", "ms-settings:bluetooth", "M7 7l10 10-5 4V3l5 4L7 17"),
-        ("Wi‑Fi", "Wi-Fi", "Wi‑Fi", "Wi‑Fi", "Wi‑Fi", "ms-settings:network-wifi", "M3 9.5a13 13 0 0 1 18 0M6 13a8.5 8.5 0 0 1 12 0M9 16.5a4 4 0 0 1 6 0M12 19.5h.01"),
-        ("Персонализация", "Personalization", "個人用設定", "Personalização", "个性化", "ms-settings:personalization", "M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3 3h-2a2 2 0 0 0-1.5 3.3A2 2 0 0 1 12 21zM7.5 11h.01M10 7.5h.01M14.5 7.5h.01"),
-        ("Приложения", "Apps", "アプリ", "Aplicativos", "应用", "ms-settings:appsfeatures", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"),
-        ("Язык и клавиатура", "Language and keyboard", "言語とキーボード", "Idioma e teclado", "语言和键盘", "ms-settings:regionlanguage", "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8"),
-        ("Дата и время", "Date and time", "日付と時刻", "Data e hora", "日期和时间", "ms-settings:dateandtime", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"),
-        ("Питание и батарея", "Power and battery", "電源とバッテリー", "Energia e bateria", "电源和电池", "ms-settings:powersleep", "M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"),
-        ("Центр обновления Windows", "Windows Update", "Windows Update", "Windows Update", "Windows 更新", "ms-settings:windowsupdate", "M4 12a8 8 0 1 0 2.5-5.8M4 4v5h5"),
-        ("Конфиденциальность", "Privacy", "プライバシー", "Privacidade", "隐私", "ms-settings:privacy", "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"),
-        ("Память", "Storage", "記憶域", "Armazenamento", "存储", "ms-settings:storagesense", "M4 6h16v5H4zM4 13h16v5H4zM7.5 8.5h.01M7.5 15.5h.01"),
-        ("О системе", "About", "バージョン情報", "Sobre", "关于", "ms-settings:about", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01"),
-    ];
     let generic = t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置");
     let (open, toggle) = (t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"), t!("Переключить", "Toggle", ja: "切り替え", pt: "Alternar", zh: "切换"));
     let onoff = |s: Option<bool>| match s {
@@ -545,7 +614,7 @@ fn settings(q: &str) -> Vec<Row> {
         Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关").to_string(),
         None => generic.to_string(),
     };
-    pages
+    PAGES
         .into_iter()
         .filter(|p| [p.0, p.1, p.2, p.3, p.4].iter().any(|n| n.to_lowercase().contains(q)))
         .take(PER_GROUP)
@@ -786,6 +855,18 @@ mod tests {
         let p = SearchPanel::with_query(900.0, "", Vec::new(), Vec::new());
         assert!(TOP + p.max_height() <= 900.0, "{}", p.max_height());
         assert_eq!(p.max_rows, 10);
+    }
+
+    #[test]
+    fn a_typed_command_is_elevated_only_when_asked_and_its_arguments_are_passed_one_by_one() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // with arguments and no Ctrl+Shift: the user's own token, never the shell's "open" with the bar's
+        assert_eq!(start_of("ping.exe".into(), "1.1.1.1 -n 3", false), Start::User("ping.exe".into(), s(&["1.1.1.1", "-n", "3"])));
+        assert_eq!(start_of("cmd.exe".into(), "", false), Start::Open("cmd.exe".into()));
+        assert_eq!(start_of("cmd.exe".into(), "/k dir", true), Start::Admin("cmd.exe".into(), "/k dir".into()));
+        assert_eq!(start_of("cmd.exe".into(), "", true), Start::Admin("cmd.exe".into(), String::new()));
+        assert_eq!(split_args(r#"-a  "C:\My Files\a b.txt" x"y z" """#), s(&["-a", r"C:\My Files\a b.txt", "xy z", ""]));
+        assert_eq!(split_args("   "), Vec::<String>::new());
     }
 
     #[test]

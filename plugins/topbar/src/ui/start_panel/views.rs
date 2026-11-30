@@ -1,4 +1,4 @@
-//! What the launcher draws besides its grid: the list of recent files, the search results, and what stands over the rest
+//! What the launcher draws besides its grid: the list of recent files, and what stands over the rest
 //! (an open folder, a menu, the toast, the app being dragged).
 use super::*;
 
@@ -88,105 +88,6 @@ impl StartPanel {
             let h = (list.h * (n - max) as f32 / n as f32).max(24.0);
             let y = list.y + 8.0 + (list.h - 16.0 - h) * self.recent_scroll as f32 / max as f32;
             c.fill(Rect::new(list.x + list.w - 6.0, y, 3.0, h), 1.5, Rgba::white(0.16));
-        }
-    }
-
-    /// The tile of a search row, 32 px: an app's picture, a line glyph on the dark tile, a file's icon.
-    fn draw_row_tile(&self, c: &mut Canvas<'_>, glyph: &find::Glyph, (cx, cy): (f32, f32)) {
-        let dark = |c: &mut Canvas<'_>, d: &'static str| {
-            let r = Rect::new(cx - 16.0, cy - 16.0, 32.0, 32.0);
-            c.gradient_angle(r, 9.0, 160.0, &[(0.0, raw(0x3d404b)), (1.0, raw(0x17181d))]);
-            c.inset_edge(r, 9.0, 1.0, Rgba::pure_white(0.25));
-            c.icon(d, (cx, cy), 17.0, 1.9, Rgba::pure_white(1.0), 0.0);
-        };
-        match glyph {
-            find::Glyph::Path(d) => dark(c, d),
-            find::Glyph::App(path) => {
-                let app = App { name: String::new(), path: path.clone() };
-                let art = if self.fixed {
-                    self.art(&app)
-                } else {
-                    // a row is one of a few: its picture is looked up now, not left to the icon thread
-                    match apps::glyph(path) {
-                        Some(d) => Art::Tile(d, apps::glyph_tint(d).0, apps::glyph_tint(d).1),
-                        None => Some(apps::icon(path)).filter(|ic| !ic.is_invalid()).map_or(Art::Wait, Art::Icon),
-                    }
-                };
-                match art {
-                    Art::Tile(..) => Self::draw_art(c, art, (cx, cy), 32.0),
-                    Art::Icon(_) => Self::draw_art(c, art, (cx, cy), 34.0),
-                    Art::Wait => dark(c, G_GRID),
-                }
-            }
-            find::Glyph::Shell(path) => match (!self.fixed).then(|| apps::image(path)).flatten() {
-                Some(img) => c.hicon(img.icon, Rect::new(cx - 15.0, cy - 15.0, 30.0, 30.0), 1.0),
-                None => {
-                    let dir = path.rsplit(['\\', '/']).next().is_some_and(|n| !n.contains('.'));
-                    let (art, tones) = if dir { (DIR_ART, (0xd49a2a, 0xf6c453)) } else { (DOC_ART, (0x6f7486, 0xc9cdd8)) };
-                    c.glyph(art.0, (cx, cy), 26.0, raw(tones.0));
-                    c.glyph(art.1, (cx, cy), 26.0, raw(tones.1));
-                }
-            },
-        }
-    }
-
-    /// A row's name with the part that matches what was typed in the strong ink (`.hl`).
-    fn draw_match(&self, c: &mut Canvas<'_>, name: &str, r: Rect) {
-        let (soft, strong) = (Font::new(13.0, 500), Font::new(13.0, 600));
-        let q = self.query.trim().to_lowercase();
-        let low = name.to_lowercase();
-        // the place of the match in the name itself: only where lower case did not move the bytes
-        let at = low.find(&q).filter(|&i| low.len() == name.len() && name.is_char_boundary(i) && name.is_char_boundary(i + q.len()));
-        let Some(i) = at.filter(|_| !q.is_empty()) else { return c.text_fit(name, r, soft, SOFT, Align::Start) };
-        let (pre, mid, post) = (&name[..i], &name[i..i + q.len()], &name[i + q.len()..]);
-        let (pw, mw, qw) = (c.measure(pre, soft), c.measure(mid, strong), c.measure(post, soft));
-        if pw + mw + qw > r.w {
-            return c.text_fit(name, r, soft, SOFT, Align::Start);
-        }
-        c.text(pre, Rect::new(r.x, r.y, pw + 2.0, r.h), soft, SOFT, Align::Start);
-        c.text(mid, Rect::new(r.x + pw, r.y, mw + 2.0, r.h), strong, INK, Align::Start);
-        c.text(post, Rect::new(r.x + pw + mw, r.y, qw + 2.0, r.h), soft, SOFT, Align::Start);
-    }
-
-    /// What the query found, in a card under the field; the last row runs what was typed.
-    pub(super) fn draw_results(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, accent: Rgba) {
-        let Some(last) = self.rows.last().copied() else { return };
-        let field = self.lay.field();
-        let b = Rect::new(field.x, field.y + field.h + 8.0, field.w, last.y + last.h + 8.0 - (field.y + field.h + 8.0));
-        c.shadow(b, 20.0, 24.0, 60.0, Rgba::new(0.0, 0.0, 0.0, 0.45));
-        Self::card(c, b, 20.0, 0.8, 0.1);
-        for (y, title) in &self.captions {
-            c.text(title, Rect::new(b.x + 8.0 + 12.0, y + 8.0, 300.0, 15.0), Font::new(12.0, 500), DIM, Align::Start);
-        }
-        let run = t!("Запустить", "Run", ja: "実行", pt: "Executar", zh: "运行");
-        for (i, &r) in self.rows.iter().enumerate() {
-            let sel = f.tween(RESULT + i as i32, 1, f32::from(i == self.sel), 120, EASE);
-            c.fill(r, 12.0, accent.alpha(0.18 * sel));
-            let (cx, cy) = (r.x + 12.0 + 16.0, r.cy());
-            let tx = r.x + 12.0 + 32.0 + 12.0;
-            let tw = r.x + r.w - 12.0 - 110.0 - tx;
-            let action = match self.row(i) {
-                Some(row) => {
-                    self.draw_row_tile(c, &row.glyph, (cx, cy));
-                    self.draw_match(c, &row.name, Rect::new(tx, r.cy() - 17.0, tw, 16.0));
-                    c.text_fit(&row.sub, Rect::new(tx, r.cy() + 1.0, tw, 15.0), Font::new(12.0, 400), DIM, Align::Start);
-                    row.action
-                }
-                None => {
-                    self.draw_row_tile(c, &find::Glyph::Path(TERMINAL), (cx, cy));
-                    let name = tf!("Запустить «{}»", "Run “{}”", ja: "「{}」を実行", pt: "Executar “{}”", zh: "运行“{}”", self.query.trim());
-                    c.text_fit(&name, Rect::new(tx, r.cy() - 17.0, tw, 16.0), Font::new(13.0, 500), SOFT, Align::Start);
-                    c.text(t!("Команда", "Command", ja: "コマンド", pt: "Comando", zh: "命令"), Rect::new(tx, r.cy() + 1.0, tw, 15.0), Font::new(12.0, 400), DIM, Align::Start);
-                    run
-                }
-            };
-            if sel > 0.5 {
-                // what Enter does with the row, and the key
-                let kw = (c.measure("Enter", Font::new(11.0, 500)) + 12.0).ceil();
-                let x = r.x + r.w - 12.0 - kw;
-                Self::kbd(c, x, r.cy(), "Enter");
-                c.text(action, Rect::new(x - 6.0 - 90.0, r.y, 90.0, r.h), Font::new(12.0, 400), MUTED, Align::End);
-            }
         }
     }
 
