@@ -266,6 +266,24 @@ pub(crate) unsafe fn remove_confirm(name: String, family: String) {
     });
 }
 
+/// "Uninstall" of a desktop app that has nothing to uninstall: the bar's own card says so, and offers to show the app's folder and, when
+/// the Start menu lists it by a shortcut it may move, to take that shortcut off (to the Recycle Bin; the list is read again after).
+pub(crate) unsafe fn remove_portable(name: &str, what: uninstall::Portable) {
+    ui::panel::toggle(ui::panel::Id::Remove, || {
+        let a = anchor(0)?;
+        let exe = what.exe.clone();
+        let open = move || winrust_common::reveal(&exe.to_string_lossy());
+        let recycle = |p: &std::path::Path| {
+            let done = uninstall::recycle_shortcut(p); // checked again here, on the worker, right before the operation
+            if done.is_ok() {
+                apps::load();
+            }
+            done
+        };
+        Some((Box::new(ui::remove_popup::RemovePanel::portable(name, &what.exe, what.shortcut, open, recycle)), a))
+    });
+}
+
 /// The search button.
 pub(crate) unsafe fn search_toggle() {
     ui::panel::toggle(ui::panel::Id::Search, || {

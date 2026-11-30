@@ -85,12 +85,14 @@ pub fn installed(rel: &str) -> Option<PathBuf> {
 
 /// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
 pub fn reveal(path: &str) {
-    use std::{os::windows::process::CommandExt, process::Command};
-    let rx = installed(r"rust-explorer\rust-explorer.exe");
-    let _ = match rx {
-        Some(rx) => Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn(),
-        None => Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(),
-    };
+    let exe = installed(r"rust-explorer\rust-explorer.exe").unwrap_or_else(proc::system_explorer);
+    // With the user's normal token: from an elevated caller (the bar, the task manager) a plain spawn would hand the file manager
+    // the admin rights. `spawn_as_user` borrows the token of a normal-rights process of this session; when it cannot, the token of
+    // the session's shell host is tried (see `launch::start_as_session_user`); when that cannot either, nothing is started.
+    // (`/select,<path>` as one argument: quoted as a whole when it has spaces, which both file managers read the same.)
+    if proc::spawn_as_user(&exe, &[format!("/select,{path}")]).is_err() && !path.contains('"') {
+        let _ = launch::start_as_session_user(&format!("\"{}\" /select,\"{path}\"", exe.display()));
+    }
 }
 
 /// The UI languages. English by default; the choice lives in %ProgramData%\WinRust\lang.txt.

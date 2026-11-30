@@ -74,6 +74,12 @@ pub fn program(target: &str) -> bool {
     shell_execute(target)
 }
 
+/// [`as_session_user`] for the rest of the crate: a command line started with the session's normal token from an elevated caller
+/// (false when nothing was started, as when the caller is not elevated).
+pub fn start_as_session_user(cmdline: &str) -> bool {
+    as_session_user(cmdline)
+}
+
 /// This process really has admin rights: the Administrators group is on. The "basic user" token says it is elevated too (High
 /// integrity), but there the group is deny-only and what it starts is not elevated.
 fn elevated() -> bool {
