@@ -36,7 +36,12 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<
                 _ => fo.DeleteItem(&it, None)?,
             }
         }
-        fo.PerformOperations()
+        fo.PerformOperations()?;
+        // a delete the user cancelled in the shell's dialog is no error of PerformOperations: it says so here
+        if matches!(op, Op::Delete) && fo.GetAnyOperationsAborted()?.as_bool() {
+            return Err(windows::Win32::Foundation::E_ABORT.into());
+        }
+        Ok(())
     }
 }
 

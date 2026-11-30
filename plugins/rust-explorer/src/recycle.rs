@@ -5,8 +5,10 @@
 //!
 //! Nothing here is the window's: the functions take the bin's folder (`list_in`, `apply`) so the tests run them on a made-up one.
 use std::{
+    ffi::OsString,
     fs, io,
-    path::{Path, PathBuf},
+    os::windows::ffi::OsStringExt,
+    path::{Component, Path, PathBuf, Prefix},
     sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
 };
 
@@ -97,7 +99,7 @@ impl Item {
 /// A `$I` file: u64 version (1 up to Windows 8, 2 since Windows 10), u64 size, u64 FILETIME of the deletion, then the original path:
 /// version 1 a fixed 260 chars, version 2 a u32 length (chars with the nul) and the chars.
 #[must_use]
-pub fn parse_info(b: &[u8]) -> Option<(u64, u64, String)> {
+pub fn parse_info(b: &[u8]) -> Option<(u64, u64, OsString)> {
     let u = |o: usize| b.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap_or_default()));
     let (ver, size, time) = (u(0)?, u(8)?, u(16)?);
     let (start, n): (usize, usize) = match ver {
@@ -107,7 +109,8 @@ pub fn parse_info(b: &[u8]) -> Option<(u64, u64, String)> {
     };
     let raw = b.get(start..start.checked_add(n.checked_mul(2)?)?)?;
     let chars: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
-    (!chars.is_empty()).then(|| (size, time, String::from_utf16_lossy(&chars)))
+    // the units stay as they are (a name with a lone surrogate is a valid Windows name): lossy only where it is shown
+    (!chars.is_empty()).then(|| (size, time, OsString::from_wide(&chars)))
 }
 
 /// The SID of the user this runs as: each user's bin is a folder named after it (an elevated window must not show the others').
@@ -166,32 +169,83 @@ pub fn item_at(info: &Path) -> Option<Item> {
     let data = info.with_file_name(format!("$R{rest}"));
     let m = fs::symlink_metadata(&data).ok()?;
     let (size, deleted, orig) = fs::read(info).ok().as_deref().and_then(parse_info)?;
-    Some(Item { info: info.to_path_buf(), data, orig: orig.into(), size, deleted, dir: m.is_dir() })
+    Some(Item { info: info.to_path_buf(), data, orig: PathBuf::from(orig), size, deleted, dir: m.is_dir() })
 }
 
-/// Where a restored item goes: its old place, or "name (2).ext", "name (3).ext"... when something is there now.
-#[must_use]
-pub fn free_name(p: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    if !taken(p) {
+/// What `$I` says an item was called is taken for a place only when it is a plain path on the drive of the bin it is in: a drive, a
+/// root and names, no `.` or `..`, no device or UNC prefix, no `:` in a name (a stream). Anything else is an error and `$R` stays.
+fn check_orig(orig: &Path, info: &Path) -> io::Result<()> {
+    let bad = || Err(io::Error::new(io::ErrorKind::InvalidData, winrust_common::t!("исходный путь не обычный путь на этом диске", "the original path is not a plain path on this drive", ja: "元のパスがこのドライブの通常のパスではありません", pt: "o caminho original não é um caminho simples nesta unidade", zh: "原路径不是此驱动器上的普通路径")));
+    let mut c = orig.components();
+    let Some(Component::Prefix(p)) = c.next() else { return bad() };
+    let Prefix::Disk(disk) = p.kind() else { return bad() };
+    if !matches!(c.next(), Some(Component::RootDir)) {
+        return bad();
+    }
+    let mut names = 0;
+    for x in c {
+        match x {
+            Component::Normal(n) if !n.to_string_lossy().contains(':') => names += 1,
+            _ => return bad(),
+        }
+    }
+    // `Path` drops a `.` between names and keeps a `..`: the text is looked at too. Windows ignores trailing dots and spaces of a
+    // name, so ".", "..", "... " and the like are all "go up or stay" to it.
+    if orig.to_string_lossy().split(['\\', '/']).skip(1).any(|s| !s.is_empty() && s.trim_end_matches(['.', ' ']).is_empty()) {
+        return bad();
+    }
+    let same = matches!(info.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(d) if d.eq_ignore_ascii_case(&disk)));
+    if names == 0 || !same { bad() } else { Ok(()) }
+}
+
+/// Moves `from` to `to` and fails when something is there (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, which `fs::rename` has).
+fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let (a, b) = (crate::longpath::wide(from), crate::longpath::wide(to));
+    // SAFETY: two NUL-terminated paths that outlive the call.
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// The `n`th name to try for `p`: `p` itself, then "name (2).ext", "name (3).ext"...
+fn numbered(p: &Path, n: u32) -> PathBuf {
+    if n < 2 {
         return p.to_path_buf();
     }
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (2..).map(|n| p.with_file_name(format!("{stem} ({n}){ext}"))).find(|c| !taken(c)).unwrap_or_else(|| p.to_path_buf())
+    let stem = p.file_stem().map(|s| s.to_os_string()).unwrap_or_default();
+    let mut name = stem;
+    name.push(format!(" ({n})"));
+    if let Some(e) = p.extension() {
+        name.push(".");
+        name.push(e);
+    }
+    p.with_file_name(name)
 }
 
-/// Puts an item back where it was deleted from (the `$R` file is on the same drive: a rename).
+/// Puts an item back where it was deleted from (the `$R` file is on the same drive: a move that never replaces). A place that is taken
+/// when it is looked at, or by the time the move is made, gives the next "(n)" name.
 ///
 /// # Errors
-/// What the rename or the creation of the old folder said.
+/// That the original path is no plain path on this drive, or what the creation of the old folder or the move said.
 pub fn restore(it: &Item) -> io::Result<PathBuf> {
-    let to = free_name(&it.orig, |p| fs::symlink_metadata(p).is_ok());
-    if let Some(d) = to.parent() {
+    check_orig(&it.orig, &it.info)?;
+    if let Some(d) = it.orig.parent() {
         fs::create_dir_all(d)?;
     }
-    fs::rename(&it.data, &to)?;
-    let _ = fs::remove_file(&it.info);
-    Ok(to)
+    for n in 1..=10_000 {
+        let to = numbered(&it.orig, n);
+        if fs::symlink_metadata(&to).is_ok() {
+            continue;
+        }
+        match move_new(&it.data, &to) {
+            Ok(()) => {
+                let _ = fs::remove_file(&it.info);
+                return Ok(to);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name"))
 }
 
 /// Deletes an item for good.
@@ -250,7 +304,13 @@ pub struct BinDone {
     pub failed: Vec<(String, String)>,
 }
 
-/// Does `op` to `items` one by one. An item that is gone already (another window, Explorer) counts as neither done nor failed.
+/// An item that is gone already (another window, Explorer emptied it): its `$R` is not there. A `NotFound` with `$R` in place is
+/// something else (the folder or the drive it should go to) and is reported, with the item left in the bin.
+fn gone(it: &Item, e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(&it.data).is_err()
+}
+
+/// Does `op` to `items` one by one. An item that is gone already counts as neither done nor failed.
 #[must_use]
 pub fn apply(op: BinOp, items: &[Item]) -> BinDone {
     let mut r = BinDone { op, ..BinDone::default() };
@@ -267,17 +327,18 @@ pub fn apply(op: BinOp, items: &[Item]) -> BinDone {
                 r.done += 1;
                 r.bytes += it.size;
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if gone(it, &e) => {}
             Err(e) => r.failed.push((it.name(), e.to_string())),
         }
     }
     r
 }
 
-/// [`apply`] to the items called `ids` (their `$I` files), or to the whole bin for [`BinOp::Empty`]. Runs on a worker.
+/// [`apply`] to the items called `ids` (their `$I` files), and to no others: emptying is the ids the question was asked about, not
+/// whatever the bin holds by the time the worker looks. Runs on a worker.
 #[must_use]
 pub fn run(op: BinOp, ids: &[PathBuf]) -> BinDone {
-    let items: Vec<Item> = if op == BinOp::Empty { list() } else { ids.iter().filter_map(|i| item_at(i)).collect() };
+    let items: Vec<Item> = ids.iter().filter_map(|i| item_at(i)).collect();
     apply(op, &items)
 }
 
@@ -290,6 +351,8 @@ pub fn matches(it: &Item, q: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::ffi::OsStrExt;
+
     use super::*;
 
     /// A version 2 `$I` file.
@@ -322,9 +385,24 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_a_lone_surrogate_keeps_its_units_for_the_restore() {
+        let units: Vec<u16> = r"C:\a\x".encode_utf16().chain([0xD800]).chain(".txt".encode_utf16()).collect();
+        let mut b = Vec::new();
+        for n in [2u64, 1, 2] {
+            b.extend(n.to_le_bytes());
+        }
+        b.extend(((units.len() + 1) as u32).to_le_bytes());
+        b.extend(units.iter().chain([&0u16]).flat_map(|c| c.to_le_bytes()));
+        let (_, _, p) = parse_info(&b).unwrap();
+        assert_eq!(p.encode_wide().collect::<Vec<u16>>(), units, "not turned into U+FFFD");
+        let it = Item { info: PathBuf::new(), data: PathBuf::new(), orig: PathBuf::from(p), size: 0, deleted: 0, dir: false };
+        assert!(it.name().contains('\u{FFFD}'), "lossy only for display");
+    }
+
+    #[test]
     fn reads_info_files() {
         let (size, time, path) = parse_info(&v2(r"C:\a\b.txt", 1234, 99)).unwrap();
-        assert_eq!((size, time, path.as_str()), (1234, 99, r"C:\a\b.txt"));
+        assert_eq!((size, time, path), (1234, 99, OsString::from(r"C:\a\b.txt")));
         // version 1: a fixed 260 characters
         let mut v1 = Vec::new();
         for n in [1u64, 7, 8] {
@@ -333,7 +411,7 @@ mod tests {
         let mut chars: Vec<u16> = r"D:\old.txt".encode_utf16().collect();
         chars.resize(260, 0);
         v1.extend(chars.iter().flat_map(|c| c.to_le_bytes()));
-        assert_eq!(parse_info(&v1), Some((7, 8, r"D:\old.txt".to_string())));
+        assert_eq!(parse_info(&v1), Some((7, 8, OsString::from(r"D:\old.txt"))));
         assert!(parse_info(&v2("", 1, 1)).is_none(), "no path");
         assert!(parse_info(&v2(r"C:\a", 1, 1)[..30]).is_none(), "cut short");
         assert!(parse_info(&[3u8; 40]).is_none(), "unknown version");
@@ -375,12 +453,13 @@ mod tests {
     }
 
     #[test]
-    fn restore_picks_a_free_name() {
-        let taken = |s: &[&str]| { let v: Vec<PathBuf> = s.iter().map(PathBuf::from).collect(); move |p: &Path| v.iter().any(|t| t == p) };
-        assert_eq!(free_name(Path::new(r"C:\a\b.txt"), taken(&[])), PathBuf::from(r"C:\a\b.txt"));
-        assert_eq!(free_name(Path::new(r"C:\a\b.txt"), taken(&[r"C:\a\b.txt"])), PathBuf::from(r"C:\a\b (2).txt"));
-        assert_eq!(free_name(Path::new(r"C:\a\b.txt"), taken(&[r"C:\a\b.txt", r"C:\a\b (2).txt"])), PathBuf::from(r"C:\a\b (3).txt"));
-        assert_eq!(free_name(Path::new(r"C:\a\dir"), taken(&[r"C:\a\dir"])), PathBuf::from(r"C:\a\dir (2)"));
+    fn the_names_a_restore_tries_are_the_old_one_then_numbered() {
+        let p = |n, s: &str| numbered(Path::new(s), n);
+        assert_eq!(p(1, r"C:\a\b.txt"), PathBuf::from(r"C:\a\b.txt"));
+        assert_eq!(p(2, r"C:\a\b.txt"), PathBuf::from(r"C:\a\b (2).txt"));
+        assert_eq!(p(3, r"C:\a\b.tar.gz"), PathBuf::from(r"C:\a\b.tar (3).gz"));
+        assert_eq!(p(2, r"C:\a\dir"), PathBuf::from(r"C:\a\dir (2)"));
+        assert_eq!(p(2, r"C:\a\.gitignore"), PathBuf::from(r"C:\a\.gitignore (2)"));
     }
 
     #[test]
@@ -421,6 +500,62 @@ mod tests {
         assert!(r.first.ends_with(".txt") || r.first == "fold");
         let left: Vec<String> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(left.is_empty(), "{left:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn restore_refuses_a_path_that_is_not_a_plain_path_on_the_bins_drive_and_leaves_the_item() {
+        let info = Path::new(r"C:\$Recycle.Bin\S-1\$IAAA.txt");
+        for ok in [r"C:\a\b.txt", r"c:\a", r"C:\a b\c (2).d"] {
+            assert!(check_orig(Path::new(ok), info).is_ok(), "{ok}");
+        }
+        for bad in [r"C:\a\..\..\Windows\x.dll", r"C:\a\.\b", r"C:\a\.. \b", r"D:\a\b.txt", r"\\?\C:\a\b", r"\\server\share\b", r"\\.\PhysicalDrive0", r"C:b.txt", r"\a\b", r"C:\", r"C:\a\b:stream", "a.txt", ""] {
+            assert!(check_orig(Path::new(bad), info).is_err(), "{bad}");
+        }
+        // through restore: nothing moves, the item stays and is reported
+        let d = bin("evil", &[("AAA.txt", r"C:\Windows\..\evil\a.txt", 5, false), ("BBB.txt", r"\\?\C:\x\b.txt", 5, false)]);
+        let items = list_in(&d);
+        let r = apply(BinOp::Restore, &items);
+        assert_eq!((r.done, r.failed.len()), (0, 2), "{r:?}");
+        assert_eq!(list_in(&d).len(), 2, "both are still in the bin");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn restore_never_replaces_what_another_process_put_there_and_takes_the_next_name() {
+        let out = std::env::temp_dir().join(format!("wr-bin-test-{}-race-out", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        fs::create_dir_all(&out).unwrap();
+        let (a, b) = (out.join("a.txt"), out.join("b.txt"));
+        fs::write(&b, b"theirs").unwrap();
+        // the move itself fails on a taken name (what a file made between the look and the move meets)
+        let d = bin("race", &[("AAA.txt", a.to_str().unwrap(), 3, false)]);
+        let src = d.join("$RAAA.txt");
+        let e = move_new(&src, &b).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(fs::read(&b).unwrap(), b"theirs");
+        assert!(src.exists());
+        // and the loop goes on to "(2)" when the first name is taken
+        fs::write(&a, b"theirs too").unwrap();
+        let r = apply(BinOp::Restore, &list_in(&d));
+        assert_eq!(r.done, 1, "{r:?}");
+        assert_eq!(fs::read(&a).unwrap(), b"theirs too");
+        assert_eq!(fs::read(out.join("a (2).txt")).unwrap(), b"aaa");
+        let _ = fs::remove_dir_all(&out);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_missing_r_file_counts_as_gone_any_other_not_found_is_reported() {
+        let d = bin("gone", &[("AAA.txt", r"C:\x\a.txt", 5, false)]);
+        let it = list_in(&d).remove(0);
+        let nf = io::Error::from(io::ErrorKind::NotFound);
+        assert!(!gone(&it, &nf), "$R is there: the destination is what is missing");
+        assert!(!gone(&it, &io::Error::from(io::ErrorKind::PermissionDenied)));
+        fs::remove_file(&it.data).unwrap();
+        assert!(gone(&it, &nf), "$R is not there: someone else did it");
+        // through apply: gone is no failure, no done
+        assert_eq!(apply(BinOp::Purge, std::slice::from_ref(&it)), BinDone { op: BinOp::Purge, ..BinDone::default() });
         let _ = fs::remove_dir_all(&d);
     }
 

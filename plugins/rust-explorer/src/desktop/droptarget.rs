@@ -18,6 +18,11 @@ pub(super) fn to_do(paths: Vec<PathBuf>, to: &std::path::Path, copy: bool) -> Ve
     paths.into_iter().filter(|p| p != to && (copy || p.parent() != Some(to))).collect()
 }
 
+/// What a drop on the Recycle Bin answers the source: a move when the files were deleted, nothing when they were not.
+fn bin_drop_effect(deleted: bool) -> DROPEFFECT {
+    if deleted { DROPEFFECT_MOVE } else { DROPEFFECT_NONE }
+}
+
 impl DropT {
     /// The folder a drop at screen point `pt` goes into, lighting what the pointer is over (#187): a folder icon,
     /// else the folder the desktop shows.
@@ -94,8 +99,10 @@ impl IDropTarget_Impl for DropT_Impl {
         };
         let paths = hdrop_paths(o.ok()?)?;
         if crate::recycle::is_bin(&to) {
-            unsafe { *e = DROPEFFECT_MOVE };
-            let _ = fileop(self.main as *mut c_void, Op::Delete, &paths, &to); // the shell's own confirmation and undo
+            // the shell's own confirmation and undo; the source is told it was a move only when the files did go to the bin (it
+            // removes its originals on a move: a cancelled or failed delete must not cost it them)
+            let done = fileop(self.main as *mut c_void, Op::Delete, &paths, &to).is_ok();
+            unsafe { *e = bin_drop_effect(done) };
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
             return Ok(());
         }
@@ -121,6 +128,12 @@ pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
 #[cfg(test)]
 mod drop_tests {
     use std::path::PathBuf;
+
+    #[test]
+    fn a_drop_on_the_bin_is_a_move_only_when_the_delete_went_through() {
+        assert_eq!(super::bin_drop_effect(true), super::DROPEFFECT_MOVE);
+        assert_eq!(super::bin_drop_effect(false), super::DROPEFFECT_NONE, "cancelled or failed: the source keeps its originals");
+    }
 
     #[test]
     fn a_drop_that_changes_nothing_is_skipped() {

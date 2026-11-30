@@ -138,6 +138,8 @@ impl Fm {
         if self.bin_all.is_empty() {
             return;
         }
+        // what the question is about is these: what is deleted when it is answered is these and no others
+        self.bin_ask = self.bin_all.iter().map(|i| i.info.clone()).collect();
         let total: u64 = self.bin_all.iter().map(|i| i.size).sum();
         let body = tf!("{} ({}) будут удалены навсегда. Это нельзя отменить.", "{} ({}) will be deleted permanently. This can\u{2019}t be undone.", ja: "{} ({}) が完全に削除されます。元に戻すことはできません。", pt: "{} ({}) serão excluídos permanentemente. Isso não pode ser desfeito.", zh: "{}（{}）将被永久删除，无法撤销。", text::items(self.bin_all.len()), crate::size_text(total));
         cx.dialog(TAG_BIN_EMPTY, Dialog::new(t!("Очистить корзину?", "Empty the Recycle Bin?", ja: "ごみ箱を空にしますか?", pt: "Esvaziar a Lixeira?", zh: "清空回收站？"), body, &[t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"), t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站")]).icon(DEL_IC, true));
@@ -151,7 +153,7 @@ impl Fm {
         }
         match tag {
             TAG_BIN_PURGE if !ids.is_empty() => self.be.run(self.hwnd, Do::BinPurge(ids)),
-            TAG_BIN_EMPTY => self.be.run(self.hwnd, Do::BinEmpty),
+            TAG_BIN_EMPTY if !ids.is_empty() => self.be.run(self.hwnd, Do::BinEmpty(ids)),
             _ => {}
         }
     }

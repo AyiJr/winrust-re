@@ -1407,8 +1407,11 @@ fn empty_the_recycle_bin_asks_with_the_count_and_size_then_empties_and_says_how_
     assert!(d.danger && d.cancel == 0 && d.text.contains("12 объектов"), "{}", d.text);
     t.fm.command(TAG_BIN_EMPTY, 0, &mut Cx::default());
     assert!(t.calls().is_empty(), "Cancel leaves the bin alone");
+    // asked again (the dialog is gone after an answer), and the red button does it
+    t.fm.folder_command(F_BIN_EMPTY, &mut Cx::default());
     t.fm.command(TAG_BIN_EMPTY, 1, &mut Cx::default());
-    assert_eq!(t.calls(), ["BinEmpty"]);
+    let calls = t.calls();
+    assert!(calls.len() == 1 && calls[0].starts_with("BinEmpty([") && calls[0].matches("$I").count() == 12, "{calls:?}");
     t.bin_done(BinDone { op: BinOp::Empty, done: 12, bytes: 860 << 20, first: "x".into(), failed: Vec::new() });
     assert_eq!(t.toasts.last().map(String::as_str), Some("Корзина очищена · освобождено 860.0 MB"));
     // and now it is empty: it says so, and the menu has the disabled line the design has
@@ -1419,6 +1422,22 @@ fn empty_the_recycle_bin_asks_with_the_count_and_size_then_empties_and_says_how_
     let empty = items.iter().find(|m| m.value == Some(F_BIN_EMPTY)).unwrap();
     assert!(empty.disabled && !empty.danger && empty.text == "Корзина пуста", "{empty:?}");
     assert!(items.iter().any(|m| m.value == Some(F_BIN_RESTORE_ALL) && m.disabled));
+}
+
+#[test]
+fn emptying_deletes_what_the_question_was_asked_about_and_not_what_came_into_the_bin_since() {
+    let mut t = T::new("recycle-bin");
+    let mut cx = Cx::default();
+    t.fm.folder_command(F_BIN_EMPTY, &mut cx);
+    t.settle(cx);
+    assert_eq!(t.dialog.take().map(|d| d.0), Some(TAG_BIN_EMPTY));
+    // while the question is up, something else goes into the bin (and the window lists it again)
+    let late = super::demo::bin_item("ZZZ999.txt", r"C:\late.txt", 7, "2026-11-26 17:31", false);
+    t.fake.bin.lock().unwrap().push(late.clone());
+    t.fm.command(TAG_BIN_EMPTY, 1, &mut Cx::default());
+    let calls = t.calls();
+    assert!(calls.len() == 1 && calls[0].matches("$I").count() == 12 && !calls[0].contains("ZZZ999"), "{calls:?}");
+    assert_eq!(t.fake.bin.lock().unwrap().iter().map(|i| i.info.clone()).collect::<Vec<_>>(), [late.info], "the late one is still in the bin");
 }
 
 #[test]

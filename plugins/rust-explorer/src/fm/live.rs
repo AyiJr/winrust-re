@@ -351,7 +351,7 @@ pub fn run(owner: isize, d: Do) {
         Do::Register => crate::shellwin::register(owner),
         Do::BinRestore(ids) => bin_work(owner, BinOp::Restore, ids),
         Do::BinPurge(ids) => bin_work(owner, BinOp::Purge, ids),
-        Do::BinEmpty => bin_work(owner, BinOp::Empty, Vec::new()),
+        Do::BinEmpty(ids) => bin_work(owner, BinOp::Empty, ids),
     }
 }
 
@@ -360,8 +360,20 @@ pub fn run(owner: isize, d: Do) {
 fn bin_work(owner: isize, op: BinOp, ids: Vec<PathBuf>) {
     std::thread::spawn(move || {
         let done = crate::recycle::run(op, &ids);
-        winrust_ui::window::post(owner, MSG_BIN_DONE, Box::into_raw(Box::new(done)) as usize, 0);
+        post_boxed(owner, MSG_BIN_DONE, done);
     });
+}
+
+/// Posts `v`, boxed, as the `wp` of `msg` to the window `owner` (the window takes it back with `Box::from_raw`). When the post fails
+/// (the window is gone) the box is taken back here: `true` when it was posted.
+pub(crate) fn post_boxed<T>(owner: isize, msg: u32, v: T) -> bool {
+    let p = Box::into_raw(Box::new(v));
+    // SAFETY: a post to a window; the box is the receiver's once it is posted, ours again when it was not.
+    if unsafe { PostMessageW(hw(owner), msg, p as usize, 0) } == 0 {
+        drop(unsafe { Box::from_raw(p) });
+        return false;
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -506,8 +518,7 @@ fn thumbs_tx(owner: isize) -> &'static Sender<ThumbReq> {
                     let got = pixels_of(bmp.0);
                     DeleteObject(bmp.0);
                     let Some((w, h, px)) = got else { continue };
-                    let m = Box::new(ThumbMsg { era: r.era, icon: r.icon, path: r.path, w, h, px });
-                    PostMessageW(hw(owner), MSG_THUMB, Box::into_raw(m) as usize, 0);
+                    post_boxed(owner, MSG_THUMB, ThumbMsg { era: r.era, icon: r.icon, path: r.path, w, h, px });
                 }
             }
         });
@@ -547,5 +558,29 @@ unsafe fn pixels_of(bmp: *mut c_void) -> Option<(i32, i32, Vec<u32>)> {
             }
         }
         Some((w, h, px))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use super::*;
+
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counted;
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            DROPPED.fetch_add(1, Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_boxed_message_that_could_not_be_posted_is_taken_back_and_freed() {
+        // 1 is no window: the post fails, and the box is not left behind
+        assert!(!post_boxed(1, MSG_BIN_DONE, Counted));
+        assert_eq!(DROPPED.load(Relaxed), 1);
     }
 }

@@ -143,8 +143,9 @@ pub enum Do {
     BinRestore(Vec<PathBuf>),
     /// The Recycle Bin: deletes these items for good (the same way).
     BinPurge(Vec<PathBuf>),
-    /// The Recycle Bin: deletes everything in it for good.
-    BinEmpty,
+    /// The Recycle Bin: deletes these for good: everything it held when the question "Empty the Recycle Bin?" was put up, and nothing
+    /// that came into it since.
+    BinEmpty(Vec<PathBuf>),
 }
 
 pub trait Backend: Send + Sync {

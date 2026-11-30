@@ -99,7 +99,7 @@ fn tree() -> HashMap<PathBuf, Vec<Row>> {
 }
 
 /// An item of the made-up Recycle Bin: the id of its `$I` file, where it was, how big, when it went.
-fn bin_item(id: &str, orig: &str, size: u64, deleted: &str, dir: bool) -> BinItem {
+pub fn bin_item(id: &str, orig: &str, size: u64, deleted: &str, dir: bool) -> BinItem {
     let base = r"C:\$Recycle.Bin\S-1-5-21-1004336348-1177238915-682003330-1001";
     BinItem { info: p(&format!(r"{base}\$I{id}")), data: p(&format!(r"{base}\$R{id}")), orig: p(orig), size, deleted: when(deleted), dir }
 }
@@ -371,8 +371,7 @@ impl Backend for Fake {
     fn run(&self, _owner: isize, d: Do) {
         self.note(format!("{d:?}"));
         match &d {
-            Do::BinRestore(ids) | Do::BinPurge(ids) => self.bin.lock().unwrap().retain(|i| !ids.contains(&i.info)),
-            Do::BinEmpty => self.bin.lock().unwrap().clear(),
+            Do::BinRestore(ids) | Do::BinPurge(ids) | Do::BinEmpty(ids) => self.bin.lock().unwrap().retain(|i| !ids.contains(&i.info)),
             _ => {}
         }
     }
