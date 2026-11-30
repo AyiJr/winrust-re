@@ -131,7 +131,10 @@ impl StartPanel {
     }
 
     fn draw_field(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, accent: Rgba) {
-        let r = self.lay.field();
+        // with a query typed the field is the "Search" design's: 720 wide, a little higher, its text 19 px; it grows into that
+        let wide = f.tween(FIELD, 3, f32::from(self.searching()), 220, EASE);
+        let (a, b) = (self.lay.field(), self.wide_field());
+        let r = Rect::new(anim::lerp(a.x, b.x, wide), anim::lerp(a.y, b.y, wide), anim::lerp(a.w, b.w, wide), a.h);
         let on = f.tween(FIELD, 1, f32::from(self.focus && matches!(self.edit, Edit::None)), 160, EASE);
         c.shadow(r, 18.0, 24.0, 60.0, Rgba::new(0.0, 0.0, 0.0, 0.45));
         c.ring(r.inset(-1.0), 19.0, 1.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
@@ -139,7 +142,7 @@ impl StartPanel {
         c.ring(r, 18.0, 1.0, Rgba::white(0.12 * (1.0 - on)));
         c.inset_edge(r, 18.0, 1.0, Rgba::white(0.08 * (1.0 - on)));
         c.ring(r, 18.0, 1.5, accent.accent_text().fade(on));
-        c.icon(icons::SEARCH, (r.x + 20.0 + 10.0, r.cy()), 20.0, 2.0, accent.accent_text(), 0.0);
+        c.icon(icons::SEARCH, (r.x + 20.0 + 2.0 * wide + 10.0, r.cy()), 20.0 + wide, 2.0, accent.accent_text(), 0.0);
 
         // the two keys at the right end: Alt Space (what opens WinRust's own search from anywhere)
         let mut x = r.x + r.w - 12.0;
@@ -150,15 +153,15 @@ impl StartPanel {
             x -= 4.0;
         }
         if !self.query.is_empty() {
-            let b = self.clear_rect();
+            let b = Self::clear_in(r);
             let hot = f.hover(CLEAR, 180, EASE);
             c.circle(b.cx(), b.cy(), 13.0, Rgba::white(0.07 + 0.09 * hot));
             c.icon(CROSS, (b.cx(), b.cy()), 12.0, 2.4, MUTED.mix(INK, hot), 90.0 * hot);
             x = b.x;
         }
-        let tx = r.x + 20.0 + 20.0 + 12.0;
+        let tx = r.x + 20.0 + 20.0 + 12.0 + 5.0 * wide;
         let text = Rect::new(tx, r.cy() - 22.0, x - 8.0 - tx, 44.0);
-        let font = Font::new(17.0, 500);
+        let font = Font::new(if self.searching() { 19.0 } else { 17.0 }, 500);
         if self.query.is_empty() {
             let hint = match self.picking.and_then(|t| self.tabs.tabs.get(t)) {
                 Some(tab) => tf!("Найти приложения для «{}»", "Find apps for “{}”", ja: "「{}」に追加するアプリを検索", pt: "Encontrar apps para “{}”", zh: "查找要添加到“{}”的应用", tab.name),
@@ -665,8 +668,17 @@ impl StartPanel {
             (&["Ctrl", "1\u{2013}9"], t!("рабочие столы", "desktops", ja: "デスクトップ", pt: "áreas de trabalho", zh: "桌面")),
             (&["Esc"], esc),
         ];
+        // with a query typed the keys are the search's: Ctrl+Enter and Tab stand where the desktops' did
+        let found: [(&[&str], &str); 2] = [
+            (&["Ctrl", "Enter"], t!("показать в папке", "show in folder", ja: "フォルダーに表示", pt: "mostrar na pasta", zh: "在文件夹中显示")),
+            (&["Tab"], t!("фильтр", "filter", ja: "フィルター", pt: "filtro", zh: "筛选")),
+        ];
         let (kf, hf) = (Font::new(11.0, 500), Font::new(12.0, 400));
-        let shown: Vec<&(&[&str], &str)> = hints.iter().enumerate().filter(|(i, _)| *i != 2 || (self.lay.desks && self.desks.len() > 1)).map(|(_, h)| h).collect();
+        let shown: Vec<&(&[&str], &str)> = if self.searching() {
+            vec![&hints[0], &hints[1], &found[0], &found[1], &hints[3]]
+        } else {
+            hints.iter().enumerate().filter(|(i, _)| *i != 2 || (self.lay.desks && self.desks.len() > 1)).map(|(_, h)| h).collect()
+        };
         let width = |c: &mut Canvas<'_>, h: &(&[&str], &str)| h.0.iter().map(|k| (c.measure(k, kf) + 12.0).ceil()).sum::<f32>() + (h.0.len() as f32 - 1.0) * 3.0 + 6.0 + c.measure(h.1, hf);
         let total: f32 = shown.iter().map(|h| width(c, h)).sum::<f32>() + (shown.len() as f32 - 1.0) * 16.0;
         if total > settings.x - (user.x + user.w) - 32.0 {
@@ -691,7 +703,7 @@ impl StartPanel {
         }
         self.draw_field(c, f, accent);
         if self.searching() {
-            self.draw_results(c, f, accent);
+            self.draw_list(c, f, accent);
         } else {
             // the list of all recent files slides in over the tabs and the grid, which slide away
             let view = f.tween(K_VIEW, 0, f32::from(self.recent_view), 300, SNAP);

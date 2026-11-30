@@ -651,7 +651,9 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 data.desks = crate::desks_demo::tiles(&icon, desks);
                 data.can_add_desk = vdesk::can_add(data.desks.len());
             }
-            let panel = ui::start_panel::StartPanel::with_data(data, side, room).in_state(state).typed(&query);
+            // `scope=apps|files|settings|actions` keeps the search to one kind, `sel=<n>` has the keys on item n of what was found
+            let sel = get("sel=").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let panel = ui::start_panel::StartPanel::with_data(data, side, room).in_state(state).typed(&query).scoped(get("scope=").unwrap_or(""), sel);
             // `own menu=<n>`: desktop n's tile with its menu of pictures open (0 = the first)
             let menu = args.iter().find_map(|a| a.strip_prefix("menu=")).and_then(|v| v.parse().ok()).filter(|_| args.iter().any(|a| a == "own"));
             Box::new(match menu {

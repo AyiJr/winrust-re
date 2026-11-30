@@ -101,6 +101,18 @@ impl StartPanel {
         self
     }
 
+    /// The search kept to one kind by name (`apps`, `files`, `settings`, `actions`), for `--render-panel start q=.. scope=<name>`;
+    /// `sel=<n>` has the keys on item `n` of the list.
+    #[must_use]
+    pub fn scoped(mut self, scope: &str, sel: usize) -> Self {
+        let kind = ["apps", "files", "settings", "actions"].iter().position(|s| *s == scope).map(|i| query::Kind::ALL[i]);
+        if kind.is_some() {
+            self.set_scope(kind);
+        }
+        self.sel = sel.min(self.found.flat.len().saturating_sub(1));
+        self
+    }
+
     /// The launcher with `q` typed into its field (the previews).
     #[must_use]
     pub fn typed(mut self, q: &str) -> Self {

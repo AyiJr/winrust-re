@@ -1,7 +1,8 @@
 //! The Start launcher, as in the "WinRust launcher overview" design: the whole screen above the bar under a blurred veil, with
 //! the desktops in a row at the top, a search field, "All apps" and the user's own tabs of apps as chips, the apps in a grid of
 //! eight columns on pages (folders among them), the files opened last, and a foot with the account, the keys and the settings
-//! and power buttons. Typing lists what the search box finds (apps, commands, files, settings) in place of the grid.
+//! and power buttons. Typing lists what the query finds in place of the tabs and the grid, as in the "Search" design: filter
+//! chips, the top hit, apps, settings, files and actions (see `results.rs`).
 //!
 //! The tabs are the user's: "+" makes one and opens the picker ("Choose apps for ..."), an app dragged from the grid onto a chip
 //! joins that tab, onto "+" starts a tab with it, onto another app makes a folder. A right click on a chip, an app or a folder
@@ -31,6 +32,8 @@ mod content;
 mod draw;
 mod edit;
 mod layout;
+mod query;
+mod results;
 mod states;
 mod views;
 use layout::Lay;
@@ -47,8 +50,6 @@ const DESK: (f32, f32) = (160.0, 90.0);
 const DESKS_H: f32 = 114.0;
 const CHIP_H: f32 = 36.0;
 const MENU_W: f32 = 236.0;
-const ROW: f32 = 48.0;
-const CAPTION: f32 = 26.0;
 
 const INK: Rgba = Rgba::css(236, 238, 244, 1.0);
 const SOFT: Rgba = Rgba::css(201, 205, 216, 1.0); // --t1b
@@ -77,6 +78,9 @@ const NEW_DESK: i32 = 13_190;
 const RESULT: i32 = 14_000; // + row; the row after the last one runs what was typed
 const BACK: i32 = 15_000;
 const FILTER: i32 = 15_100; // + k
+const SCOPE: i32 = 15_200; // + k: the filter chips of the search, "All" first
+const MORE: i32 = 15_300; // + section: its "Show all"
+const QUICK: i32 = 15_400; // + n: the quick buttons of the top hit
 const R_OPEN: i32 = 20_000; // + file, in the list of all recent files
 const R_FOLDER: i32 = 30_000;
 const R_REMOVE: i32 = 40_000;
@@ -96,6 +100,7 @@ const K_PAGE: i32 = 70_000;
 const K_FOLDER: i32 = 70_001;
 const K_MENU: i32 = 70_002;
 const K_VIEW: i32 = 70_003;
+const K_LIST: i32 = 70_004;
 
 const PLUS: &str = "M12 5v14M5 12h14";
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
@@ -308,12 +313,23 @@ pub struct StartPanel {
     recent_view: bool,
     recent_filter: usize,
     recent_scroll: usize,
-    /// What the query found, where its rows stand and which one Enter opens.
-    groups: Vec<find::Group>,
-    rows: Vec<Rect>,
-    captions: Vec<(f32, String)>,
+    /// The kind the search is kept to (the chips under the field); `None`: everything.
+    scope: Option<query::Kind>,
+    /// What the query found (see `query.rs`), where its items stand in the list and its sections' captions (before the scroll),
+    /// how tall the list is, how far it is scrolled, and which item Enter opens.
+    found: query::Found<results::Thing>,
+    spots: Vec<Rect>,
+    heads: Vec<f32>,
+    list_h: f32,
+    list_scroll: f32,
     files_seen: String,
     sel: usize,
+    /// The query as the other keyboard layout has it, when that is what was found ("еуд": "tel").
+    alt: Option<String>,
+    /// Claude is installed: a chip asks it about the query.
+    claude: bool,
+    /// The switches of the made-up machine that are on (a bit each, see `results::Switch`).
+    demo_on: u8,
     reread_at: u64,
     drag: Option<Drag>,
     toast: Option<Toast>,
@@ -343,6 +359,10 @@ pub struct StartPanel {
     back_w: f32,
     undo_rect: Option<Rect>,
     filter_rects: [Rect; 4],
+    /// The filter chips of the search as they were drawn, and the widths of the top hit's button and of "Show all".
+    pills: Vec<Rect>,
+    go_w: f32,
+    more_w: f32,
 
     walls: Option<Vec<Option<Picture>>>,
     /// How far the row of desktops is scrolled sideways (a screen too narrow for all of them); None: as it opened, with the
@@ -470,6 +490,7 @@ impl StartPanel {
         let data = Data { tabs: Tabs::load(), apps: None, recent: apps::recent(60), user: apps::user(), desks, can_add_desk, on_desk: Rc::new(on_desk) };
         let mut p = Self::with_data(data, side, bar);
         p.term = winrust_common::installed(r"rs-term\rs-term.exe");
+        p.claude = Self::has_claude();
         p
     }
 
@@ -503,11 +524,17 @@ impl StartPanel {
             recent_view: false,
             recent_filter: 0,
             recent_scroll: 0,
-            groups: Vec::new(),
-            rows: Vec::new(),
-            captions: Vec::new(),
+            scope: None,
+            found: query::Found::default(),
+            spots: Vec::new(),
+            heads: Vec::new(),
+            list_h: 0.0,
+            list_scroll: 0.0,
             files_seen: String::new(),
             sel: 0,
+            alt: None,
+            claude: false,
+            demo_on: 0b11, // Bluetooth and Wi-Fi, as the design has them
             reread_at: 0,
             drag: None,
             toast: None,
@@ -531,6 +558,9 @@ impl StartPanel {
             back_w: 96.0,
             undo_rect: None,
             filter_rects: [Rect::new(0.0, 0.0, 0.0, 0.0); 4],
+            pills: Vec::new(),
+            go_w: 92.0,
+            more_w: 64.0,
             walls: None,
             desk_scroll: None,
             desk_walls: false,
@@ -543,6 +573,7 @@ impl StartPanel {
         };
         p.relay();
         p.update();
+        p.claude = p.fixed && p.base.iter().any(|a| a.name == "Claude"); // the made-up machine has it among its apps
         p
     }
 
@@ -670,7 +701,7 @@ impl StartPanel {
 
     /// Shows another tab (`None`: "All apps"): its apps rise in from the first page.
     fn show_tab(&mut self, tab: Option<usize>) {
-        (self.tab, self.page, self.folder, self.grid_t0) = (tab, 0, None, None);
+        (self.tab, self.page, self.folder, self.grid_t0, self.scope) = (tab, 0, None, None, None);
         self.keys.set(false);
         // what was typed belonged to what was shown before: the picker's narrowing must not turn into a search when it closes
         self.query.clear();
@@ -679,8 +710,9 @@ impl StartPanel {
     }
 
     fn set_query(&mut self, q: String) {
+        let began = self.query.trim().is_empty();
         self.query = q;
-        self.sel = 0;
+        (self.sel, self.list_scroll) = (0, 0.0);
         self.folder = None;
         if self.picking.is_some() {
             self.page = 0;
@@ -688,49 +720,13 @@ impl StartPanel {
             return;
         }
         if !self.fixed {
+            if began {
+                crate::quick::refresh(); // the switches among the settings say how they stand
+            }
             apps::find_loose_exes(&self.query);
             find::ask_files(&self.query);
         }
         self.found();
-    }
-
-    /// Lists what the query finds (the search box's own engine) and lays the rows out under the field.
-    fn found(&mut self) {
-        self.rows.clear();
-        self.captions.clear();
-        self.groups.clear();
-        let q = self.query.trim().to_lowercase();
-        if q.is_empty() {
-            return;
-        }
-        let (field, foot) = (self.lay.field(), self.lay.foot());
-        let top = field.y + field.h + 8.0 + 8.0;
-        // the room under the field: four captions, the command's own caption and row, the rows
-        let room = foot.y - 12.0 - 8.0 - top - 5.0 * CAPTION - ROW;
-        let max_rows = ((room / ROW).floor() as usize).clamp(3, 12);
-        (self.groups, self.files_seen) = find::find(&q, max_rows);
-        let mut y = top;
-        for g in &self.groups {
-            self.captions.push((y, g.title.to_string()));
-            y += CAPTION;
-            for _ in &g.rows {
-                self.rows.push(Rect::new(field.x + 8.0, y, field.w - 16.0, ROW));
-                y += ROW;
-            }
-        }
-        // the last row runs what was typed, found or not
-        let title = if self.rows.is_empty() {
-            t!("Ничего не найдено", "Nothing found", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到结果")
-        } else {
-            t!("Команда", "Command", ja: "コマンド", pt: "Comando", zh: "命令")
-        };
-        self.captions.push((y, title.to_string()));
-        self.rows.push(Rect::new(field.x + 8.0, y + CAPTION, field.w - 16.0, ROW));
-        self.sel = self.sel.min(self.rows.len() - 1);
-    }
-
-    fn row(&self, i: usize) -> Option<&find::Row> {
-        self.groups.iter().flat_map(|g| g.rows.iter()).nth(i)
     }
 
     fn say(&mut self, text: String, undo: Option<(usize, tabs::Tab)>) {

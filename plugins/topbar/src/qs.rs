@@ -287,7 +287,7 @@ unsafe fn wifi_join(n: &NetInfo, pass: &str) {
 }
 
 /// Wi-Fi radio on/off (the Wi-Fi tile), software radio of every adapter (first PHY of each).
-unsafe fn wifi_radio(on: bool) {
+pub(crate) unsafe fn wifi_radio(on: bool) {
     crate::quick::set_wifi(on, move || unsafe { wifi_radio_wlan(on) });
 }
 
