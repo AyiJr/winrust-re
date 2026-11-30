@@ -154,7 +154,8 @@ pub enum Cmd {
     Vpn(ext::Vpn),
     CleanTemp,
     EmptyBin,
-    Uninstall(String),
+    /// A program's own uninstaller (with where its entry came from: a per-user one never runs elevated).
+    Uninstall(Box<ext::App>),
     BtPair(String),
     BtUnpair(String),
     BtScan,
@@ -938,5 +939,6 @@ fn main() {
     if let Some(code) = demo::cli(&args) {
         winrust_ui::window::quit(code as u32);
     }
-    app::run(args.first().map_or(0, |a| page_for(a)));
+    // `rust-settings apps <text>`: the Apps page with the text in its search box (the bar's Start menu: "Uninstall" of an app)
+    app::run(args.first().map_or(0, |a| page_for(a)), args.get(1).map_or("", String::as_str));
 }

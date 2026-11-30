@@ -126,52 +126,123 @@ impl StartPanel {
 
     pub(super) fn open_menu(&mut self, of: MenuOf, at: (f32, f32)) {
         let rows = self.menu_of(&of);
-        self.menu = (!rows.is_empty()).then_some(Menu { of, at, rows });
+        self.menu = (!rows.is_empty()).then_some(Menu { of, at, rows, sub: None });
         self.keys.set(false);
     }
 
-    /// The rows of a menu, as the design lists them (the app's keeps what the old Start menu offered: as administrator, the
-    /// file's place, the pin).
+    /// Opens the submenu `s` of the open menu beside its row (the pointer on the row, a click or Enter on it).
+    pub(super) fn open_sub(&mut self, s: SubOf) {
+        let Some(of) = self.menu.as_ref().map(|m| m.of.clone()) else { return };
+        let rows = self.sub_of(&of, s);
+        if let Some(m) = &mut self.menu {
+            m.sub = Some((s, rows));
+        }
+    }
+
+    /// The pointer or the keys came to menu item `id`: its submenu opens, and the one beside another row closes.
+    pub(super) fn hover_menu(&mut self, id: i32) {
+        if id >= MENU_SUB {
+            return;
+        }
+        let Some(m) = &self.menu else { return };
+        match m.rows.get((id - MENU) as usize) {
+            Some(MenuRow::Sub { of, .. }) => {
+                let of = *of;
+                if m.sub.as_ref().map(|s| s.0) != Some(of) {
+                    self.open_sub(of);
+                }
+            }
+            Some(_) => {
+                if let Some(m) = &mut self.menu {
+                    m.sub = None;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The row an id of the menu (or of its submenu) stands for.
+    pub(super) fn menu_row(&self, id: i32) -> Option<&MenuRow> {
+        let m = self.menu.as_ref()?;
+        if id >= MENU_SUB { m.sub.as_ref()?.1.get((id - MENU_SUB) as usize) } else { m.rows.get((id - MENU) as usize) }
+    }
+
+    /// The rows of a submenu of an app's menu, as the design has them.
+    fn sub_of(&self, of: &MenuOf, s: SubOf) -> Vec<MenuRow> {
+        let MenuOf::App(app, _) = of else { return Vec::new() };
+        let item = |icon: &'static str, label: &str, act: Act| MenuRow::Item { icon, label: label.to_string(), act, danger: false, on: false, hint: "" };
+        let mut v = Vec::new();
+        match s {
+            SubOf::Tabs => {
+                for (t, tab) in self.tabs.tabs.iter().enumerate() {
+                    v.push(MenuRow::Item { icon: G_TAG, label: tab.name.clone(), act: Act::ToggleTab(t, app.clone()), danger: false, on: self.tabs.has(t, &key_of(app)), hint: "" });
+                }
+                if !v.is_empty() {
+                    v.push(MenuRow::Rule);
+                }
+                v.push(item(PLUS, t!("Новая вкладка с этим приложением", "New tab with this app", ja: "このアプリで新しいタブ", pt: "Nova aba com este app", zh: "用此应用新建标签页"), Act::NewTabWith(app.clone())));
+            }
+            SubOf::Folders => {
+                for c in &self.cells {
+                    if let Cell::Folder { slot, name, .. } = c {
+                        v.push(item(G_FOLDER, name, Act::MoveToFolder(*slot, app.clone())));
+                    }
+                }
+                if !v.is_empty() {
+                    v.push(MenuRow::Rule);
+                }
+                v.push(item(G_NEW_FOLDER, t!("Новая папка с этим приложением", "New folder with this app", ja: "このアプリで新しいフォルダー", pt: "Nova pasta com este app", zh: "用此应用新建文件夹"), Act::NewFolderWith(app.clone())));
+            }
+        }
+        v
+    }
+
+    /// The rows of a menu, as the design lists them (an app of the grid: Open, two submenus, Uninstall; an app the search found: the
+    /// flat menu with as administrator, the file's place, the pin and the tabs).
     fn menu_of(&self, of: &MenuOf) -> Vec<MenuRow> {
-        let item = |icon: &'static str, label: &str, act: Act| MenuRow::Item { icon, label: label.to_string(), act, danger: false, on: false };
+        let item = |icon: &'static str, label: &str, act: Act| MenuRow::Item { icon, label: label.to_string(), act, danger: false, on: false, hint: "" };
+        let uninstall = |app: &App, r: Removal| MenuRow::Item { icon: G_TRASH, label: t!("Удалить", "Uninstall", ja: "アンインストール", pt: "Desinstalar", zh: "卸载").to_string(), act: Act::Uninstall(app.clone(), r), danger: true, on: false, hint: "" };
         let rename = t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名");
         let open = t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开");
         match of {
+            // an app of the grid: Open, its tabs and folders in submenus, and Uninstall (the design's menu)
             MenuOf::App(app, in_folder) => {
                 let mut v = vec![item(G_OPEN, open, Act::Open(app.clone()))];
-                if !self.fixed && apps::is_file(app) {
+                let n = (0..self.tabs.tabs.len()).filter(|&t| self.tabs.has(t, &key_of(app))).count();
+                v.push(MenuRow::Sub { icon: G_TAG, label: t!("Показывать во вкладках", "Show in tabs", ja: "タブに表示", pt: "Mostrar nas abas", zh: "显示在标签页中").to_string(), note: if n > 0 { n.to_string() } else { String::new() }, of: SubOf::Tabs });
+                match in_folder {
+                    Some(slot) => v.push(item(G_OUT, t!("Убрать из папки", "Remove from folder", ja: "フォルダーから出す", pt: "Remover da pasta", zh: "移出文件夹"), Act::RemoveFromFolder(*slot, app.clone()))),
+                    None => v.push(MenuRow::Sub { icon: G_FOLDER, label: t!("Переместить в папку", "Move to folder", ja: "フォルダーに移動", pt: "Mover para a pasta", zh: "移到文件夹").to_string(), note: String::new(), of: SubOf::Folders }),
+                }
+                // a destructive row stands apart, in the danger colour (as "Delete tab" does)
+                if let Some(r) = (self.removal)(app) {
+                    v.push(MenuRow::Rule);
+                    v.push(uninstall(app, r));
+                }
+                v
+            }
+            // an app the search found: what the old Start menu offered, then the tabs as rows, then Uninstall
+            MenuOf::Hit(app) => {
+                let mut v = vec![MenuRow::Item { icon: G_OPEN, label: open.to_string(), act: Act::Open(app.clone()), danger: false, on: false, hint: "\u{21b5}" }];
+                if apps::is_file(app) {
                     v.push(item(G_SHIELD, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行"), Act::Admin(app.clone())));
                     v.push(item(G_REVEAL, t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置"), Act::Reveal(app.clone())));
                 }
-                if !self.fixed {
-                    let pinned = apps::start_pinned(&key_of(app));
-                    let label = if pinned {
-                        t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除")
-                    } else {
-                        t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单")
-                    };
-                    v.push(item(G_PIN, label, Act::Pin(app.clone())));
-                }
+                let label = if apps::start_pinned(&key_of(app)) {
+                    t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除")
+                } else {
+                    t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单")
+                };
+                v.push(item(G_PIN, label, Act::Pin(app.clone())));
                 if !self.tabs.tabs.is_empty() {
                     v.push(MenuRow::Rule);
                     v.push(MenuRow::Head(t!("Показывать во вкладках", "Show in tabs", ja: "タブに表示", pt: "Mostrar nas abas", zh: "显示在标签页中").to_string()));
-                    for (t, tab) in self.tabs.tabs.iter().enumerate() {
-                        v.push(MenuRow::Item { icon: G_TAG, label: tab.name.clone(), act: Act::ToggleTab(t, app.clone()), danger: false, on: self.tabs.has(t, &key_of(app)) });
-                    }
+                    v.extend(self.sub_of(&MenuOf::App(app.clone(), None), SubOf::Tabs).into_iter().take(self.tabs.tabs.len()));
                 }
-                v.push(MenuRow::Rule);
-                match in_folder {
-                    Some(slot) => v.push(item(G_OUT, t!("Убрать из папки", "Remove from folder", ja: "フォルダーから出す", pt: "Remover da pasta", zh: "移出文件夹"), Act::RemoveFromFolder(*slot, app.clone()))),
-                    None => {
-                        let folders: Vec<(usize, &str)> = self.cells.iter().filter_map(|c| if let Cell::Folder { slot, name, .. } = c { Some((*slot, name.as_str())) } else { None }).take(4).collect();
-                        if !folders.is_empty() {
-                            v.push(MenuRow::Head(t!("Переместить в папку", "Move to folder", ja: "フォルダーに移動", pt: "Mover para a pasta", zh: "移到文件夹").to_string()));
-                            v.extend(folders.into_iter().map(|(slot, name)| item(G_FOLDER, name, Act::MoveToFolder(slot, app.clone()))));
-                        }
-                        v.push(item(G_NEW_FOLDER, t!("Новая папка с этим приложением", "New folder with this app", ja: "このアプリで新しいフォルダー", pt: "Nova pasta com este app", zh: "用此应用新建文件夹"), Act::NewFolderWith(app.clone())));
-                    }
+                if let Some(r) = (self.removal)(app) {
+                    v.push(MenuRow::Rule);
+                    v.push(uninstall(app, r));
                 }
-                v.push(item(PLUS, t!("Новая вкладка с этим приложением", "New tab with this app", ja: "このアプリで新しいタブ", pt: "Nova aba com este app", zh: "用此应用新建标签页"), Act::NewTabWith(app.clone())));
                 v
             }
             MenuOf::Folder(slot) => vec![
@@ -192,7 +263,7 @@ impl StartPanel {
                     v.push(item(G_RIGHT, t!("Сдвинуть вправо", "Move right", ja: "右へ移動", pt: "Mover para a direita", zh: "右移"), Act::MoveTab(*t, 1)));
                 }
                 v.push(MenuRow::Rule);
-                v.push(MenuRow::Item { icon: G_TRASH, label: t!("Удалить вкладку", "Delete tab", ja: "タブを削除", pt: "Excluir aba", zh: "删除标签页").to_string(), act: Act::DeleteTab(*t), danger: true, on: false });
+                v.push(MenuRow::Item { icon: G_TRASH, label: t!("Удалить вкладку", "Delete tab", ja: "タブを削除", pt: "Excluir aba", zh: "删除标签页").to_string(), act: Act::DeleteTab(*t), danger: true, on: false, hint: "" });
                 v
             }
             MenuOf::Tabs => vec![item(PLUS, t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova aba", zh: "新建标签页"), Act::NewTab)],
@@ -220,8 +291,18 @@ impl StartPanel {
                 cx.close_then(move || on(DeskPick::MainWallpaper(i)));
             }
             Act::Open(app) => self.launch(app, cx),
+            Act::Admin(_) | Act::Reveal(_) | Act::Pin(_) if self.fixed => cx.close(),
             Act::Admin(app) => cx.close_then(move || apps::launch_admin(&app)),
             Act::Reveal(app) => cx.close_then(move || apps::reveal(&app)),
+            Act::Uninstall(..) if self.fixed => cx.close(),
+            Act::Uninstall(app, Removal::Store(family)) => cx.close_then(move || {
+                // SAFETY: on the bar's thread, which opens its panels.
+                unsafe { crate::remove_confirm(app.name, family) }
+            }),
+            Act::Uninstall(app, Removal::Desktop(target)) => cx.close_then(move || {
+                // the registry is read on a thread: the menu is gone, the uninstaller (or Settings) comes up in a moment
+                std::thread::spawn(move || crate::uninstall::uninstall_desktop(&app.name, &target));
+            }),
             Act::Pin(app) => {
                 apps::start_toggle(&key_of(&app));
                 self.update();
@@ -230,7 +311,11 @@ impl StartPanel {
                 self.tabs.toggle_app(t, &key_of(&app));
                 self.fill();
                 if let Some(m) = menu {
+                    let sub = m.sub.map(|s| s.0);
                     self.open_menu(m.of, m.at);
+                    if let Some(s) = sub {
+                        self.open_sub(s);
+                    }
                 }
             }
             Act::MoveToFolder(slot, app) => {

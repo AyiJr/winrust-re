@@ -287,6 +287,15 @@ impl Settings {
         s
     }
 
+    /// Starts with `q` in the Apps (or Default apps) page's own search box, as when it was typed there.
+    pub fn search_apps(&mut self, q: &str) {
+        if q.trim().is_empty() || ![crate::APPS_PAGE, crate::DEFAULTS_PAGE].contains(&self.page) {
+            return;
+        }
+        self.aq.set_text(q);
+        self.edited_apps_text();
+    }
+
     /// Reads the page on show again.
     fn read_page(&mut self) {
         self.pg = page(self.page);
@@ -515,9 +524,9 @@ impl Settings {
         let o = os();
         match cmd {
             // destructive ones need a second click on the same row
-            Cmd::Uninstall(c) => {
+            Cmd::Uninstall(p) => {
                 if self.once_more(key) {
-                    let m = if o.uninstall(&c) { tf!("Запущено удаление «{}»", "Uninstalling \"{}\"", ja: "「{}」をアンインストールしています", pt: "Desinstalando \"{}\"", zh: "正在卸载“{}”", label) } else { tf!("Не удалось запустить удаление «{}»", "Could not start uninstalling \"{}\"", ja: "「{}」のアンインストールを開始できませんでした", pt: "Não foi possível iniciar a desinstalação de \"{}\"", zh: "无法开始卸载“{}”", label) };
+                    let m = if o.uninstall(&p) { tf!("Запущено удаление «{}»", "Uninstalling \"{}\"", ja: "「{}」をアンインストールしています", pt: "Desinstalando \"{}\"", zh: "正在卸载“{}”", label) } else { tf!("Не удалось запустить удаление «{}»", "Could not start uninstalling \"{}\"", ja: "「{}」のアンインストールを開始できませんでした", pt: "Não foi possível iniciar a desinstalação de \"{}\"", zh: "无法开始卸载“{}”", label) };
                     self.say(m, cx);
                 }
             }
@@ -1012,12 +1021,16 @@ impl Settings {
 
     /// The Apps page's own search box changed: the list is built again with it.
     fn edited_apps(&mut self, cx: &mut Cx) {
+        self.edited_apps_text();
+        cx.invalidate();
+    }
+
+    fn edited_apps_text(&mut self) {
         crate::set_app_query(&self.aq.text);
         more::set_ext_query(&self.aq.text);
         self.armed = None;
         self.scroll = Scroll::default();
         self.read_page();
-        cx.invalidate();
     }
 
     /// The first hit's line, as Enter in the search box opens it.
@@ -1097,9 +1110,10 @@ pub fn options() -> Options {
 }
 
 /// A normal start: the real system, on page `start`.
-pub fn run(start: usize) {
+pub fn run(start: usize, query: &str) {
     os().init();
-    let app = Settings::new(start);
+    let mut app = Settings::new(start);
+    app.search_apps(query);
     let code = run_window(Box::new(app), options());
     quit(code as u32);
 }

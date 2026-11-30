@@ -78,6 +78,8 @@ pub enum Id {
     Jump,
     Preview,
     Power,
+    /// The confirmation of removing an app (the Start launcher's menu).
+    Remove,
     /// Task view: the whole screen under a scrim, the desktops and the windows.
     Task,
     /// The Alt+Tab switcher.

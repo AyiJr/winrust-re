@@ -26,6 +26,7 @@ use super::search_panel as find;
 use super::taskview::{self, Desk};
 use crate::apps::{self, App, Recent};
 use crate::tabs::{self, Item, NAME_MAX, Onto, Tabs};
+use crate::uninstall::Removal;
 
 mod content;
 mod draw;
@@ -87,6 +88,7 @@ const F_TITLE: i32 = 50_901;
 const F_DIM: i32 = 50_902;
 const F_BOX: i32 = 50_903;
 const MENU: i32 = 60_000; // + row
+const MENU_SUB: i32 = 60_450; // + row of the submenu; the rows of the menu itself are MENU + row below it
 const MENU_DIM: i32 = 60_900;
 const UNDO: i32 = 61_000;
 /// The veil itself: a click on it closes the launcher.
@@ -210,6 +212,8 @@ enum Act {
     Admin(App),
     Reveal(App),
     Pin(App),
+    /// "Uninstall": the app and what removing it means (see `crate::uninstall`).
+    Uninstall(App, Removal),
     ToggleTab(usize, App),
     MoveToFolder(usize, App),
     NewFolderWith(App),
@@ -228,15 +232,27 @@ enum Act {
 }
 
 enum MenuRow {
-    Item { icon: &'static str, label: String, act: Act, danger: bool, on: bool },
+    /// `hint`: the key that does it from the keyboard, drawn as a cap at the row's end ("" = none).
+    Item { icon: &'static str, label: String, act: Act, danger: bool, on: bool, hint: &'static str },
+    /// A row that opens a submenu beside the menu (a chevron at its end, `note` before it: how many tabs the app is in).
+    Sub { icon: &'static str, label: String, note: String, of: SubOf },
     Rule,
     Head(String),
+}
+
+/// The submenus of an app's menu in the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubOf {
+    /// "Show in tabs": the tabs with a tick each, and "New tab with this app".
+    Tabs,
+    /// "Move to folder": the folders, and "New folder with this app".
+    Folders,
 }
 
 impl MenuRow {
     fn height(&self) -> f32 {
         match self {
-            Self::Item { .. } => 36.0,
+            Self::Item { .. } | Self::Sub { .. } => 36.0,
             Self::Rule => 11.0,
             Self::Head(_) => 27.0,
         }
@@ -247,6 +263,8 @@ impl MenuRow {
 #[derive(Clone)]
 enum MenuOf {
     App(App, Option<usize>),
+    /// An app found by the search box: the flat menu of the search (as administrator, the file's place, the pin, the tabs).
+    Hit(App),
     Folder(usize),
     Tab(usize),
     Tabs,
@@ -259,6 +277,8 @@ struct Menu {
     /// Where the pointer was.
     at: (f32, f32),
     rows: Vec<MenuRow>,
+    /// The submenu that is open beside it, and its rows.
+    sub: Option<(SubOf, Vec<MenuRow>)>,
 }
 
 struct Toast {
@@ -287,6 +307,8 @@ pub struct StartPanel {
     on_desk: Rc<dyn Fn(DeskPick)>,
     /// `rs-term.exe`, when it is installed: a recent folder can be opened in it.
     term: Option<std::path::PathBuf>,
+    /// Whether an app's menu offers "Uninstall", and for what kind of app: the machine's answer, or none (the made-up data).
+    removal: fn(&App) -> Option<Removal>,
 
     query: String,
     /// The field has been used: it shows its focus ring and caret.
@@ -470,6 +492,7 @@ impl StartPanel {
         let data = Data { tabs: Tabs::load(), apps: None, recent: apps::recent(60), user: apps::user(), desks, can_add_desk, on_desk: Rc::new(on_desk) };
         let mut p = Self::with_data(data, side, bar);
         p.term = winrust_common::installed(r"rs-term\rs-term.exe");
+        p.removal = crate::uninstall::removal;
         p
     }
 
@@ -489,6 +512,7 @@ impl StartPanel {
             can_add_desk: data.can_add_desk,
             on_desk: data.on_desk,
             term: None,
+            removal: |_| None,
             query: String::new(),
             focus: false,
             all: false,
