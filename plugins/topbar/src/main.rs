@@ -485,6 +485,7 @@ unsafe fn force_fg(hw: HWND) {
 /// Windows' own Alt+Tab makes: it activates and restores in one step. Restoring first and activating after made a fullscreen
 /// game get the foreground, lose it to the previous window and get it again; it then gave up on fullscreen (stayed black) (#197).
 pub(crate) unsafe fn bring(w: HWND) {
+    let request = new_request(w);
     if IsIconic(w) != 0 {
         SwitchToThisWindow(w, 1);
         if GetForegroundWindow() == w {
@@ -496,25 +497,85 @@ pub(crate) unsafe fn bring(w: HWND) {
         // SwitchToThisWindow only posts the restore to the window's thread: a restore of our own sent now arrives next to it, and
         // whichever comes second finds the window already back, and restores a maximized one once more, to its normal size
         // (the Claude app came back small). So it is asked for only when the window is still minimized after a while.
+        let mut pid = 0;
+        let tid = GetWindowThreadProcessId(w, &mut pid);
         let w = w as isize;
         std::thread::spawn(move || unsafe {
-            let w = w as HWND;
-            for _ in 0..RESTORE_WAIT_MS / 100 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                if IsIconic(w) == 0 {
-                    return;
+            let h = w as HWND;
+            let mut waited = 0;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(RESTORE_POLL_MS as u64));
+                waited += RESTORE_POLL_MS;
+                let (mut p2, mut t2) = (0, 0);
+                if IsWindow(h) != 0 {
+                    t2 = GetWindowThreadProcessId(h, &mut p2);
+                }
+                let mut p: WINDOWPLACEMENT = zeroed();
+                p.length = size_of::<WINDOWPLACEMENT>() as u32;
+                GetWindowPlacement(h, &mut p);
+                match restore_look(waited, (p2, t2) == (pid, tid), is_current_request(w, request), IsIconic(h) != 0, p.flags) {
+                    Look::Wait => {}
+                    Look::Stop => break,
+                    Look::Restore(cmd) => {
+                        ShowWindowAsync(h, cmd); // async: a busy app is restored when it can
+                        break;
+                    }
                 }
             }
-            let mut p: WINDOWPLACEMENT = zeroed();
-            p.length = size_of::<WINDOWPLACEMENT>() as u32;
-            GetWindowPlacement(w, &mut p);
-            ShowWindowAsync(w, restore_cmd(p.flags)); // async: a busy app is restored when it can
+            end_request(w, request);
         });
     }
 }
 
-/// How long a window gets to come back from `SwitchToThisWindow` before `bring` asks again.
+/// How long a window gets to come back from `SwitchToThisWindow` before `bring` asks again, and how often it is looked at.
 const RESTORE_WAIT_MS: u32 = 2000;
+const RESTORE_POLL_MS: u32 = 50;
+
+/// The latest `bring` (or minimize by the bar) per window: a delayed restore that is no longer it does nothing.
+static REQUESTS: std::sync::Mutex<Vec<(isize, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn requests() -> std::sync::MutexGuard<'static, Vec<(isize, u64)>> {
+    REQUESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A request for `w` that makes every earlier one obsolete.
+pub(crate) fn new_request(w: HWND) -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Relaxed);
+    let mut r = requests();
+    r.retain(|x| x.0 != w as isize);
+    r.push((w as isize, n));
+    n
+}
+
+fn is_current_request(w: isize, n: u64) -> bool {
+    requests().contains(&(w, n))
+}
+
+fn end_request(w: isize, n: u64) {
+    requests().retain(|x| *x != (w, n));
+}
+
+#[derive(Debug, PartialEq)]
+enum Look {
+    Wait,
+    Stop,
+    Restore(i32),
+}
+
+/// What the delayed restore of `bring` does at one look at the window, `waited` ms after the click: it stops as soon as the
+/// window is not minimized (the restore worked, and a window minimized again since is the user's doing), is not the window it
+/// was (its handle was reused) or a newer request came for it; otherwise it waits, and asks for the restore after
+/// `RESTORE_WAIT_MS`, as what the window was.
+fn restore_look(waited: u32, same_window: bool, current: bool, minimized: bool, placement_flags: u32) -> Look {
+    if !same_window || !current || !minimized {
+        Look::Stop
+    } else if waited < RESTORE_WAIT_MS {
+        Look::Wait
+    } else {
+        Look::Restore(restore_cmd(placement_flags))
+    }
+}
 
 /// The show command that brings a minimized window back to what it was (`SW_RESTORE` is not that when it arrives after the
 /// window came back: it restores a maximized one to its normal size). A window that was maximized when it was minimized
@@ -807,6 +868,30 @@ fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_delayed_restore_acts_only_on_the_same_window_still_minimized_after_two_seconds() {
+        use super::{Look, RESTORE_WAIT_MS as T, restore_look as look};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WPF_RESTORETOMAXIMIZED};
+        assert_eq!(look(50, true, true, true, 0), Look::Wait);
+        assert_eq!(look(T - 50, true, true, true, 0), Look::Wait);
+        assert_eq!(look(T, true, true, true, 0), Look::Restore(SW_SHOWNORMAL));
+        assert_eq!(look(T, true, true, true, WPF_RESTORETOMAXIMIZED), Look::Restore(SW_SHOWMAXIMIZED));
+        assert_eq!(look(100, true, true, false, 0), Look::Stop, "the first restore worked");
+        assert_eq!(look(T, true, true, false, WPF_RESTORETOMAXIMIZED), Look::Stop, "minimized again by the user: left alone");
+        assert_eq!(look(T, false, true, true, 0), Look::Stop, "the handle belongs to another window now");
+        assert_eq!(look(T, true, false, true, 0), Look::Stop, "a newer bring or minimize for the window");
+    }
+
+    #[test]
+    fn a_newer_request_for_a_window_ends_the_older_one() {
+        let w = 0x7777_0001 as super::HWND;
+        let (a, b) = (super::new_request(w), super::new_request(w));
+        assert!(!super::is_current_request(w as isize, a) && super::is_current_request(w as isize, b));
+        super::end_request(w as isize, b);
+        assert!(!super::is_current_request(w as isize, b));
+        assert!(super::is_current_request(w as isize, super::new_request(w)), "another window's requests are its own");
+    }
+
     #[test]
     fn a_minimized_window_comes_back_as_it_was() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WPF_RESTORETOMAXIMIZED, WPF_SETMINPOSITION};

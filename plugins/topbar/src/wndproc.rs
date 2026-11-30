@@ -15,6 +15,7 @@ unsafe fn win_num(n: usize) {
     let i = wins.iter().position(|&w| w == GetForegroundWindow());
     let w = i.map_or(wins[0], |i| wins[(i + 1) % wins.len()]);
     if wins.len() == 1 && i.is_some() {
+        new_request(w); // a delayed restore of this window must not undo the minimize
         ShowWindow(w, SW_MINIMIZE);
     } else {
         bring(w);
@@ -89,6 +90,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
                     let fg = GetForegroundWindow();
                     if wins.contains(&fg) && IsIconic(fg) == 0 {
+                        new_request(fg);
                         ShowWindow(fg, SW_MINIMIZE);
                     } else {
                         bring(w);
