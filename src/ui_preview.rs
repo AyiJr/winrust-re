@@ -5,11 +5,14 @@
 //! ```text
 //! cargo run --release --example installer-ui -- --render out.png state=choose [light] [scale=1.5]
 //! cargo run --release --example installer-ui -- --render-all <dir>            every state, dark and light, scale 1 and 1.5
+//! cargo run --release --example installer-ui -- --render-previews <dir>       every row's preview, dark and light, in the design's
+//!                                                                             window and maximized on 1920 x 1080 and 2560 x 1440;
+//!                                                                             one row also at the smallest window and at 150 %
 //! cargo run --release --example installer-ui -- --bench [open|hover|glide|resize|rest|all]
 //! cargo run --release --example installer-ui -- --selftest window | memory
 //! ```
 //! States: choose, installing, done (each also as -ru, -ja, -pt, -zh), p-explorer, p-term, p-keys, p-tree, p-purge, sel-rec, sel-all,
-//! sel-none, installed, confirm, remove-all, failed, newer. The stage is the mockup's 1080 x 720.
+//! sel-none, installed, confirm, remove-all, failed, newer, p-<row id> (any row's preview). The stage is the mockup's 1080 x 720.
 
 #[path = "selection.rs"]
 #[allow(dead_code)] // the command line's name lookup
@@ -62,9 +65,37 @@ fn main() {
         // raises 0x87A, which became the exit code (2170) although every picture was drawn
         winrust_ui::window::quit(failed);
     }
+    if let Some(i) = args.iter().position(|a| a == "--render-previews") {
+        let Some(dir) = args.get(i + 1) else { std::process::exit(2) };
+        // SAFETY: COM for WIC on this thread, once.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let _ = std::fs::create_dir_all(dir);
+        let (mut n, mut failed) = (0u32, 0u32);
+        let mut shoot = |id: &str, size: &str, o: Opts| {
+            for (theme, light) in [("dark", false), ("light", true)] {
+                style::set_light(light);
+                n += 1;
+                failed += u32::from(!render_with(demo(&format!("p-{id}")), &o, &format!("{dir}/{id}-{size}-{theme}.png")));
+            }
+        };
+        for row in &ui::catalog::ROWS {
+            shoot(row.id, "design", Opts { w: 1080.0, h: 720.0, ..Opts::default() });
+            shoot(row.id, "1920x1080", Opts { w: 1920.0, h: 1080.0, max: true, ..Opts::default() });
+            shoot(row.id, "2560x1440", Opts { w: 2560.0, h: 1440.0, max: true, ..Opts::default() });
+        }
+        // the smallest window, and 150 %: the design's window, and the two screens maximized (their pixels, so fewer DIPs)
+        for id in ["disk", "purge"] {
+            shoot(id, "min", Opts { w: 860.0, h: 560.0, max: true, ..Opts::default() });
+            shoot(id, "design-x1.5", Opts { w: 1080.0, h: 720.0, scale: 1.5, ..Opts::default() });
+            shoot(id, "1920x1080-x1.5", Opts { w: 1280.0, h: 720.0, scale: 1.5, max: true, ..Opts::default() });
+            shoot(id, "2560x1440-x1.5", Opts { w: 2560.0 / 1.5, h: 960.0, scale: 1.5, max: true, ..Opts::default() });
+        }
+        println!("{n} pictures, {failed} failed");
+        winrust_ui::window::quit(failed);
+    }
     if let Some(code) = winrust_ui::render::cli(&args, demo, &states::STATES) {
         winrust_ui::window::quit(code as u32);
     }
-    eprintln!("installer-ui --render <png> state=<name> [light] [scale=1.5] | --render-all <dir> | --bench [..] | --selftest window|memory");
+    eprintln!("installer-ui --render <png> state=<name> [light] [scale=1.5] | --render-all <dir> | --render-previews <dir> | --bench [..] | --selftest window|memory");
     std::process::exit(2);
 }

@@ -91,7 +91,7 @@ pub struct Installer {
     hwnd: Arc<AtomicIsize>,
     pub newer: Arc<Mutex<Option<String>>>,
     pub(super) scroll: Scroll,
-    pub(super) pics: HashMap<(Shot, bool), Option<Picture>>,
+    pub(super) pics: HashMap<Shot, Option<Picture>>,
     /// The preview (and the text under it) comes in: a new one starts its animation.
     pub shots: u32,
     pub shot_fresh: bool,
@@ -564,12 +564,11 @@ impl Installer {
     }
 
     /// The picture of a preview, on the GPU (made when it is first looked at, and again after a lost device).
-    pub(super) fn picture(&mut self, c: &mut Canvas<'_>, shot: Shot, light: bool) -> Option<&Picture> {
-        let key = (shot, light && shot == Shot::Keys);
+    pub(super) fn picture(&mut self, c: &mut Canvas<'_>, key: Shot) -> Option<&Picture> {
         if self.pics.get(&key).and_then(Option::as_ref).is_some_and(|p| c.picture_stale(p)) {
             self.pics.remove(&key);
         }
-        self.pics.entry(key).or_insert_with(|| preview::decode(shot.png(key.1)).and_then(|d| c.pixels(&d.px, d.w as i32, d.h as i32))).as_ref()
+        self.pics.entry(key).or_insert_with(|| key.png().and_then(preview::decode).and_then(|d| c.pixels(&d.px, d.w as i32, d.h as i32))).as_ref()
     }
 
     /// Rows in a run, by row: how far each one is.

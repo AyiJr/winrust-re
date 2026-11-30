@@ -547,9 +547,15 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     bar.frame(&view, &lit);
     let p = bar.frame(&view, &barui::Live { now: 110_000, ..lit });
 
-    // a backdrop with something to blur: a dark desktop with a few lit windows
+    // a backdrop with something to blur: a dark desktop with a few lit windows, or with `wall=dusk|sea|hills|main` one of the
+    // demo's own pictures and no windows (the installer's preview of the desktop)
+    let wall = args.iter().find_map(|a| a.strip_prefix("wall="));
     let mut canvas: Vec<u32> = (0..sw * sh)
         .map(|i| {
+            if let Some(name) = wall {
+                let (r, g, b) = crate::desks_demo::picture_at(name, (i % sw) as f32 / sw as f32, (i / sw) as f32 / sh as f32);
+                return 0xff00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+            }
             let (x, y) = ((i % sw) as f32 / scale, (i / sw) as f32 / scale);
             let mut c = [5.0, 7.0, 12.0];
             let mut lit = |x0: f32, y0: f32, w: f32, h: f32, col: [f32; 3]| {
@@ -599,7 +605,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         let (x0, y0, x1, y1) = (b.0 - m, b.1 - m, b.0 + b.2 + m, b.1 + b.3 + m);
         (x0.min(anchor.bar.0).max(0), y0.min(anchor.bar.1).max(0), x1.max(anchor.bar.2).min(sw), y1.max(anchor.bar.3).min(sh))
     };
-    let whole = what == "search";
+    let whole = what == "search" || args.iter().any(|a| a == "whole"); // `whole`: the screen, not the panel with a margin (the installer's previews)
     let crop = if what == "toast" {
         let mut toast = ui::toast::Toast::new(scale, (sw, sh));
         toast.show(&mut gfx, text, side, (p.rest.0, p.rest.1, p.rest.0 + p.rest.2, p.rest.1 + p.rest.3), 0);

@@ -10,14 +10,16 @@ use winrust_ui::widgets::look::{T1, T2, T3};
 use winrust_ui::widgets::scroll;
 
 use super::app::{ID_BACK, ID_CANCEL, ID_GROUP, ID_INSTALL, ID_LANG, ID_LIST, ID_NEWER, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SIGN_OUT, ID_UPDATE, Installer, LANGS, Phase, Run};
-use super::catalog::{FOLDER_BACK, FOLDER_FRONT, PULSE_BOX, PULSE_LINE, ROWS, Tile};
+use super::catalog::{FOLDER_BACK, FOLDER_FRONT, ListCard, PIC_H, PIC_W, PULSE_BOX, PULSE_LINE, ROWS, Tile};
 use super::look;
 use super::text::pick;
 
 pub const TITLE_H: f32 = 56.0;
 pub const FOOT_H: f32 = 68.0;
 pub const LIST_W: f32 = 430.0;
-const CARD_H: f32 = 322.0;
+/// The pane's column (the card and the text under it) in a window larger than the design's: it stops growing here and stands in
+/// the middle. The card inside keeps the pictures' shape and is never larger than their pixels.
+const COL_MAX: f32 = 960.0;
 
 // the keys of the tweens an item does not own
 const K_CARD: i32 = 9001; // and the next
@@ -73,6 +75,30 @@ fn button(c: &mut Canvas<'_>, f: &mut Frame<'_>, id: Id, r: Rect, label: &str, w
         c.text(label, r, Font::new(13.0, weight), fg, Align::Center);
     });
     focus_ring(c, r, 10.0, hot);
+}
+
+/// How wide the preview card is (DIPs) in a column `col_w` wide with `room_h` left for it, at the window's `scale`: as wide as the
+/// column, but with the pictures' shape inside the room, and never more than the pictures' own pixels.
+fn card_width(col_w: f32, room_h: f32, scale: f32) -> f32 {
+    col_w.min(PIC_W / scale).min(room_h * PIC_W / PIC_H).floor()
+}
+
+/// The card of a module with no window (the mockup's `isList`): a glow and a plate of six lines, dark in both modes like the
+/// pictures, and scaled with the card like them (the mockup's card is 518 wide).
+fn list_card(c: &mut Canvas<'_>, card: Rect, list: &ListCard, lang: usize) {
+    c.fill(card, 14.0, look::rgb(0x10_1218));
+    c.radial(card, 14.0, (card.x + card.w * 0.7, card.y), (card.w * 1.2, card.h * 0.9), look::rgb(list.glow), 1.0);
+    c.transformed(card.cx(), card.cy(), card.w / 518.0, 0.0, 0.0, |c| {
+        let plate = Rect::new(card.cx() - 165.0, card.cy() - 124.0, 330.0, 248.0);
+        c.shadow(plate, 14.0, 20.0, 50.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
+        c.fill(plate, 14.0, look::rgb(0x14_151b).alpha(0.86)); // not `css`: that follows the mode
+        c.ring(plate.inset(-1.0), 15.0, 1.0, Rgba::pure_white(0.08));
+        for (i, row) in list.rows.iter().enumerate() {
+            let line = Rect::new(plate.x + 18.0, plate.y + 10.0 + 38.0 * i as f32, plate.w - 36.0, 38.0);
+            c.text_fit(row[lang], Rect::new(line.x, line.y, line.w - 90.0, line.h), Font::new(12.5, 400), Rgba::pure_white(0.93), Align::Start);
+            c.text(list.value[lang], line, Font::new(12.0, 400).tabular(), look::rgb(list.ink), Align::End);
+        }
+    });
 }
 
 impl Installer {
@@ -347,15 +373,22 @@ impl Installer {
         if self.phase == Phase::Done {
             return self.draw_done(c, f, r);
         }
-        // the picture gives way when the text under it needs more (a narrow window, a long translation, a small screen)
-        let w = (r.w - 52.0).max(100.0);
-        let lines = c.lines(pick(self.lang, &ROWS[self.peek].long), Font::new(13.0, 400), w.min(520.0));
+        // The column is as wide as the pane up to COL_MAX. The card in it has the pictures' shape, whole and never blown up past
+        // their pixels, and gives way to the text under it (a narrow window, a long translation, a small screen): to the longest
+        // text of the list, so that the card is the same for every row.
+        let col_w = (r.w - 52.0).clamp(100.0, COL_MAX);
+        let lines = ROWS.iter().map(|row| c.lines(pick(self.lang, &row.long), Font::new(13.0, 400), col_w.min(520.0))).max().unwrap_or(1);
         let need = 23.0 + 10.0 + lines as f32 * 20.15 + 12.0 + 32.0;
-        let card_h = (r.h - 22.0 - 20.0 - need - 14.0).clamp(200.0, CARD_H);
-        let card = Rect::new(r.x + 26.0, r.y + 22.0, w, card_h);
+        let room_h = (r.h - 22.0 - 20.0 - need - 14.0).max(120.0);
+        let card_w = card_width(col_w, room_h, c.scale());
+        let card_h = (card_w * PIC_H / PIC_W).round();
+        // the text is as wide as the card, unless a low window made the card small
+        let text_w = card_w.max(col_w.min(378.0));
+        let top = (r.y + (r.h - card_h - 20.0 - need) / 2.0).round().max(r.y + 22.0);
+        let card = Rect::new((r.x + (r.w - card_w) / 2.0).round(), top, card_w, card_h);
         let fresh = std::mem::take(&mut self.shot_fresh);
         self.draw_card(c, f, card, fresh);
-        self.draw_text_block(c, f, Rect::new(card.x, card.y + card_h + 20.0, card.w, need), fresh);
+        self.draw_text_block(c, f, Rect::new((r.x + (r.w - text_w) / 2.0).round(), card.y + card_h + 20.0, text_w, need), fresh);
     }
 
     fn draw_card(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, card: Rect, fresh: bool) {
@@ -363,9 +396,8 @@ impl Installer {
         let key = K_CARD + (self.shots % 2) as i32;
         let e = play(f, key, fresh, 380, 0, SPRING);
         let (op, dy, k) = (e, 8.0 * (1.0 - e), 0.985 + 0.015 * e);
-        let light = self.drawn_light;
         let xf = Xf { cx: card.cx(), cy: card.cy(), k, dx: 0.0, dy };
-        let s = c.scale();
+        let lang = self.lang;
         let (busy, prog) = (self.phase == Phase::Busy, self.progress());
         let now_step = self.now_step();
         let rolling = self.rolling_back();
@@ -374,7 +406,7 @@ impl Installer {
         let bar_to = if rolling { 0.0 } else { prog.2 };
         let fill = f.tween(K_BAR, 0, bar_to, 500, SPRING);
         let sweep = (f.now % 1400) as f32 / 1400.0;
-        let pic = self.picture(c, row.shot, light);
+        let pic = self.picture(c, row.shot);
         c.faded(op, |c| {
             c.transformed(card.cx(), card.cy(), k, 0.0, dy, |c| {
                 // the card is opaque once it has come in: its shadow shows only outside it, with no cut-out
@@ -388,11 +420,12 @@ impl Installer {
                 c.transformed(card.cx(), card.cy(), k, 0.0, dy, |c| {
                     c.fill(card, 14.0, look::CARD);
                     if let Some(p) = pic {
-                        let (iw, ih) = (p.w * s, p.h * s);
-                        let m = (card.w / iw).max(card.h / ih);
-                        let (dw, dh) = (iw * m, ih * m);
-                        let dst = Rect::new(card.x + (card.w - dw) / 2.0, card.y + (card.h - dh) * row.shot.pos_y(), dw, dh);
-                        c.picture_in(p, dst, 0.0, 1.0, Sample::Smooth);
+                        // the whole picture, in the middle (the card has its shape, so it fills the card)
+                        let m = (card.w / p.w).min(card.h / p.h);
+                        let (dw, dh) = (p.w * m, p.h * m);
+                        c.picture_in(p, Rect::new(card.x + (card.w - dw) / 2.0, card.y + (card.h - dh) / 2.0, dw, dh), 0.0, 1.0, Sample::Smooth);
+                    } else if let Some(list) = row.shot.list() {
+                        list_card(c, card, list, lang as usize);
                     }
                     if busy {
                         // the job's line over the bottom of the picture
@@ -646,5 +679,18 @@ impl Puts {
         let b = Rect::new(self.right - bw, self.y, bw, 38.0);
         self.right -= bw + 10.0;
         button(c, f, id, b, label, weight, bg, fg, lift, enabled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_is_the_designs_at_its_size_and_never_larger_than_the_picture() {
+        assert_eq!(card_width(518.0, 322.5, 1.0), 518.0, "the design's window: 518 x 322");
+        assert_eq!(card_width(COL_MAX, 2000.0, 1.0), COL_MAX, "a large window: the column's limit");
+        assert_eq!(card_width(COL_MAX, 2000.0, 1.5), (PIC_W / 1.5).floor(), "150 %: one picture pixel per screen pixel at most");
+        assert_eq!(card_width(518.0, 200.0, 1.0), (200.0 * PIC_W / PIC_H).floor(), "a low window: the picture's shape, whole");
     }
 }
