@@ -189,7 +189,11 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
     }
     if msg != 0 && msg == LEND_MSG.get() {
-        taskman_sync(BAR.load(Relaxed) as HWND); // let go of the taskman role before the lent Explorer starts
+        if wp == winrust_common::settings::EXPLORER_STARTING {
+            taskman_explorer_starting(BAR.load(Relaxed) as HWND);
+        } else {
+            taskman_sync(BAR.load(Relaxed) as HWND);
+        }
         return 1;
     }
     if msg != 0 && msg == TB_MSG.get() {

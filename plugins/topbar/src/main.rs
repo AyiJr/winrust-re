@@ -593,6 +593,14 @@ fn run() {
                 set_work_area(RECT { left: m.rect.0, top: m.rect.1, right: m.rect.2, bottom: m.rect.3 }, m.id); // a killed bar's reserved strips, on every monitor
             }
             announce(); // a killed bar took its tray icons with it; apps re-register with explorer
+            // the bar is going for good and none is running: an Explorer that could not become the taskbar is started again
+            if desks_safe::shows_hidden(&std::env::args().collect::<Vec<_>>())
+                && FindWindowW(wide("topbar").as_ptr(), null()).is_null()
+                && let Err(e) = winrust_common::proc::repair_shell_explorer()
+            {
+                eprintln!("Could not repair shell Explorer: {e}");
+                quit(1);
+            }
             return;
         }
         // the renderers draw dark unless `light` is among the arguments: the registry's choice is the live bar's, not theirs
