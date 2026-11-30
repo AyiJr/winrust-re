@@ -67,23 +67,60 @@ pub(crate) unsafe fn show_taskbar(state: usize) {
     }
 }
 
-/// The "taskman" window is what Explorer's taskbar is to Windows. Without Explorer nobody holds it, Windows treats minimized windows
-/// as loose icons and leaves them as caption stubs on the desktop; holding it (`bar`) makes them hide properly and gets us
-/// HSHELL_GETMINRECT. Explorer must have it whenever it runs as the shell: one lent for a Windows Settings page
-/// (common::settings) that could not take it started without its shell services, and the Settings window stayed cloaked by the
-/// shell (DWM_CLOAKED_SHELL), never on screen. So the bar holds it only while there is no Explorer taskbar and nothing is lent,
-/// lets go as soon as either appears, and takes it back once Explorer is gone (its window, and with it the role, goes away).
+// The "taskman" window is what Explorer's taskbar is to Windows. Without Explorer nobody holds it, Windows treats minimized windows
+// as loose icons and leaves them as caption stubs on the desktop; holding it (`bar`) makes them hide properly and gets us
+// HSHELL_GETMINRECT. Explorer must have it whenever it runs as the shell: one lent for a Windows Settings page
+// (common::settings) that could not take it started without its shell services, and the Settings window stayed cloaked by the
+// shell (DWM_CLOAKED_SHELL), never on screen. So the bar holds it only while there is no Explorer taskbar and nothing is lent,
+// lets go as soon as either appears, and takes it back once Explorer is gone (its window, and with it the role, goes away).
+thread_local! {
+    static TASKMAN_HOLD: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn taskman_blocked(now: std::time::Instant, deadline: Option<std::time::Instant>, explorer: bool) -> bool {
+    explorer || deadline.is_some_and(|d| now < d)
+}
+
+#[derive(Debug, PartialEq)]
+enum TaskmanAction { Release, Take, None }
+
+fn taskman_action(blocked: bool, owned: bool, vacant: bool, bar_exists: bool) -> TaskmanAction {
+    if blocked && owned { TaskmanAction::Release }
+    else if !blocked && vacant && bar_exists { TaskmanAction::Take }
+    else { TaskmanAction::None }
+}
+
+pub(crate) unsafe fn taskman_explorer_starting(bar: HWND) {
+    TASKMAN_HOLD.set(Some(std::time::Instant::now() + std::time::Duration::from_secs(30)));
+    taskman_sync(bar);
+}
+
+#[cfg(test)]
+mod taskman_tests {
+    use super::*;
+    #[test]
+    fn starting_explorer_blocks_taskman_until_deadline() {
+        let now = std::time::Instant::now();
+        let deadline = Some(now + std::time::Duration::from_secs(30));
+        assert_eq!(taskman_action(taskman_blocked(now, deadline, false), true, false, true), TaskmanAction::Release);
+        assert_eq!(taskman_action(taskman_blocked(now, deadline, false), false, true, true), TaskmanAction::None);
+        assert!(taskman_blocked(now + std::time::Duration::from_secs(29), deadline, false));
+        assert_eq!(taskman_action(taskman_blocked(now + std::time::Duration::from_secs(30), deadline, false), false, true, true), TaskmanAction::Take);
+        assert!(taskman_blocked(now + std::time::Duration::from_secs(30), deadline, true));
+    }
+}
+
 pub(crate) unsafe fn taskman_sync(bar: HWND) {
     let u = GetModuleHandleW(wide("user32.dll").as_ptr());
     let (Some(get), Some(set)) = (GetProcAddress(u, c"GetTaskmanWindow".as_ptr().cast()), GetProcAddress(u, c"SetTaskmanWindow".as_ptr().cast())) else { return };
     let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn() -> HWND>(get);
     let set = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(HWND) -> i32>(set);
-    let explorer = winrust_common::settings::explorer_lent() || !find_other("Shell_TrayWnd").is_null();
+    let explorer = taskman_blocked(std::time::Instant::now(), TASKMAN_HOLD.get(), winrust_common::settings::explorer_lent() || !find_other("Shell_TrayWnd").is_null());
     let cur = get();
-    if explorer && cur == bar {
-        set(null_mut());
-    } else if !explorer && cur.is_null() && !bar.is_null() {
-        set(bar);
+    match taskman_action(explorer, !bar.is_null() && cur == bar, cur.is_null(), !bar.is_null()) {
+        TaskmanAction::Release => { set(null_mut()); }
+        TaskmanAction::Take => { set(bar); }
+        TaskmanAction::None => {}
     }
 }
 

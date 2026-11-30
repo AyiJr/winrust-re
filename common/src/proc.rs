@@ -316,11 +316,55 @@ pub fn system_explorer() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe")
 }
 
+/// The bar must release taskman before Explorer creates its taskbar.
+fn tell_bar_explorer_starting() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, RegisterWindowMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    unsafe {
+        let bar = FindWindowW(wide("topbar").as_ptr(), std::ptr::null());
+        if !bar.is_null() {
+            let mut result = 0;
+            SendMessageTimeoutW(bar, RegisterWindowMessageW(wide(crate::settings::LEND_MSG).as_ptr()), crate::settings::EXPLORER_STARTING, 0, SMTO_ABORTIFHUNG, 1000, &mut result);
+        }
+    }
+}
+
+fn repair_needed(explorer_running: bool, taskman_null: bool) -> bool {
+    explorer_running && taskman_null
+}
+
+/// Restart a shell Explorer that missed taskman registration. Do not call while a bar is still running.
+pub fn repair_shell_explorer() -> std::io::Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let user32: Vec<u16> = "user32.dll".encode_utf16().chain([0]).collect();
+    let get = unsafe { GetProcAddress(GetModuleHandleW(user32.as_ptr()), c"GetTaskmanWindow".as_ptr().cast()) };
+    let Some(get) = get else { return Ok(()) };
+    let get = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn() -> windows_sys::Win32::Foundation::HWND>(get) };
+    // an Explorer started a moment ago (the desktop plugin's uninstall just before the bar's) registers within seconds: wait for it
+    for _ in 0..12 {
+        if !repair_needed(!shell_explorers().is_empty(), unsafe { get().is_null() }) { return Ok(()); }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    kill_shell_explorers();
+    for _ in 0..20 {
+        if shell_explorers().is_empty() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if !shell_explorers().is_empty() { return Err(std::io::Error::other("could not stop shell Explorer")); }
+    start_shell_explorer()?;
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !shell_explorers().is_empty() { return Ok(()); }
+    }
+    Err(std::io::Error::other("Explorer did not start"))
+}
+
 /// Starts Explorer as the shell with the user's normal token. An elevated caller (the bar, WinRust Settings) must not hand Explorer
 /// its admin rights: [`spawn_as_user`] gives it the full normal token of rs-shell. Under the `runas /trustlevel` token it is a shell
 /// that never shows a Store app (Settings stays a blue splash, its window cloaked): only the last resort.
 pub fn start_shell_explorer() -> std::io::Result<()> {
     use std::{os::windows::process::CommandExt, process::Command};
+    tell_bar_explorer_starting();
     let explorer = system_explorer();
     let explorer = explorer.as_path();
     if !elevated() {
@@ -335,6 +379,15 @@ pub fn start_shell_explorer() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::is_shell_cmdline;
+
+    #[test]
+    fn repair_requires_both_explorer_and_missing_taskman() {
+        for explorer in [false, true] {
+            for missing in [false, true] {
+                assert_eq!(super::repair_needed(explorer, missing), explorer && missing);
+            }
+        }
+    }
 
     #[test]
     fn only_a_bare_explorer_is_the_shell() {
