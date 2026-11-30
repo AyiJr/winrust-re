@@ -290,6 +290,9 @@ use std::ffi::c_void;
 
 /// [user Desktop, public Desktop] (the user one may be redirected, e.g. to OneDrive).
 pub(crate) fn desktop_dirs() -> Vec<PathBuf> {
+        // a seam for the hidden-desktop probe (tests/desktop_probe.rs): a made-up folder is the whole desktop, so the probe can
+        // add, rename and delete files without touching the user's own
+        if let Some(d) = env::var_os("RX_DESKTOP_DIR").filter(|d| !d.is_empty()) { return vec![PathBuf::from(d)]; }
         [&FOLDERID_Desktop, &FOLDERID_PublicDesktop].iter().filter_map(|id| unsafe {
             let p = SHGetKnownFolderPath(*id, KF_FLAG_DEFAULT, None).ok()?;
             let s = p.to_string().ok();

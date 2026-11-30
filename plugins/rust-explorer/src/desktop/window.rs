@@ -219,21 +219,42 @@ pub(crate) fn shown_name(name: &str, desktop: bool) -> String {
     if !desktop { return name.to_string(); }
     if name == recycle::NAME { return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").to_string(); }
     let file = std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
-    let lower = file.to_lowercase();
-    if lower.ends_with(".lnk") || lower.ends_with(".url") { file[..file.len() - 4].to_string() } else { file }
+    if shortcut_ext(&file).is_some() { file[..file.len() - 4].to_string() } else { file }
+}
+
+/// The ".lnk" or ".url" a file name ends with (any case), which the desktop does not show. (Not by lowercasing the name: a character
+/// whose lower case is a different length, like the Kelvin sign, would put the cut inside a character.)
+fn shortcut_ext(file: &str) -> Option<&str> {
+    let t = file.get(file.len().checked_sub(4).filter(|&n| n > 0)?..)?;
+    (t.eq_ignore_ascii_case(".lnk") || t.eq_ignore_ascii_case(".url")).then_some(t)
+}
+
+/// The name a row has after its label was edited to `typed`: a shortcut's label has no ".lnk" / ".url" (`shown_name`), so what is
+/// typed gets it back (without it the shortcut would be no shortcut), and a row of the public desktop (its name is a whole path)
+/// stays in its folder instead of moving to the user's.
+pub(crate) fn renamed_row(row: &str, typed: &str) -> String {
+    let p = std::path::Path::new(row);
+    let file = p.file_name().map_or_else(|| row.to_string(), |n| n.to_string_lossy().into_owned());
+    let mut name = typed.to_string();
+    if let Some(ext) = shortcut_ext(&file) && !shortcut_ext(typed).is_some_and(|t| t.eq_ignore_ascii_case(ext)) { name.push_str(ext); }
+    match p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(d) => d.join(name).to_string_lossy().into_owned(),
+        None => name,
+    }
 }
 
 /// Loads `dir` into the desktop's list. Unreadable dir (access denied, gone) leaves the view unchanged.
 /// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
 pub(crate) fn load(_h: HWND, dir: PathBuf) {
     let Some(rows) = rows_of(&dir) else { return };
-    let (list, n) = ST.with_borrow_mut(|st| {
+    let (list, n, before) = ST.with_borrow_mut(|st| {
+        let before: std::collections::HashSet<String> = st.rows.iter().map(|r| r.name.clone()).collect();
         st.dir = dir.clone(); st.rows = rows;
-        (st.list, st.rows.len())
+        (st.list, st.rows.len(), before)
     });
     shellwin::navigated(&dir);
     put(list, LVM_DELETEALLITEMS, 0, 0);
-    desk::fill(list, n);
+    desk::fill(list, n, &before);
 }
 
 pub(crate) fn reload(h: HWND) {
@@ -354,7 +375,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 // the bar may run elevated, we do not: what its menu for files chose must not be dropped (UIPI)
                 ChangeWindowMessageFilterEx(h, winrust_common::filemenu::act_msg(), MSGFLT_ALLOW, ptr::null_mut());
                 ChangeWindowMessageFilterEx(h, winrust_common::deskwall::msg(), MSGFLT_ALLOW, ptr::null_mut()); // the bar's desktops' pictures
-                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
+                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | LVS_NOSCROLL, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                 put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
                 let mut fi: SHFILEINFOW = std::mem::zeroed();
                 let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
@@ -504,7 +525,11 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                             let new = wstr(it.pszText);
                             // reject separators so a rename can never move the item
                             if !new.is_empty() && !new.contains(['\\', '/', ':']) {
-                                ST.with_borrow(|st| if let Some(r) = usize::try_from(it.iItem).ok().and_then(|i| st.rows.get(i)) { let _ = fs::rename(st.dir.join(&r.name), st.dir.join(&new)); });
+                                ST.with_borrow(|st| if let Some(r) = usize::try_from(it.iItem).ok().and_then(|i| st.rows.get(i)) {
+                                    let to = renamed_row(&r.name, &new);
+                                    // the icon keeps its place under the new name
+                                    if fs::rename(st.dir.join(&r.name), st.dir.join(&to)).is_ok() { desk::renamed(&r.name, &to); }
+                                });
                                 PostMessageW(h, WM_APP, 0, 0); // reload after the edit control is gone
                             }
                         }
@@ -531,7 +556,11 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             WM_TIMER if wp == 7 => {
                 desk::check_live(ST.with_borrow(|st| st.list));
                 // emptied or filled by someone else: the icon follows (counting a big bin is slow: not at every tick)
-                if BIN_TICKS.replace(BIN_TICKS.get() + 1).is_multiple_of(3) { bin_changed(h); }
+                let tick = BIN_TICKS.replace(BIN_TICKS.get() + 1);
+                if tick.is_multiple_of(3) { bin_changed(h); }
+                // and the folders are looked at every half minute even when the watcher said nothing (a watcher that lost its folder, a
+                // sync client that rewrote it, a public Desktop that was not there at the start): the desktop shows what is in them
+                if tick.is_multiple_of(15) { desk_changed(h); }
                 0
             }
             WM_BIN => { bin_known(); 0 }
@@ -556,6 +585,28 @@ mod tests {
         assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
         // the Recycle Bin's row is called by its shell address and shown by its name, whichever window asks for it
         assert_eq!(shown_name(recycle::NAME, true), "Корзина");
+    }
+
+    #[test]
+    fn a_shortcut_keeps_its_extension_when_its_label_is_edited_and_a_public_one_stays_in_its_folder() {
+        assert_eq!(renamed_row("Steam.lnk", "Games"), "Games.lnk");
+        assert_eq!(renamed_row("Steam.LNK", "Games"), "Games.LNK");
+        assert_eq!(renamed_row("Game.url", "Game 2"), "Game 2.url");
+        assert_eq!(renamed_row("Steam.lnk", "Games.lnk"), "Games.lnk", "typed with it: not twice");
+        assert_eq!(renamed_row("notes.txt", "todo.md"), "todo.md");
+        assert_eq!(renamed_row("folder", "other"), "other");
+        assert_eq!(renamed_row(r"C:\Users\Public\Desktop\Steam.lnk", "Games"), r"C:\Users\Public\Desktop\Games.lnk");
+        assert_eq!(renamed_row(r"C:\Users\Public\Desktop\a.txt", "b.txt"), r"C:\Users\Public\Desktop\b.txt");
+    }
+
+    #[test]
+    fn a_name_whose_lower_case_is_longer_than_it_is_never_cut_inside_a_character() {
+        // the Kelvin sign (3 bytes) is a "k" once lowered: the name "ends with .lnk" only to the eye of a lowering check
+        let odd = "a.ln\u{212a}";
+        assert_eq!(shown_name(odd, true), odd);
+        assert_eq!(shown_name("\u{130}.lnk", true), "\u{130}", "a capital dotted I before it: 2 bytes, and 3 once lowered");
+        assert_eq!(shown_name(".lnk", true), ".lnk", "nothing left to show: the name stays");
+        assert_eq!(shown_name("x.LnK", true), "x");
     }
 
     #[test]
