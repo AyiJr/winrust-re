@@ -123,6 +123,9 @@ const G_UNPACK: &str = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6zM10 7h
 const G_SHIELD: &str = "M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6z";
 const G_REVEAL: &str = "M3.5 7.5V18h17V9h-9l-2-2h-6z";
 const G_PIN: &str = "M9 4h6l-1 6 3 3H7l3-3zM12 13v7";
+// "Pin to the bar" and "Unpin from the bar": the glyphs of the bar's own menu for its buttons
+const G_BAR_PIN: &str = crate::pins::G_PIN_BAR;
+const G_BAR_UNPIN: &str = crate::pins::G_UNPIN_BAR;
 const G_PICTURE: &str = super::taskview::PICTURE;
 const G_MAIN_PICTURE: &str = super::taskview::MAIN_PICTURE;
 // the two-tone file pictures of the design: a back and a front shape each
@@ -217,6 +220,8 @@ enum Act {
     Admin(App),
     Reveal(App),
     Pin(App),
+    /// "Pin to the bar" / "Unpin from the bar": the bar's own list of pinned apps.
+    BarPin(App),
     /// "Uninstall": the app and what removing it means (see `crate::uninstall`).
     Uninstall(App, Removal),
     ToggleTab(usize, App),
@@ -314,6 +319,9 @@ pub struct StartPanel {
     term: Option<std::path::PathBuf>,
     /// Whether an app's menu offers "Uninstall", and for what kind of app: the machine's answer, or none (the made-up data).
     removal: fn(&App) -> Option<Removal>,
+    /// Whether an app is pinned to the bar, and pinning it or taking it off: the bar's own list (the made-up data has none).
+    bar_pinned: fn(&App) -> bool,
+    bar_pin: fn(&App),
 
     query: String,
     /// The field has been used: it shows its focus ring and caret.
@@ -519,6 +527,7 @@ impl StartPanel {
         p.term = winrust_common::installed(r"rs-term\rs-term.exe");
         p.claude = results::has_claude(|key| winrust_common::reg::exists(key, None), &p.base);
         p.removal = crate::uninstall::removal;
+        (p.bar_pinned, p.bar_pin) = (crate::pins::launcher_pinned, crate::pins::launcher_toggle);
         p
     }
 
@@ -539,6 +548,8 @@ impl StartPanel {
             on_desk: data.on_desk,
             term: None,
             removal: |_| None,
+            bar_pinned: |_| false,
+            bar_pin: |_| {},
             query: String::new(),
             focus: false,
             all: false,

@@ -63,8 +63,12 @@ impl StartPanel {
                     self.merge_into(to, app);
                 }
             }
-            "menu-app" | "menu-uninstall" | "menu-app-tabs" | "menu-app-folders" => {
-                if state != "menu-app" {
+            "menu-app" | "menu-app-pinned" | "menu-uninstall" | "menu-app-tabs" | "menu-app-folders" => {
+                // the made-up bar has Paint on it for the "pinned" picture: its row reads "Unpin from the bar"
+                if state == "menu-app-pinned" {
+                    self.bar_pinned = |a| a.name == "Paint";
+                }
+                if state != "menu-app" && state != "menu-app-pinned" {
                     // the made-up apps have no machine to ask: this one is taken for a desktop app that may be removed
                     self.removal = |_| Some(Removal::Desktop(String::new()));
                 }
@@ -79,7 +83,10 @@ impl StartPanel {
                 }
             }
             // the menu of an app the search found (the first hit of "paint")
-            "menu-hit" => {
+            "menu-hit" | "menu-hit-pinned" => {
+                if state == "menu-hit-pinned" {
+                    self.bar_pinned = |a| a.name == "Paint";
+                }
                 self.removal = |_| Some(Removal::Desktop(String::new()));
                 self.focus = true;
                 self.set_query("paint".to_string());

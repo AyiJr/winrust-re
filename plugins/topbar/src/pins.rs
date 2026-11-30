@@ -167,6 +167,9 @@ pub(crate) unsafe fn lnk_aumid(lnk: &[u16]) -> String {
 
 /// The AppUserModelID a window carries (Store apps, installed web apps), "" if none.
 pub(crate) unsafe fn win_aumid(h: HWND) -> String {
+    if IsHungAppWindow(h) != 0 {
+        return String::new(); // a hung window does not answer: the bar's thread does not wait for it
+    }
     use windows::{core::GUID, Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}}};
     (|| -> Option<String> {
         let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
@@ -366,7 +369,12 @@ pub(crate) fn proc_args(pid: u32) -> String {
     }
     // the PEB first (microseconds); WMI only for a process that cannot be opened for reading
     let cl = winrust_common::proc::cmdline(pid).or_else(|| wmi::string(r"root\cimv2", &format!("SELECT CommandLine FROM Win32_Process WHERE ProcessId={pid}"), "CommandLine"));
-    let cl = cl.map(|c| c.trim().to_string()).unwrap_or_default();
+    args_of_cmdline(&cl.unwrap_or_default())
+}
+
+/// A command line without its exe: `"C:\a b\x.exe" --flag` -> `--flag`.
+pub(crate) fn args_of_cmdline(cl: &str) -> String {
+    let cl = cl.trim();
     let rest = match cl.strip_prefix('"') {
         Some(r) => r.split_once('"').map_or("", |x| x.1),
         None => cl.split_once(' ').map_or("", |x| x.1),
@@ -374,44 +382,204 @@ pub(crate) fn proc_args(pid: u32) -> String {
     rest.trim().to_string()
 }
 
+/// The glyph of "Pin to the bar" (the pin) and of "Unpin from the bar" (the same, struck through): the bar's own menus and the
+/// launcher's draw them alike.
+pub(crate) const G_PIN_BAR: &str = "M12 17v5M9 4h6l-1 5 3 3v2H7v-2l3-3z";
+pub(crate) const G_UNPIN_BAR: &str = "M12 17v5M9 4h6l-1 5 3 3v2H7v-2l3-3zM3 3l18 18";
+
+/// The words of the row that pins an app to the bar, or takes it off.
+pub(crate) fn pin_bar_label(pinned: bool) -> &'static str {
+    if pinned {
+        t!("Открепить от панели", "Unpin from the bar", ja: "バーから固定を外す", pt: "Desafixar da barra", zh: "从任务栏取消固定")
+    } else {
+        t!("Закрепить на панели", "Pin to the bar", ja: "バーに固定する", pt: "Fixar na barra", zh: "固定到任务栏")
+    }
+}
+
+use appid::same_args;
+
+/// The pin that stands for an app, among `pins` as (target, args, app id), all lower-case but the args: by target and arguments, or
+/// when the app has no exe (a Store app) by its app id, which also finds an older pin of the same package's exe.
+pub(crate) fn pin_index(pins: &[(&str, &str, &str)], target: &str, args: &str, aumid: &str) -> Option<usize> {
+    if !target.is_empty() {
+        return pins.iter().position(|p| p.0 == target && same_args(p.1, args));
+    }
+    if aumid.is_empty() {
+        return None;
+    }
+    let family = aumid.split('!').next().unwrap_or(aumid);
+    pins.iter().position(|p| p.2 == aumid || (!p.0.is_empty() && msix_family(p.0).is_some_and(|f| f.0 == family)))
+}
+
+/// The bar's pin of the app at `path`: a shortcut (by its target and arguments, or its app id when it has no target), an exe, or
+/// `shell:AppsFolder\<app id>` (a Store app).
+pub(crate) unsafe fn bar_pin_of(path: &str) -> Option<usize> {
+    let lower = path.to_lowercase();
+    let (target, args, aumid) = if let Some(id) = lower.strip_prefix(r"shell:appsfolder\") {
+        (String::new(), String::new(), id.to_string())
+    } else if lower.ends_with(".lnk") {
+        let t = lnk_target(&wide(path));
+        if t.is_empty() { (t, String::new(), lnk_aumid(&wide(path)).to_lowercase()) } else { (t, lnk_args(&wide(path)), String::new()) }
+    } else {
+        (lower, String::new(), String::new())
+    };
+    PINS.with_borrow(|p| {
+        let keys: Vec<(&str, &str, &str)> = p.iter().map(|p| (p.target.as_str(), p.args.as_str(), p.aumid.as_str())).collect();
+        pin_index(&keys, &target, &args, &aumid)
+    })
+}
+
+/// Pins the app at `path` (as `bar_pin_of` reads it), or takes its pin off when it has one; the bar shows it at once.
+pub(crate) unsafe fn bar_toggle(path: &str, name: &str) {
+    match bar_pin_of(path) {
+        Some(i) => unpin(i),
+        None => pin_path(path, name),
+    }
+    refresh_buttons();
+    bars::invalidate_all();
+}
+
+/// The launcher's "Pin to the bar" rows: is the app on the bar, and pin it / take it off.
+pub(crate) fn launcher_pinned(app: &apps::App) -> bool {
+    // SAFETY: reads shortcuts through COM on the bar's thread, which opens the launcher.
+    unsafe { bar_pin_of(&wstr_of(&app.path)).is_some() }
+}
+
+pub(crate) fn launcher_toggle(app: &apps::App) {
+    // SAFETY: as above; the pin list is the bar thread's.
+    unsafe { bar_toggle(&wstr_of(&app.path), &app.name) }
+}
+
+/// Pins the app at `path`: a Store app by its app id, a shortcut as a copy of it (its target, arguments and icon stay), an exe.
+pub(crate) unsafe fn pin_path(path: &str, name: &str) {
+    let lower = path.to_lowercase();
+    if lower.starts_with(r"shell:appsfolder\") {
+        return pin_aumid(&path[r"shell:appsfolder\".len()..], name);
+    }
+    if lower.ends_with(".lnk") && lnk_target(&wide(path)).is_empty() {
+        // a shortcut with no exe of its own (a Store app's) is started by its app id
+        let id = lnk_aumid(&wide(path));
+        if !id.is_empty() {
+            pin_aumid(&id, name);
+        }
+        return;
+    }
+    pin_exe_named(path, "", None);
+}
+
+/// Pins what [`appid::resolve`] found for a window or a Start menu entry.
+pub(crate) unsafe fn pin_app(a: &appid::Resolved) {
+    match &a.launch {
+        appid::Launch::Lnk(p) => pin_path(p, &a.name),
+        appid::Launch::Aumid(id) => pin_aumid(id, &a.name),
+        appid::Launch::Exe { exe, args } => pin_exe_named(exe, args, Some(&a.name)),
+    }
+}
+
+/// A file name for a pin in the folder Windows keeps taskbar pins in: `name.lnk`, or `name (2).lnk`: two pins of one exe with different
+/// arguments (two browser profiles) must not overwrite each other.
+fn free_pin_file(name: &str) -> Option<PathBuf> {
+    let clean: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let name = clean.trim().trim_end_matches('.');
+    if name.is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(pin_dir());
+    (1..).map(|n| pin_dir().join(if n == 1 { format!("{name}.lnk") } else { format!("{name} ({n}).lnk") })).find(|p| !p.exists())
+}
+
+/// A pin made again leaves the list of the ones the user removed (the line is `target|arguments`, or `aumid:<id>|`).
+fn forget_unpinned(key: &(String, String)) {
+    let line = key_line(key);
+    if let Ok(t) = std::fs::read_to_string(unpinned_file()) {
+        let _ = std::fs::write(unpinned_file(), t.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect::<String>());
+    }
+}
+
+/// The shortcut file of a Store app: its target is the app's entry of the Apps folder, and the app id is a property of it.
+unsafe fn write_aumid_lnk(lnk: &[u16], id: &str) -> Option<()> {
+    use windows::{
+        core::GUID,
+        Win32::{
+            Foundation::PROPERTYKEY,
+            System::Com::{CoTaskMemFree, StructuredStorage::PROPVARIANT},
+            UI::Shell::{IShellItem, PropertiesSystem::IPropertyStore, SHCreateItemFromParsingName, SHGetIDListFromObject},
+        },
+    };
+    let shell_item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(&format!(r"shell:AppsFolder\{id}")).as_ptr()), None).ok()?;
+    let pidl = SHGetIDListFromObject(&shell_item).ok()?;
+    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    let set = sl.SetIDList(pidl);
+    CoTaskMemFree(Some(pidl as *const _));
+    set.ok()?;
+    let ps: IPropertyStore = sl.cast().ok()?;
+    let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 }; // PKEY_AppUserModel_ID
+    ps.SetValue(&key, &PROPVARIANT::from(id)).ok()?;
+    ps.Commit().ok()?;
+    sl.cast::<IPersistFile>().ok()?.Save(PCWSTR(lnk.as_ptr()), true).ok()
+}
+
+/// The shortcut file of an exe with its arguments (what a pin always was).
+unsafe fn write_exe_lnk(lnk: &[u16], exe: &str, args: &str) -> Option<()> {
+    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    sl.SetPath(PCWSTR(wide(exe).as_ptr())).ok()?;
+    if !args.is_empty() {
+        sl.SetArguments(PCWSTR(wide(args).as_ptr())).ok()?;
+    }
+    sl.cast::<IPersistFile>().ok()?.Save(PCWSTR(lnk.as_ptr()), true).ok()
+}
+
+/// Pins a Store app by its app id: a shortcut whose target is the app's entry of the Apps folder (as Windows makes its own), with the
+/// id as a property. It is started by the id (`open`), the way the launcher starts it.
+pub(crate) unsafe fn pin_aumid(id: &str, name: &str) {
+    let low = id.to_lowercase();
+    if id.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target.is_empty() && p.aumid == low)) {
+        return;
+    }
+    let Some(file) = free_pin_file(name) else { return };
+    let lnk = wide(&file.to_string_lossy());
+    let item = format!(r"shell:AppsFolder\{id}");
+    if write_aumid_lnk(&lnk, id).is_some() {
+        forget_unpinned(&(format!("aumid:{low}"), String::new()));
+        let mut icon = item_icon(&item, bar_icon_px());
+        if icon.is_null() {
+            icon = lnk_icon(&lnk, "", bar_icon_px());
+        }
+        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: String::new(), args: String::new(), aumid: low, icon }));
+    }
+}
+
 /// Pins an app: a shortcut to its exe (with `args`) in the folder where Windows keeps taskbar pins.
 /// A dropped .lnk is copied as it is, so its arguments (browser profile) and icon stay. Already pinned (same target and
 /// arguments) = nothing.
 pub(crate) unsafe fn pin_exe(path: &str, args: &str) {
+    pin_exe_named(path, args, None);
+}
+
+/// [`pin_exe`] with a name for the pin (the shortcut's file name, which the bar shows when the app is not running); by default the
+/// file's.
+pub(crate) unsafe fn pin_exe_named(path: &str, args: &str, name: Option<&str>) {
     let is_lnk = path.to_lowercase().ends_with(".lnk");
     // targets are compared with exe_of(), which is lower-case
     let exe = if is_lnk { lnk_target(&wide(path)) } else { path.to_lowercase() };
     let args = if is_lnk { lnk_args(&wide(path)) } else { args.to_string() };
     let exe = exe.as_str();
-    if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && p.args == args)) {
+    if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && same_args(&p.args, &args))) {
         return;
     }
     let stem = std::path::Path::new(if is_lnk { path } else { exe }).file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let name: String = stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
-    let _ = std::fs::create_dir_all(pin_dir());
-    // a free name: two pins of one exe with different arguments (two browser profiles) must not overwrite each other
-    let Some(file) = (1..).map(|n| pin_dir().join(if n == 1 { format!("{name}.lnk") } else { format!("{name} ({n}).lnk") })).find(|p| !p.exists()) else { return };
+    let name: String = name.map(str::to_string).unwrap_or_else(|| stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect());
+    let Some(file) = free_pin_file(&name) else { return };
     let lnk = wide(&file.to_string_lossy());
-    let ok = if is_lnk && std::fs::copy(path, &file).is_ok() {
-        Some(())
-    } else {
-        (|| -> Option<()> {
-            let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-            sl.SetPath(PCWSTR(wide(exe).as_ptr())).ok()?;
-            if !args.is_empty() {
-                sl.SetArguments(PCWSTR(wide(&args).as_ptr())).ok()?;
-            }
-            sl.cast::<IPersistFile>().ok()?.Save(PCWSTR(lnk.as_ptr()), true).ok()
-        })()
-    };
+    let ok = if is_lnk && std::fs::copy(path, &file).is_ok() { Some(()) } else { write_exe_lnk(&lnk, exe, &args) };
     if ok.is_some() {
         // pinned again: no longer on the unpinned list
-        let line = key_line(&(exe.to_string(), args.to_lowercase()));
-        if let Ok(t) = std::fs::read_to_string(unpinned_file()) {
-            let _ = std::fs::write(unpinned_file(), t.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect::<String>());
-        }
+        forget_unpinned(&(exe.to_string(), args.to_lowercase()));
         let icon = lnk_icon(&lnk, exe, bar_icon_px());
-        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe.to_string(), args, aumid: String::new(), icon }));
+        // the shortcut's own app id from the start (as `load_pins` reads it): without it two browser profiles' pins would both take
+        // the first window, an empty id matching any
+        let aumid = if is_lnk { lnk_aumid(&lnk).to_lowercase() } else { String::new() };
+        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe.to_string(), args, aumid, icon }));
     }
 }
 
@@ -459,6 +627,59 @@ mod tests {
         assert!(!pin_of_other_exe(up, "--processStart Slack.exe", "", app, ""));
         assert!(!pin_of_other_exe(r"c:\x\launcher.exe", "", "", app, ""));
         assert!(!pin_of_other_exe("", "", "", app, ""));
+    }
+
+    #[test]
+    fn the_pin_of_an_app_is_found_by_exe_and_arguments_or_by_app_id() {
+        use super::pin_index;
+        let pins = [(r"c:\x\steam.exe", "", ""), (r"c:\y\chrome.exe", "--profile-directory=\"Profile 2\"", ""), ("", "", "calc!app"), (r"c:\program files\windowsapps\claude_1_x64__abc\app\claude.exe", "", "")];
+        assert_eq!(pin_index(&pins, r"c:\x\steam.exe", "", ""), Some(0));
+        assert_eq!(pin_index(&pins, r"c:\x\steam.exe", "-silent", ""), None, "other arguments are another pin");
+        assert_eq!(pin_index(&pins, r"c:\y\chrome.exe", "", ""), None);
+        assert_eq!(pin_index(&pins, r"c:\y\chrome.exe", "--profile-directory=\"Profile 2\"", ""), Some(1));
+        assert_eq!(pin_index(&[(r"c:\y\brave.exe", "--profile-directory=Default", "")], r"c:\y\brave.exe", "", ""), Some(0), "the default profile is no argument");
+        assert_eq!(pin_index(&pins, "", "", "calc!app"), Some(2));
+        assert_eq!(pin_index(&pins, "", "", "claude_abc!claude"), Some(3), "an older pin of the package's exe is the app's pin");
+        assert_eq!(pin_index(&pins, "", "", "other!app"), None);
+        assert_eq!(pin_index(&pins, "", "", ""), None);
+    }
+
+    #[test]
+    fn pin_files_round_trip_in_the_old_and_the_new_shape() {
+        // the old shape (an exe, no arguments), the same with arguments, a Store app's: written and read back as the bar reads pins
+        let dir = std::env::temp_dir().join(format!("topbar-pins-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let at = |n: &str| super::wide(&dir.join(n).to_string_lossy());
+        let calc = r"c:\windows\system32\calc.exe";
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            let old = at("old.lnk");
+            super::write_exe_lnk(&old, calc, "").expect("written");
+            assert_eq!((super::lnk_target(&old).as_str(), super::lnk_args(&old).as_str(), super::lnk_aumid(&old).as_str()), (calc, "", ""));
+            assert_eq!(super::pin_key(&old), (calc.to_string(), String::new()));
+            let new = at("new.lnk");
+            super::write_exe_lnk(&new, calc, "--profile-directory=\"Profile 2\" -x").expect("written");
+            assert_eq!((super::lnk_target(&new).as_str(), super::lnk_args(&new).as_str()), (calc, "--profile-directory=\"Profile 2\" -x"));
+            assert_eq!(super::pin_key(&new).1, "--profile-directory=\"profile 2\" -x");
+            // a Store app: no target, the app id as a property, which is what a pin is known (and started) by
+            // (any Store app of this machine will do)
+            let found = crate::apps::apps_folder().into_iter().map(|a| a.1).find(|i| i.contains('!'));
+            let id = found.as_deref().unwrap_or("");
+            let store = at("store.lnk");
+            if !id.is_empty() && super::write_aumid_lnk(&store, id).is_some() {
+                assert_eq!(super::lnk_target(&store), "");
+                assert_eq!(super::lnk_aumid(&store), id);
+                let path = super::wstr_of(&store);
+                assert_eq!(crate::launch::store_pin_id(&path).as_deref(), Some(id), "opening the pin starts the app by its id");
+                assert!(!super::lnk_icon(&store, "", 64).is_null(), "the shell draws the app's icon for it");
+                assert_eq!(crate::launch::store_pin_id(&super::wstr_of(&old)), None, "an exe's pin is started as it always was");
+                assert_eq!(super::pin_key(&store), (format!("aumid:{}", id.to_lowercase()), String::new()));
+                assert_eq!(super::bar_pin_of(&path), None, "not on this bar");
+            } else {
+                eprintln!("no Store app on this machine: the Store shape is not checked");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -870,18 +870,23 @@ fn stem(exe: &str) -> String {
 }
 
 fn read_app_name(exe: &str) -> String {
+    version_string(exe, "FileDescription").filter(|d| !d.is_empty()).unwrap_or_else(|| stem(exe))
+}
+
+/// One string of an exe's version resource (`FileDescription`, `ProductName`), trimmed; None when the file has none.
+pub(crate) fn version_string(exe: &str, key: &str) -> Option<String> {
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     let path = wide(exe);
     // SAFETY: the version block is read through the sizes the API itself gave; the pointers VerQueryValueW returns point into it.
-    let from_file = unsafe {
+    unsafe {
         let mut h = 0u32;
         let size = GetFileVersionInfoSizeW(path.as_ptr(), &mut h);
         if size == 0 {
-            return stem(exe);
+            return None;
         }
         let mut block = vec![0u8; size as usize];
         if GetFileVersionInfoW(path.as_ptr(), 0, size, block.as_mut_ptr().cast()) == 0 {
-            return stem(exe);
+            return None;
         }
         // `unit`: bytes per length unit (the translation table counts bytes, a string counts characters); a value that does not lie
         // inside the block (a damaged resource) is refused rather than read past its end
@@ -897,12 +902,11 @@ fn read_app_name(exe: &str) -> String {
                 return None;
             }
             let (lang, page) = (u16::from_le_bytes([*p, *p.add(1)]), u16::from_le_bytes([*p.add(2), *p.add(3)]));
-            let (p, n) = query(&format!("\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription"), 2)?;
+            let (p, n) = query(&format!("\\StringFileInfo\\{lang:04x}{page:04x}\\{key}"), 2)?;
             let w = std::slice::from_raw_parts(p.cast::<u16>(), n as usize);
             Some(String::from_utf16_lossy(w).trim_end_matches('\0').trim().to_string())
         })
-    };
-    from_file.filter(|d| !d.is_empty()).unwrap_or_else(|| stem(exe))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

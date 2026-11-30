@@ -335,7 +335,7 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// `n` the number of tray icons, `real` the machine's own keyboard layouts instead of the three of the mockup, and for `tip`
 /// the element it hints at is `at` (an app button number, default 3). `start` shows the launcher's own made-up machine (the design's
 /// apps, tabs, files and account): `state=<default|tab|picker|newtab|rename|drag-tab|drag-app|welcome|empty|folder|folder-new|
-/// menu-app|menu-folder|menu-tab|recent|recent-img|norecent|kb|many|notabs|toast>`, `q` what is typed, `desks` how many desktops;
+/// menu-app|menu-app-pinned|menu-hit|menu-hit-pinned|menu-folder|menu-tab|recent|recent-img|norecent|kb|many|notabs|toast>`, `q` what is typed, `desks` how many desktops;
 /// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
 /// files are the machine's. `jumplist` and `preview` belong to app button `at`
 /// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and

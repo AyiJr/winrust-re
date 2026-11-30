@@ -458,18 +458,6 @@ unsafe fn file_facts(req: &winrust_common::filemenu::Request, scale: f32) -> (fi
     (f, plate(filemenu::COPY, 0x2b2c33))
 }
 
-/// The bar's pin of the app at `path` (a shortcut or an exe), if there is one.
-unsafe fn bar_pin_of(path: &str) -> Option<usize> {
-    let lower = path.to_lowercase();
-    let lnk = lower.ends_with(".lnk");
-    let exe = if lnk { lnk_target(&wide(path)) } else { lower };
-    let args = if lnk { lnk_args(&wide(path)) } else { String::new() };
-    if exe.is_empty() {
-        return None;
-    }
-    PINS.with_borrow(|p| p.iter().position(|p| p.target == exe && p.args == args))
-}
-
 /// What the menu chose: rust-explorer is told (and lets go of the menu once it has been told something, or nothing was chosen);
 /// Start's and the bar's own pins are the bar's.
 unsafe fn file_pick(from: isize, session: u32, paths: &[String], d: &filemenu::Do) {
@@ -487,12 +475,7 @@ unsafe fn file_pick(from: isize, session: u32, paths: &[String], d: &filemenu::D
         }
         Do::PinBar => {
             if let Some(p) = paths.first() {
-                match bar_pin_of(p) {
-                    Some(i) => unpin(i),
-                    None => pin_exe(p, ""),
-                }
-                refresh_buttons();
-                bars::invalidate_all();
+                bar_toggle(p, &std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy());
             }
             _ = send_act(to, session, Act::Done);
         }
