@@ -14,6 +14,8 @@
 // upgrade: each of those one at a time; then register as the folder-open handler.
 // rust-explorer --render <png> state=<name> | --render-all <dir> | --bench | --selftest: the window on a made-up machine (no real folder,
 //   never the desktop), see src/fm/demo.rs and src/fm/check.rs.
+// rust-explorer --bin  (or the bin's own address: shell:RecycleBinFolder, ::{645FF040-5081-101B-9F08-00AA002F954E})  - the file manager on
+//   the Recycle Bin: a place of its own like This PC (src/fm/bin.rs, src/recycle.rs); the desktop's bin icon opens it.
 // rust-explorer --desktop  - the desktop for rs-shell: borderless bottom-most color-keyed window with the Desktop folders
 //   (user + public) as big icons over the wallpaper it paints itself (without explorer nothing else does): reads the BMP
 //   that rs-shell converts into %LOCALAPPDATA%\rs-shell\wallpaper.bmp, "fill" style (src/desktop.rs, src/desktop/).
@@ -41,6 +43,7 @@ mod files; // open, run as administrator, properties, new, paste; files out of a
 mod search; // the rust-search services, or a walk of the folder
 mod sh; // the shell through COM: file operations, the clipboard, drag and drop
 mod pins; // the folders pinned to Quick access
+mod recycle; // the Recycle Bin: what is in it, restoring, deleting for good (the file manager's place and the desktop's icon)
 use rows::*;
 use files::*;
 use search::*;
@@ -84,6 +87,12 @@ fn namespace_target() -> Option<String> {
     })
 }
 
+/// The Recycle Bin on the command line: `--bin`, or its own address (`::{645FF040-...}`, `shell:RecycleBinFolder`, `/e,::{...}`) from
+/// Start, a shortcut or another program.
+fn bin_wanted() -> bool {
+    env::args().skip(1).any(|a| a == "--bin" || recycle::is_address(a.trim_matches('"').rsplit(',').next().unwrap_or("")))
+}
+
 /// `lang=ru` (or en, ja, pt, zh) among the arguments of a render: its language, for this process only (the renders are English otherwise,
 /// whatever the machine says: the design is).
 fn render_language(args: &[String]) {
@@ -101,7 +110,8 @@ fn main() {
     if let Some(code) = fm::check::cli(&args).or_else(|| winrust_ui::render::cli(&args, fm::demo::demo, &fm::demo::STATES)) {
         winrust_ui::window::quit(code as u32);
     }
-    if let Some(t) = namespace_target() {
+    let bin = bin_wanted();
+    if let Some(t) = namespace_target().filter(|_| !bin) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
         // Only the "open" verb of folders is ours: control.exe and explorer.exe <address> both come back here through it
         // (an endless control.exe <-> rust-explorer loop, flickering cursor). The "explore" verb still has Explorer's own
@@ -123,7 +133,7 @@ fn main() {
     sh::init();
     // the file manager window: winrust-ui (its own host, device and message loop); only the desktop below is this file's own window
     if args.first().map(String::as_str) != Some("--desktop") {
-        let (dir, pick) = start_target();
+        let (dir, pick) = if bin { (fm::model::bin_dir(), None) } else { start_target() };
         let code = fm::open(dir, pick);
         winrust_ui::window::quit(code as u32);
     }

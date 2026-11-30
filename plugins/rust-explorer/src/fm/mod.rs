@@ -8,6 +8,7 @@
 //!   and the states `--render` shows; `check`: the benchmark and self-test.
 pub mod app;
 pub mod backend;
+pub mod bin;
 pub mod check;
 pub mod demo;
 pub mod draw;
@@ -85,7 +86,9 @@ pub fn open(dir: PathBuf, pick: Option<String>) -> i32 {
     if let Some(p) = &place {
         migrate_place(p);
     }
-    crate::shellwin::navigated(&fm.dir);
+    if !fm.virtual_dir() {
+        crate::shellwin::navigated(&fm.dir);
+    }
     let code = run(Box::new(fm), Options { class: "RustExplorer", size: (1160.0, 740.0), icon: 1, place_file: place });
     crate::shellwin::revoke();
     code

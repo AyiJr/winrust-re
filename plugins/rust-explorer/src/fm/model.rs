@@ -20,7 +20,7 @@ use winrust_ui::{
 };
 
 use super::{
-    backend::{Backend, Clock, Do, Facts, Flag, JobView, Opts, Place, Places},
+    backend::{Backend, BinItem, Clock, Do, Facts, Flag, JobView, Opts, Place, Places},
     look::{self, IconKind},
     text,
     thumbcache::Lru,
@@ -65,6 +65,8 @@ pub const MAX_PLACES: usize = (ID_PC - ID_PLACE) as usize;
 pub const ID_PC: Id = 300;
 pub const ID_DRIVE: Id = 310; // 310..350
 pub const ID_EJECT: Id = 350; // 350..390
+/// The Recycle Bin of the sidebar.
+pub const ID_BIN: Id = 395;
 pub const ID_COLS: Id = 400; // 400..528: the header's titles and grips
 pub const ID_JOB_CANCEL: Id = 530;
 pub const ID_PV_OPEN: Id = 531;
@@ -82,11 +84,20 @@ pub const MAX_TABS: usize = 40;
 pub const TAG_FOLDER: u32 = 1;
 pub const TAG_ITEM: u32 = 2;
 pub const TAG_PLACE: u32 = 3;
+/// The dialogs of the Recycle Bin: "Delete permanently?" and "Empty the Recycle Bin?" (the button 1 does it).
+pub const TAG_BIN_PURGE: u32 = 4;
+pub const TAG_BIN_EMPTY: u32 = 5;
 
 /// "This PC": the folder that lists the drives. It is no path on disk.
 #[must_use]
 pub fn pc_dir() -> PathBuf {
     PathBuf::from("::pc")
+}
+
+/// The Recycle Bin: a place of the window like This PC, no folder on disk. Its rows are the deleted items.
+#[must_use]
+pub fn bin_dir() -> PathBuf {
+    PathBuf::from("::bin")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +176,8 @@ pub enum Hook {
     ItemMenu,
     /// The folder's menu from "More".
     FolderMenu,
+    /// The question "Empty the Recycle Bin?".
+    EmptyAsk,
 }
 
 pub struct Fm {
@@ -180,6 +193,14 @@ pub struct Fm {
     pub heads: Vec<Head>,
     /// "This PC": the drives, one per row of `rows`.
     pub drives: Vec<super::backend::DriveInfo>,
+    /// The Recycle Bin: everything in it, and (one per row of `rows`) what the filter of the search box leaves, in the order of the
+    /// header. Empty away from the bin.
+    pub bin_all: Vec<BinItem>,
+    pub bin: Vec<BinItem>,
+    /// What the search box asks of the bin (it filters, as typed): empty for all.
+    pub bin_filter: String,
+    /// The items a question of the bin is about (their `$I` files).
+    pub bin_ask: Vec<PathBuf>,
     pub list: ListState,
     pub cols: Columns,
     pub sort: (usize, bool),
@@ -258,6 +279,10 @@ impl Fm {
             rows: Vec::new(),
             heads: Vec::new(),
             drives: Vec::new(),
+            bin_all: Vec::new(),
+            bin: Vec::new(),
+            bin_filter: String::new(),
+            bin_ask: Vec::new(),
             list: ListState::default(),
             cols,
             sort: (0, true),
@@ -310,6 +335,18 @@ impl Fm {
     #[must_use]
     pub fn at_pc(&self) -> bool {
         self.dir == pc_dir()
+    }
+
+    /// The Recycle Bin is shown.
+    #[must_use]
+    pub fn at_bin(&self) -> bool {
+        self.dir == bin_dir()
+    }
+
+    /// Somewhere that is no folder on disk: no paths to open, copy, rename or ask the shell about.
+    #[must_use]
+    pub fn virtual_dir(&self) -> bool {
+        self.at_pc() || self.at_bin()
     }
 
     #[must_use]
@@ -367,6 +404,9 @@ impl Fm {
         if *dir == pc_dir() {
             return t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑").into();
         }
+        if *dir == bin_dir() {
+            return t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into();
+        }
         if let Some(d) = self.places.drives.iter().find(|d| d.root == dir) {
             return d.label.clone();
         }
@@ -377,6 +417,8 @@ impl Fm {
     pub fn icon_of_dir(&self, dir: &Path) -> IconKind {
         if *dir == pc_dir() {
             IconKind::Pc
+        } else if *dir == bin_dir() {
+            IconKind::Bin
         } else if let Some(d) = self.places.drives.iter().find(|d| d.root == dir) {
             IconKind::Drive(d.kind)
         } else if let Some(p) = self.places.quick.iter().find(|p| p.path == dir) {
@@ -393,6 +435,9 @@ impl Fm {
         if self.at_pc() {
             return self.drives.get(i).map_or_else(String::new, |d| d.label.clone());
         }
+        if self.at_bin() {
+            return self.bin.get(i).map_or_else(|| r.name.clone(), BinItem::name);
+        }
         if self.searching() { Path::new(&r.name).file_name().map_or_else(|| r.name.clone(), |n| n.to_string_lossy().into_owned()) } else { r.name.clone() }
     }
 
@@ -405,6 +450,8 @@ impl Fm {
         let n = self.rows.len();
         let mut s = if self.at_pc() {
             text::drives(n)
+        } else if self.at_bin() {
+            self.bin_status()
         } else if self.searching() {
             text::results(n)
         } else {
@@ -418,7 +465,8 @@ impl Fm {
         };
         let k = self.list.sel.len();
         if k > 0 && !self.at_pc() {
-            let bytes: u64 = self.list.sel.iter().filter_map(|&i| self.rows.get(i)).filter(|r| !r.dir).map(|r| r.size).sum();
+            // a folder in the bin has the size it was deleted with
+            let bytes: u64 = self.list.sel.iter().filter_map(|&i| self.rows.get(i)).filter(|r| !r.dir || self.at_bin()).map(|r| r.size).sum();
             s += &format!("  \u{00B7}  {}", tf!("выбрано: {}", "{} selected", ja: "{} 個選択", pt: "{} selecionado(s)", zh: "已选择 {} 项", k));
             if bytes > 0 {
                 s += &format!(" ({})", crate::size_text(bytes));
@@ -430,7 +478,7 @@ impl Fm {
     fn set_titles(&mut self) {
         self.title = if let Some(q) = &self.query {
             tf!("поиск: {}", "search: {}", ja: "検索: {}", pt: "pesquisa: {}", zh: "搜索：{}", q)
-        } else if self.at_pc() {
+        } else if self.virtual_dir() {
             self.label_of(&self.dir)
         } else {
             self.dir.to_string_lossy().into_owned()
@@ -472,21 +520,34 @@ impl Fm {
     pub fn cols_for_mode(&mut self) {
         let pc = self.at_pc();
         let hits = self.searching();
+        let bin = self.at_bin();
         let titles = [
             t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称"),
-            if pc { t!("Свободно", "Free space", ja: "空き容量", pt: "Espaço livre", zh: "可用空间") } else { t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期") },
-            if hits { t!("Расположение", "Location", ja: "場所", pt: "Local", zh: "位置") } else { t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型") },
+            if pc {
+                t!("Свободно", "Free space", ja: "空き容量", pt: "Espaço livre", zh: "可用空间")
+            } else if bin {
+                t!("Исходное расположение", "Original location", ja: "元の場所", pt: "Local original", zh: "原位置")
+            } else {
+                t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期")
+            },
+            if hits {
+                t!("Расположение", "Location", ja: "場所", pt: "Local", zh: "位置")
+            } else if bin {
+                t!("Дата удаления", "Date deleted", ja: "削除日時", pt: "Data de exclusão", zh: "删除日期")
+            } else {
+                t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型")
+            },
             if pc { t!("Объём", "Total size", ja: "合計サイズ", pt: "Tamanho total", zh: "总大小") } else { t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小") },
         ];
         for (c, title) in self.cols.cols.iter_mut().zip(titles) {
             c.title = title.into();
         }
         // the widths the user dragged stay while the listing is of the same kind
-        let mode = u8::from(pc) + 2 * u8::from(hits);
+        let mode = u8::from(pc) + 2 * u8::from(hits) + 4 * u8::from(bin);
         if mode != self.col_mode {
             self.col_mode = mode;
-            self.cols.cols[1].w = if pc { 220.0 } else { 152.0 };
-            self.cols.cols[2].w = if pc { 140.0 } else if hits { 200.0 } else { 128.0 };
+            self.cols.cols[1].w = if pc { 220.0 } else if bin { 250.0 } else { 152.0 };
+            self.cols.cols[2].w = if pc { 140.0 } else if hits { 200.0 } else if bin { 150.0 } else { 128.0 };
         }
         self.cols.sort = Some(self.sort);
     }
@@ -518,8 +579,20 @@ impl Fm {
         let same = keep && dir == self.dir && !self.searching();
         let old_rows = if same && self.quiet { self.rows.clone() } else { Vec::new() };
         let before = same.then(|| (self.list.scroll.clone(), self.list.cursor.or_else(|| self.list.sel.iter().next().copied())));
+        let was_bin = self.at_bin();
         let mut rows;
-        if dir == pc_dir() {
+        if dir == bin_dir() {
+            if !was_bin {
+                // another visit: the search box starts empty
+                self.bin_filter.clear();
+                self.srch.set_text("");
+            }
+            self.bin_all = self.be.bin_items();
+            self.drives.clear();
+            self.dir = dir;
+            self.clock = self.be.clock();
+            rows = self.bin_rows();
+        } else if dir == pc_dir() {
             self.places = self.be.places();
             self.drives = self.places.drives.clone();
             rows = self
@@ -541,6 +614,14 @@ impl Fm {
             rows = r;
             self.drives.clear();
             self.dir = dir;
+        }
+        if was_bin && !self.at_bin() {
+            self.bin.clear();
+            self.bin_all.clear();
+            if !self.bin_filter.is_empty() {
+                self.bin_filter.clear();
+                self.srch.set_text("");
+            }
         }
         self.query = None;
         self.search_info.clear();
@@ -597,7 +678,7 @@ impl Fm {
         if self.hwnd == 0 {
             self.nav_at = 0;
         }
-        if self.at_pc() {
+        if self.virtual_dir() {
             self.be.run(self.hwnd, Do::Unwatch);
         } else {
             self.be.run(self.hwnd, Do::Navigated(self.dir.clone()));
@@ -613,7 +694,7 @@ impl Fm {
     /// The path as the address box shows it.
     #[must_use]
     pub fn dir_text(&self) -> String {
-        if self.at_pc() { self.label_of(&self.dir) } else { self.dir.to_string_lossy().into_owned() }
+        if self.virtual_dir() { self.label_of(&self.dir) } else { self.dir.to_string_lossy().into_owned() }
     }
 
     pub fn reload(&mut self, cx: &mut Cx) {
@@ -633,7 +714,7 @@ impl Fm {
     }
 
     pub fn up(&mut self, cx: &mut Cx) {
-        if self.at_pc() {
+        if self.virtual_dir() {
             return;
         }
         match self.dir.parent().map(Path::to_path_buf) {
@@ -664,7 +745,7 @@ impl Fm {
     }
 
     pub fn can_up(&self) -> bool {
-        !self.at_pc()
+        !self.virtual_dir()
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -730,6 +811,10 @@ impl Fm {
         if q.is_empty() {
             return;
         }
+        if self.at_bin() {
+            // the bin has no search of its own: the box filters what is in it
+            return self.bin_set_filter(q, cx);
+        }
         if self.at_pc() {
             cx.toast(t!("Сначала откройте диск", "Open a drive first", ja: "先にドライブを開いてください", pt: "Abra uma unidade primeiro", zh: "请先打开一个驱动器"), None);
             return;
@@ -760,6 +845,9 @@ impl Fm {
 
     pub fn clear_search(&mut self, cx: &mut Cx) {
         self.srch.set_text("");
+        if self.at_bin() {
+            return self.bin_set_filter("", cx);
+        }
         if self.searching() {
             self.query = None;
             let d = self.dir.clone();
@@ -791,7 +879,12 @@ impl Fm {
         let names = self.sel_names();
         let cursor = self.current().and_then(|i| self.rows.get(i)).map(|r| r.name.clone());
         let mut rows = std::mem::take(&mut self.rows);
-        if self.at_pc() {
+        if self.at_bin() {
+            // the bin keeps its items beside the rows: they are filtered and put in order together
+            let rows = self.bin_rows();
+            self.heads.clear();
+            self.set_rows(rows);
+        } else if self.at_pc() {
             let drives = std::mem::take(&mut self.drives);
             let mut pairs: Vec<_> = rows.drain(..).zip(drives).collect();
             let (col, asc) = self.sort;
@@ -857,7 +950,7 @@ impl Fm {
     /// Asks for the picture of row `i` once: its thumbnail, or its icon for a program.
     pub fn want_picture(&mut self, i: usize, size: i32) {
         let Some(r) = self.rows.get(i) else { return };
-        if r.dir || self.at_pc() {
+        if r.dir || self.virtual_dir() {
             return;
         }
         let p = self.row_path(i);
@@ -897,7 +990,7 @@ impl Fm {
         {
             return f.clone();
         }
-        let f = if self.at_pc() { Facts::default() } else { self.be.facts(&p) };
+        let f = if self.virtual_dir() { Facts::default() } else { self.be.facts(&p) };
         self.facts = Some((p, f.clone()));
         f
     }

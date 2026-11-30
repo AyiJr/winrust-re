@@ -11,9 +11,10 @@ use winrust_ui::{
 };
 
 use super::{
-    backend::{Backend, Clock, Do, Facts, Flag, Found, JobView, Opts, Places},
+    backend::{Backend, BinDone, BinItem, BinOp, Clock, Do, Facts, Flag, Found, JobView, Opts, Places},
+    bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE, sort_bin},
     demo::{Fake, build},
-    live::{MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TICK},
+    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TICK},
     model::*,
     ops::*,
     text,
@@ -27,12 +28,14 @@ struct T {
     focus: Option<Id>,
     menu: Option<(u32, Vec<MenuItem>)>,
     toasts: Vec<String>,
+    /// The last question the window put up: its tag and what it said.
+    dialog: Option<(u32, winrust_ui::widgets::overlay::Dialog)>,
 }
 
 impl T {
     fn new(state: &str) -> Self {
         let (fm, fake) = build(state);
-        Self { fm, fake, focus: None, menu: None, toasts: Vec::new() }
+        Self { fm, fake, focus: None, menu: None, toasts: Vec::new(), dialog: None }
     }
 
     fn cx(&self, alt: bool) -> Cx {
@@ -46,6 +49,7 @@ impl T {
                 Req::Focus(id) => self.focus = Some(id),
                 Req::Menu { tag, items, .. } => self.menu = Some((tag, items)),
                 Req::Toast { text, .. } => self.toasts.push(text),
+                Req::Dialog { tag, dialog } => self.dialog = Some((tag, dialog)),
                 _ => {}
             }
         }
@@ -88,6 +92,25 @@ impl T {
         let mut cx = self.cx(false);
         self.fm.message(msg, 0, 0, &mut cx);
         self.settle(cx);
+    }
+
+    /// The Recycle Bin's worker says it is done (the box is the window's to take back).
+    fn bin_done(&mut self, d: BinDone) {
+        let mut cx = self.cx(false);
+        self.fm.message(MSG_BIN_DONE, Box::into_raw(Box::new(d)) as usize, 0, &mut cx);
+        self.settle(cx);
+    }
+
+    /// The names of the items the Recycle Bin shows, in order.
+    fn bin_names(&self) -> Vec<String> {
+        self.fm.bin.iter().map(BinItem::name).collect()
+    }
+
+    /// Picks the bin's rows by the names the items had.
+    fn pick(&mut self, names: &[&str]) {
+        let ids: Vec<String> = self.fm.bin.iter().filter(|i| names.contains(&i.name().as_str())).map(|i| i.info.to_string_lossy().into_owned()).collect();
+        assert_eq!(ids.len(), names.len(), "{names:?} are all in the bin");
+        self.fm.select_names(&ids);
     }
 
     /// What the machine was asked since the last time (a listing's own housekeeping, `Navigated` and `Sizes`, is not looked at).
@@ -551,6 +574,9 @@ impl Backend for Barred {
     }
     fn bar(&self) -> bool {
         true
+    }
+    fn bin_items(&self) -> Vec<BinItem> {
+        self.0.bin_items()
     }
     fn places(&self) -> Places {
         self.0.places()
@@ -1162,4 +1188,319 @@ fn window_place_parses_and_rejects_junk() {
     assert!(super::parse_place("max 0 0 800").is_none());
     assert!(super::parse_place("big 0 0 800 600").is_none());
     assert!(super::parse_place("").is_none());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the Recycle Bin
+
+#[test]
+fn the_recycle_bin_is_a_place_of_the_window_opened_from_the_sidebar_and_by_its_address() {
+    let mut t = T::new("folder");
+    t.fake.take_calls();
+    t.click(ID_BIN, Button::Left);
+    assert_eq!(t.dir(), "::bin");
+    assert!(t.fm.at_bin() && t.fm.virtual_dir() && !t.fm.at_pc());
+    assert_eq!(t.fm.rows.len(), 12);
+    assert_eq!(t.fm.bin.len(), 12, "one item to a row");
+    assert_eq!(t.fm.title, "Корзина");
+    assert_eq!(t.fm.cols.cols.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Имя", "Исходное расположение", "Дата удаления", "Размер"]);
+    // it is no folder: not watched, nothing to go up to, no paths to act on
+    assert!(!t.fm.can_up());
+    t.fm.up(&mut Cx::default());
+    assert!(t.fm.at_bin());
+    let raw = t.fake.take_calls();
+    assert!(raw.iter().any(|c| c == "Unwatch") && raw.iter().all(|c| !c.starts_with("Navigated(") && !c.starts_with("Sizes {")), "{raw:?}");
+    // back goes to where we were, and the address box takes its name and its shell addresses
+    t.alt(VK_LEFT);
+    assert_eq!(t.dir(), r"C:\");
+    for typed in ["Корзина", "shell:RecycleBinFolder", "::{645FF040-5081-101B-9F08-00AA002F954E}"] {
+        t.press(VK_BACK); // up from C:\ is This PC; the address box takes it from there
+        t.ctrl(L);
+        t.fm.addr.set_text(typed);
+        t.press(VK_RETURN);
+        assert_eq!(t.dir(), "::bin", "{typed}");
+        t.alt(VK_LEFT);
+    }
+    // a click with the middle button opens it in a new tab
+    t.click(ID_BIN, Button::Middle);
+    assert_eq!(t.fm.tabs.last().map(|p| p.to_string_lossy().into_owned()).as_deref(), Some("::bin"));
+}
+
+#[test]
+fn the_bin_lists_what_was_deleted_with_where_from_and_when_and_sorts_by_every_column() {
+    let mut t = T::new("recycle-bin");
+    let total: u64 = t.fm.bin.iter().map(|i| i.size).sum();
+    assert_eq!(t.fm.status(), format!("{} \u{00B7} {}", text::items(12), crate::size_text(total)).replace("  \u{00B7}  ", " \u{00B7} ") + "  \u{00B7}  выбрано: 1 (48 KB)");
+    // the name is the item's own name, the row is called by its file in the bin
+    let i = t.fm.bin.iter().position(|b| b.name() == "install.log").unwrap();
+    assert_eq!(t.fm.shown_name(i), "install.log");
+    assert!(t.fm.rows[i].name.contains("$I"));
+    assert_eq!((t.fm.rows[i].size, t.fm.rows[i].dir), (18_400, false));
+    assert_eq!(t.fm.rows[i].time, t.fm.bin[i].deleted);
+    // the order of the window: by name, a symbol before the letters as in the folders
+    assert_eq!(t.bin_names()[..3], ["~setup.tmp", "config-old.toml", "design-v1.fig"]);
+    t.click(ID_COLS + 2, Button::Left); // Date deleted: oldest first, a second click turns it over
+    assert_eq!(t.bin_names()[0], "notes-2025.md");
+    t.click(ID_COLS + 2, Button::Left);
+    assert_eq!(t.bin_names()[0], "setup-logs.zip");
+    t.click(ID_COLS + 3, Button::Left); // Size
+    assert_eq!(t.bin_names()[0], "config-old.toml", "3100 bytes");
+    t.click(ID_COLS + 3, Button::Left);
+    assert_eq!(t.bin_names()[0], "system-2026-09-01.vhdx");
+    t.click(ID_COLS + 1, Button::Left); // Original location
+    assert_eq!(t.fm.bin[0].from(), r"C:\Projects");
+    // the picked row stays picked when the rows move
+    assert_eq!(t.fm.sel_names().len(), 1);
+    assert_eq!(t.fm.bin[t.fm.one().unwrap()].name(), "Plan 2026 (draft).docx");
+}
+
+#[test]
+fn bin_items_sort_by_name_in_natural_order_where_from_when_and_size_with_ties_by_name() {
+    let mk = |id: &str, orig: &str, size: u64, deleted: u64| BinItem { info: PathBuf::from(format!(r"C:\$Recycle.Bin\S\$I{id}")), data: PathBuf::new(), orig: PathBuf::from(orig), size, deleted, dir: false };
+    let mut v = vec![mk("1", r"C:\a\file10.txt", 5, 30), mk("2", r"D:\b\File2.txt", 5, 10), mk("3", r"C:\c\file1.txt", 1, 20)];
+    let names = |v: &[BinItem]| v.iter().map(BinItem::name).collect::<Vec<_>>();
+    sort_bin(&mut v, (0, true));
+    assert_eq!(names(&v), ["file1.txt", "File2.txt", "file10.txt"]);
+    sort_bin(&mut v, (0, false));
+    assert_eq!(names(&v), ["file10.txt", "File2.txt", "file1.txt"]);
+    sort_bin(&mut v, (1, true));
+    assert_eq!(names(&v), ["file10.txt", "file1.txt", "File2.txt"], "C:\\a, C:\\c, D:\\b");
+    sort_bin(&mut v, (2, true));
+    assert_eq!(names(&v), ["File2.txt", "file1.txt", "file10.txt"]);
+    sort_bin(&mut v, (3, true));
+    assert_eq!(names(&v), ["file1.txt", "File2.txt", "file10.txt"], "1 byte, then the two of 5 by name");
+}
+
+#[test]
+fn the_search_box_filters_the_bin_as_it_is_typed_and_asks_the_machine_for_nothing() {
+    let mut t = T::new("recycle-bin");
+    t.fake.take_calls();
+    assert!(t.ctrl(F));
+    t.text("down");
+    assert_eq!(t.fm.bin_filter, "down");
+    assert_eq!(t.bin_names().len(), 2, "setup-logs.zip and invoice-october.pdf were in Downloads");
+    assert!(t.fm.query.is_none() && !t.fm.searching(), "a filter, not a search through the disk");
+    assert_eq!(t.fm.status(), tf_of(2, 12));
+    t.text("loads");
+    assert_eq!(t.fm.bin.len(), 2);
+    t.text("zzz");
+    assert!(t.fm.rows.is_empty());
+    assert_eq!(t.fm.status(), tf_of(0, 12));
+    // Backspace in the box widens it again
+    t.press(0x08);
+    t.press(0x08);
+    t.press(0x08);
+    assert_eq!(t.fm.bin.len(), 2);
+    // Enter filters the same way; Esc clears the box and the filter, and the list has the keys again
+    t.press(VK_RETURN);
+    assert_eq!(t.focus, Some(ID_LIST));
+    t.press(VK_ESCAPE);
+    assert!(t.fm.bin_filter.is_empty() && t.fm.srch.text.is_empty());
+    assert_eq!(t.fm.bin.len(), 12);
+    assert!(t.calls().iter().all(|c| !c.starts_with("search")), "the machine was never asked to search");
+}
+
+/// "2 of 12 items" as the status line says it in Russian.
+fn tf_of(shown: usize, all: usize) -> String {
+    format!("Найдено: {shown} из {all}")
+}
+
+#[test]
+fn leaving_the_bin_empties_the_box_and_coming_back_starts_unfiltered() {
+    let mut t = T::new("recycle-bin-search");
+    assert_eq!(t.fm.bin.len(), 2);
+    assert_eq!(t.fm.srch.text, "downloads");
+    t.click(ID_PC, Button::Left);
+    assert!(t.fm.bin.is_empty() && t.fm.bin_all.is_empty() && t.fm.bin_filter.is_empty() && t.fm.srch.text.is_empty());
+    t.click(ID_BIN, Button::Left);
+    assert_eq!(t.fm.bin.len(), 12);
+}
+
+#[test]
+fn restore_goes_to_the_machine_with_the_picked_items_and_the_toast_says_what_came_back() {
+    let mut t = T::new("recycle-bin");
+    t.pick(&["install.log", "setup-logs.zip"]);
+    let ids: Vec<String> = t.fm.bin_selected().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    assert_eq!(ids.len(), 2);
+    // the menu of the rows: Restore and Delete permanently, the window's own (the shell has none for these)
+    let i = t.fm.one().or(t.fm.list.cursor).unwrap_or(0);
+    t.fm.list.cursor = Some(i);
+    t.click(row_id(ID_LIST, t.row(&ids[0])), Button::Right);
+    let (tag, items) = t.menu.take().expect("the bin's menu");
+    assert_eq!(tag, TAG_ITEM);
+    let has = |c: usize| items.iter().any(|m| m.value == Some(c));
+    assert!(has(I_BIN_RESTORE) && has(I_DELETE) && !has(I_COPY) && !has(I_CUT) && !has(I_RENAME) && !has(I_ZIP) && !has(I_OPEN));
+    assert!(items.iter().any(|m| m.value == Some(I_DELETE) && m.danger));
+    t.fm.item_command(I_BIN_RESTORE, &mut Cx::default());
+    let calls = t.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].starts_with("BinRestore([") && calls[0].contains("$I3F9A2B.zip") && calls[0].contains("$ID9150A.log"), "{calls:?}");
+    // the machine did it: the window is told, says how it went and lists the bin again
+    t.bin_done(BinDone { op: BinOp::Restore, done: 2, bytes: 1_381_548, first: "install.log".into(), failed: Vec::new() });
+    assert_eq!(t.toasts.last().map(String::as_str), Some("Восстановлено: 2 объекта"));
+    assert_eq!(t.fm.bin.len(), 10);
+    assert!(!t.bin_names().contains(&"install.log".to_string()));
+    t.bin_done(BinDone { op: BinOp::Restore, done: 1, bytes: 1, first: "a.txt".into(), failed: Vec::new() });
+    assert_eq!(t.toasts.last().map(String::as_str), Some("Восстановлено: «a.txt»"));
+    t.bin_done(BinDone { op: BinOp::Restore, done: 1, bytes: 1, first: "a.txt".into(), failed: vec![("b.txt".into(), "Access is denied.".into()), ("c.txt".into(), "x".into())] });
+    assert_eq!(t.toasts.last().map(String::as_str), Some("Не удалось восстановить «b.txt»: Access is denied. (и ещё 1)"));
+}
+
+#[test]
+fn the_previews_button_restores_the_picked_item() {
+    let mut t = T::new("recycle-bin");
+    assert_eq!(t.fm.sel_names().len(), 1);
+    t.click(ID_PV_OPEN, Button::Left);
+    let calls = t.calls();
+    assert!(calls.len() == 1 && calls[0].starts_with("BinRestore([") && calls[0].contains("$IC0DE41.docx"), "{calls:?}");
+    assert_eq!(t.fm.bin_facts(t.fm.one().unwrap()).len(), 3, "size, when it went, where it was");
+}
+
+#[test]
+fn delete_permanently_asks_first_with_cancel_focused_and_only_the_red_button_does_it() {
+    let mut t = T::new("recycle-bin");
+    t.pick(&["install.log"]);
+    t.fm.list.cursor = t.fm.one();
+    t.press(VK_DELETE);
+    let (tag, d) = t.dialog.take().expect("a question");
+    assert_eq!(tag, TAG_BIN_PURGE);
+    assert!(d.danger && d.cancel == 0 && d.buttons.len() == 2, "red, and the button that cancels is the first (the one with the focus)");
+    assert!(d.title.contains("install.log"), "{}", d.title);
+    assert!(t.calls().is_empty(), "nothing is deleted before the answer");
+    // Cancel (and Esc) does nothing
+    t.fm.command(TAG_BIN_PURGE, 0, &mut Cx::default());
+    assert!(t.calls().is_empty());
+    assert_eq!(t.fm.bin.len(), 12);
+    // the red button does, and only what was asked about
+    t.press(VK_DELETE);
+    t.pick(&["setup-logs.zip"]); // the picked row changed while the question was up: what was asked about is what goes
+    t.fm.command(TAG_BIN_PURGE, 1, &mut Cx::default());
+    let calls = t.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].starts_with("BinPurge([") && calls[0].contains("$ID9150A.log") && !calls[0].contains("3F9A2B"), "{calls:?}");
+    t.bin_done(BinDone { op: BinOp::Purge, done: 1, bytes: 18_400, first: "install.log".into(), failed: Vec::new() });
+    assert_eq!(t.toasts.last().map(String::as_str), Some("«install.log» удалён навсегда"));
+    assert_eq!(t.fm.bin.len(), 11);
+    // several: the question counts them
+    t.pick(&["notes-2025.md", "config-old.toml", "setup-logs.zip"]);
+    t.press(VK_DELETE);
+    assert!(t.dialog.take().unwrap().1.title.contains("3 объекта"));
+}
+
+#[test]
+fn empty_the_recycle_bin_asks_with_the_count_and_size_then_empties_and_says_how_much_was_freed() {
+    let mut t = T::new("recycle-bin");
+    t.click(ID_MORE, Button::Left);
+    let (tag, items) = t.menu.take().unwrap();
+    assert_eq!(tag, TAG_FOLDER);
+    let empty = items.iter().find(|m| m.value == Some(F_BIN_EMPTY)).expect("Empty Recycle Bin");
+    assert!(empty.danger && !empty.disabled && empty.kbd.contains("12"), "red, with the count");
+    assert!(items.iter().any(|m| m.value == Some(F_BIN_RESTORE_ALL) && !m.disabled));
+    assert!(items.iter().all(|m| !matches!(m.value, Some(F_NEW_FOLDER | F_NEW_TEXT | F_PASTE | F_TERMINAL | F_PIN | F_PROPS | F_GROUP))), "no new, paste, terminal or pin in the bin");
+    t.fm.folder_command(F_BIN_EMPTY, &mut Cx::default());
+    assert!(t.calls().is_empty());
+    let mut cx = Cx::default();
+    t.fm.folder_command(F_BIN_EMPTY, &mut cx);
+    t.settle(cx);
+    let (tag, d) = t.dialog.take().unwrap();
+    assert_eq!(tag, TAG_BIN_EMPTY);
+    assert!(d.danger && d.cancel == 0 && d.text.contains("12 объектов"), "{}", d.text);
+    t.fm.command(TAG_BIN_EMPTY, 0, &mut Cx::default());
+    assert!(t.calls().is_empty(), "Cancel leaves the bin alone");
+    t.fm.command(TAG_BIN_EMPTY, 1, &mut Cx::default());
+    assert_eq!(t.calls(), ["BinEmpty"]);
+    t.bin_done(BinDone { op: BinOp::Empty, done: 12, bytes: 860 << 20, first: "x".into(), failed: Vec::new() });
+    assert_eq!(t.toasts.last().map(String::as_str), Some("Корзина очищена · освобождено 860.0 MB"));
+    // and now it is empty: it says so, and the menu has the disabled line the design has
+    assert!(t.fm.rows.is_empty() && t.fm.bin_all.is_empty());
+    assert_eq!(t.fm.status(), "Пусто");
+    t.click(ID_MORE, Button::Left);
+    let (_, items) = t.menu.take().unwrap();
+    let empty = items.iter().find(|m| m.value == Some(F_BIN_EMPTY)).unwrap();
+    assert!(empty.disabled && !empty.danger && empty.text == "Корзина пуста", "{empty:?}");
+    assert!(items.iter().any(|m| m.value == Some(F_BIN_RESTORE_ALL) && m.disabled));
+}
+
+#[test]
+fn restore_all_takes_what_the_filter_leaves_and_says_so() {
+    let mut t = T::new("recycle-bin-search");
+    let mut cx = Cx::default();
+    t.fm.folder_command(F_BIN_RESTORE_ALL, &mut cx);
+    let calls = t.calls();
+    assert!(calls[0].starts_with("BinRestore([") && calls[0].matches("$I").count() == 2, "{calls:?}");
+    t.click(ID_MORE, Button::Left);
+    let (_, items) = t.menu.take().unwrap();
+    assert_eq!(items.iter().find(|m| m.value == Some(F_BIN_RESTORE_ALL)).map(|m| m.text.as_str()), Some("Восстановить найденное"));
+    // without a filter it is all of them
+    t.fm.clear_search(&mut Cx::default());
+    t.fm.folder_command(F_BIN_RESTORE_ALL, &mut Cx::default());
+    assert_eq!(t.calls()[0].matches("$I").count(), 12);
+}
+
+#[test]
+fn what_belongs_to_files_does_nothing_in_the_bin() {
+    let mut t = T::new("recycle-bin");
+    t.pick(&["install.log"]);
+    t.fm.list.cursor = t.fm.one();
+    t.ctrl(C);
+    t.ctrl(X);
+    t.ctrl(V);
+    t.ctrl(N);
+    t.press(VK_F2);
+    t.press(VK_RETURN);
+    t.press(VK_SPACE);
+    t.alt(VK_RETURN);
+    t.press(VK_BACK);
+    assert!(t.fm.ren.is_none() && t.fm.at_bin());
+    assert!(t.calls().is_empty(), "no copy, paste, new, rename, open, quick look or properties: {:?}", t.fake.take_calls());
+    // dragging the rows out starts nothing, and is no drag that waits for an end
+    let i = t.fm.one().unwrap();
+    let id = row_id(ID_LIST, i);
+    let mut cx = Cx::default();
+    t.fm.down(id, Button::Left, 300.0, 300.0, &mut cx);
+    t.fm.drag(id, 340.0, 305.0, &mut cx);
+    assert!(t.calls().is_empty() && !t.fm.dragging);
+    t.fm.release(id, &mut cx);
+    // a double click does not open it, and nothing can be dropped here
+    t.fm.double(id, &mut cx);
+    assert!(t.calls().is_empty());
+    t.fm.geo.content = Rect::new(0.0, 0.0, 800.0, 600.0);
+    assert!(!t.fm.drag_over(&[r"C:\x\a.txt".to_string()], 100.0, 100.0));
+    // even with the bar there the menu of an item is the window's own, not the shell's
+    let barred = Arc::new(Barred(Fake::default()));
+    let mut fm = Fm::new(barred.clone(), bin_dir());
+    let mut cx = Cx::default();
+    fm.load(bin_dir(), true, false, &mut cx);
+    fm.select_names(&[fm.rows[0].name.clone()]);
+    let mut cx = Cx::default();
+    fm.item_menu(None, &mut cx);
+    assert!(cx.reqs.iter().any(|r| matches!(r, Req::Menu { tag: TAG_ITEM, .. })), "the window's menu");
+    assert!(quiet(barred.0.take_calls()).iter().all(|c| !c.starts_with("ItemMenu")), "the bar was not asked");
+}
+
+#[test]
+fn a_watcher_message_that_comes_late_changes_nothing_in_the_bin_and_f5_lists_it_again() {
+    let mut t = T::new("recycle-bin");
+    t.fake.take_calls();
+    t.fake.bin.lock().unwrap().pop(); // someone else emptied a bit of it
+    watch(&mut t, false);
+    assert_eq!(t.fm.bin.len(), 12, "not watched: the listing waits for F5 or for our own operation");
+    t.press(VK_F5);
+    assert_eq!(t.fm.bin.len(), 11);
+    assert!(t.fm.sel_names().len() <= 1);
+    t.message(MSG_RELOAD);
+    assert_eq!(t.fm.bin.len(), 11);
+}
+
+#[test]
+fn an_empty_bin_and_a_filter_with_no_hit_say_so() {
+    let t = T::new("recycle-bin-empty");
+    assert!(t.fm.rows.is_empty());
+    assert_eq!(t.fm.status(), "Пусто");
+    assert!(!t.fm.bin_filtering());
+    let mut t = T::new("recycle-bin");
+    t.fm.bin_set_filter("zzzz", &mut Cx::default());
+    assert!(t.fm.rows.is_empty() && t.fm.bin_filtering() && t.fm.bin_all.len() == 12);
+    t.click(ID_EMPTY_BTN, Button::Left); // "Clear search"
+    assert_eq!(t.fm.bin.len(), 12);
 }

@@ -24,7 +24,7 @@ use windows_sys::Win32::{
 use winrust_common::{deskmenu, filemenu, t, tf};
 
 use super::{
-    backend::{DriveInfo, Do, Place, Places},
+    backend::{BinOp, DriveInfo, Do, Place, Places},
     look::{DriveKind, IconKind, Special},
 };
 
@@ -43,6 +43,8 @@ pub const MSG_BACK: u32 = WM_APP + 19;
 /// The watcher: `wp` 0 something in the folder changed, 1 the folder is gone.
 pub const MSG_WATCH: u32 = WM_APP + 21;
 pub const MSG_FORWARD: u32 = WM_APP + 20;
+/// The Recycle Bin's worker is done: `wp` is a `Box<BinDone>`.
+pub const MSG_BIN_DONE: u32 = WM_APP + 22;
 /// Posted to wake the subclass so that it runs what was queued.
 const MSG_WAKE: u32 = WM_APP + 60;
 /// The timer that waits for a plugged-in drive to settle: a drive's arrival is several messages, and the first of them comes before
@@ -347,7 +349,19 @@ pub fn run(owner: isize, d: Do) {
             post(owner, MSG_REGISTER);
         }
         Do::Register => crate::shellwin::register(owner),
+        Do::BinRestore(ids) => bin_work(owner, BinOp::Restore, ids),
+        Do::BinPurge(ids) => bin_work(owner, BinOp::Purge, ids),
+        Do::BinEmpty => bin_work(owner, BinOp::Empty, Vec::new()),
     }
+}
+
+/// The Recycle Bin's work (restoring, deleting for good) on a worker: a bin of thousands of files takes seconds, and the window keeps
+/// drawing. The window is told how it went.
+fn bin_work(owner: isize, op: BinOp, ids: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        let done = crate::recycle::run(op, &ids);
+        winrust_ui::window::post(owner, MSG_BIN_DONE, Box::into_raw(Box::new(done)) as usize, 0);
+    });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

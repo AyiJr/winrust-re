@@ -29,7 +29,8 @@ impl DropT {
         let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
         ht.pt = p;
         let i = super::put(list, super::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-        let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| r.dir && !r.hdr).map(|r| st.dir.join(&r.name)));
+        // a folder icon, or the Recycle Bin's
+        let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| (r.dir || r.name == crate::recycle::NAME) && !r.hdr).map(|r| super::row_path(&st.dir, &r.name)));
         // a folder that is being dragged is no target for itself
         let row = row.filter(|t| !self.dragged.borrow().contains(t));
         self.light(if row.is_some() { i } else { -1 });
@@ -56,6 +57,7 @@ impl DropT {
         unsafe {
             *e = match to {
                 None => DROPEFFECT_NONE,
+                Some(to) if crate::recycle::is_bin(&to) => DROPEFFECT_MOVE, // into the bin: it can be undone, as in Explorer
                 Some(to) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
                 Some(_) => DROPEFFECT_MOVE,
             }
@@ -91,6 +93,12 @@ impl IDropTarget_Impl for DropT_Impl {
             return Ok(());
         };
         let paths = hdrop_paths(o.ok()?)?;
+        if crate::recycle::is_bin(&to) {
+            unsafe { *e = DROPEFFECT_MOVE };
+            let _ = fileop(self.main as *mut c_void, Op::Delete, &paths, &to); // the shell's own confirmation and undo
+            unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
+            return Ok(());
+        }
         if super::desk() { super::desk::want_near((pt.x, pt.y)); } // the new icons appear at the drop point, on whichever monitor
         let copy = copies(k, paths.first(), &to);
         let paths = to_do(paths, &to, copy);

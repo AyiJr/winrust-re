@@ -11,7 +11,8 @@ use winrust_ui::{
 
 use super::{
     backend::{Do, Flag},
-    model::{Fm, ID_LIST, Ren, TAG_FOLDER, TAG_ITEM, TAG_PLACE, View, pc_dir},
+    bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE},
+    model::{Fm, ID_LIST, Ren, TAG_FOLDER, TAG_ITEM, TAG_PLACE, View, bin_dir, pc_dir},
 };
 
 // the choices of the folder's menu
@@ -76,6 +77,10 @@ impl Fm {
 
     /// Enter and a double click on row `i`; `new_tab` (a middle click) opens a folder in a new tab.
     pub fn open_row(&mut self, i: usize, new_tab: bool, cx: &mut Cx) {
+        // the items of the bin are no files: nothing opens there (Restore and Delete are its commands)
+        if self.at_bin() {
+            return;
+        }
         let Some(r) = self.rows.get(i) else { return };
         let (p, dir) = (self.row_path(i), r.dir);
         if dir {
@@ -93,7 +98,7 @@ impl Fm {
 
     pub fn copy(&mut self, cut: bool, cx: &mut Cx) {
         let paths = self.sel_paths();
-        if paths.is_empty() || self.at_pc() {
+        if paths.is_empty() || self.virtual_dir() {
             return;
         }
         match self.be.real_paths(&paths) {
@@ -104,22 +109,28 @@ impl Fm {
     }
 
     pub fn paste(&mut self) {
-        if !self.in_zip() && !self.at_pc() {
+        if !self.in_zip() && !self.virtual_dir() {
             self.be.run(self.hwnd, Do::Paste(self.dir.clone()));
         }
     }
 
     pub fn delete(&mut self) {
         let paths = self.sel_paths();
-        if paths.is_empty() || self.in_zip() || self.at_pc() {
+        if paths.is_empty() || self.in_zip() || self.virtual_dir() {
             return;
         }
         self.be.run(self.hwnd, Do::Delete { paths, dir: self.dir.clone() });
     }
 
+    /// The Delete key and the menu's Delete: a file goes to the Recycle Bin, an item in the Recycle Bin is deleted for good (after the
+    /// question).
+    pub fn delete_or_purge(&mut self, cx: &mut Cx) {
+        if self.at_bin() { self.bin_purge_ask(cx) } else { self.delete() }
+    }
+
     /// A new folder (or text document), named as Explorer names them, with its name already open for editing.
     pub fn new_entry(&mut self, folder: bool, cx: &mut Cx) {
-        if self.in_zip() || self.at_pc() {
+        if self.in_zip() || self.virtual_dir() {
             return;
         }
         if self.searching() {
@@ -137,6 +148,9 @@ impl Fm {
 
     pub fn props(&mut self) {
         let p = self.current().map_or_else(|| self.dir.clone(), |i| self.row_path(i));
+        if self.at_bin() {
+            return;
+        }
         if !self.at_pc() || self.current().is_some() {
             self.be.run(self.hwnd, Do::Props(p));
         }
@@ -146,7 +160,7 @@ impl Fm {
     // rename
 
     pub fn rename_begin(&mut self, i: usize, cx: &mut Cx) {
-        if self.in_zip() || self.at_pc() || self.searching() {
+        if self.in_zip() || self.virtual_dir() || self.searching() {
             return;
         }
         let Some(r) = self.rows.get(i) else { return };
@@ -211,7 +225,11 @@ impl Fm {
         if paths.is_empty() {
             return;
         }
-        if self.be.bar() && !self.in_zip() && !self.at_pc() {
+        if self.at_bin() {
+            // the shell has no menu for what is in the bin that does these: the window's own
+            return self.item_menu_own(at, cx);
+        }
+        if self.be.bar() && !self.in_zip() && !self.virtual_dir() {
             self.be.run(self.hwnd, Do::ItemMenu { dir: self.dir.clone(), paths, at });
             return;
         }
@@ -221,7 +239,7 @@ impl Fm {
     /// The window's own menu for the selection (no bar, an archive, a drive).
     pub fn item_menu_own(&mut self, at: Option<(f32, f32)>, cx: &mut Cx) {
         let (x, y) = at.or(cx.pointer).unwrap_or((self.geo.size.0 / 2.0, self.geo.size.1 / 2.0));
-        let items = self.item_items();
+        let items = if self.at_bin() { self.bin_item_items() } else { self.item_items() };
         if items.is_empty() {
             return;
         }
@@ -340,7 +358,8 @@ impl Fm {
                     self.places = self.be.places();
                 }
             }
-            I_DELETE => self.delete(),
+            I_DELETE => self.delete_or_purge(cx),
+            I_BIN_RESTORE => self.bin_restore(false),
             I_PROPS => self.props(),
             _ => {}
         }
@@ -351,6 +370,11 @@ impl Fm {
     pub fn folder_menu(&mut self, at: Rect, cx: &mut Cx) {
         let mut v: Vec<MenuItem> = Vec::new();
         let pc = self.at_pc();
+        let bin = self.at_bin();
+        if bin {
+            v.extend(self.bin_actions());
+            v.push(MenuItem::sep());
+        }
         v.push(
             MenuItem::new(t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看")).icon(ic::VIEW).submenu(vec![
                 MenuItem::new(t!("Список", "List", ja: "リスト", pt: "Lista", zh: "列表")).radio(self.view == View::List).value(F_VIEW_LIST),
@@ -370,7 +394,7 @@ impl Fm {
             MenuItem::sep(),
             MenuItem::new(t!("Папки сверху", "Folders first", ja: "フォルダーを先頭に表示", pt: "Pastas primeiro", zh: "文件夹优先")).radio(self.folders_first).value(F_FOLDERS_FIRST),
         ]));
-        if !pc {
+        if !pc && !bin {
             v.push(MenuItem::new(if self.group { t!("Не группировать", "Ungroup", ja: "グループ化を解除", pt: "Desagrupar", zh: "取消分组") } else { t!("Группировать по дате", "Group by date", ja: "日付でグループ化", pt: "Agrupar por data", zh: "按日期分组") }).icon(ic::GROUP).value(F_GROUP));
             v.push(MenuItem::sep());
             v.push(MenuItem::new(t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建")).icon(ic::NEW).disabled(self.in_zip() || self.searching()).submenu(vec![
@@ -382,7 +406,7 @@ impl Fm {
             v.push(MenuItem::sep());
         }
         v.push(MenuItem::new(t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新")).icon(ic::REFRESH).kbd("F5").value(F_REFRESH));
-        if !pc && !self.in_zip() {
+        if !pc && !bin && !self.in_zip() {
             v.push(MenuItem::sep());
             v.push(MenuItem::new(t!("Открыть в Терминале", "Open in Terminal", ja: "ターミナルで開く", pt: "Abrir no Terminal", zh: "在终端中打开")).icon(ic::TERM).value(F_TERMINAL));
             if self.be.tool("winrust-disk") {
@@ -421,6 +445,8 @@ impl Fm {
                 self.places = self.be.places();
             }
             F_PROPS => self.props(),
+            F_BIN_RESTORE_ALL => self.bin_restore(true),
+            F_BIN_EMPTY => self.bin_empty_ask(cx),
             _ => {}
         }
         cx.invalidate();
@@ -465,7 +491,7 @@ impl Fm {
     /// (our own operation and its echo are one reload), one that differs keeps the scroll, the pick and the focus; while something is going
     /// on it waits (a timer asks again).
     pub fn watch_event(&mut self, gone: bool, cx: &mut Cx) {
-        if self.searching() || self.at_pc() {
+        if self.searching() || self.virtual_dir() {
             return;
         }
         if gone {
@@ -552,6 +578,10 @@ impl Fm {
         if text.eq_ignore_ascii_case(&self.label_of(&pc_dir())) {
             self.addr_edit = false;
             self.go(pc_dir(), cx);
+            cx.focus(ID_LIST);
+        } else if text.eq_ignore_ascii_case(&self.label_of(&bin_dir())) || crate::recycle::is_address(&text) {
+            self.addr_edit = false;
+            self.go(bin_dir(), cx);
             cx.focus(ID_LIST);
         } else if !text.is_empty() && self.be.is_target(&p) {
             self.addr_edit = false;

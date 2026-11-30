@@ -177,6 +177,25 @@ pub fn files(n: usize) -> String {
     }
 }
 
+/// "5 items" (what the Recycle Bin holds).
+#[must_use]
+pub fn items(n: usize) -> String {
+    match lang!() {
+        Lang::Ru => {
+            let w = match (n % 10, n % 100) {
+                (1, x) if x != 11 => "объект",
+                (2..=4, x) if !(12..=14).contains(&x) => "объекта",
+                _ => "объектов",
+            };
+            format!("{n} {w}")
+        }
+        Lang::Ja => format!("{n} 個の項目"),
+        Lang::Zh => format!("{n} 个项目"),
+        Lang::Pt => format!("{n} {}", if n == 1 { "item" } else { "itens" }),
+        Lang::En => format!("{n} item{}", if n == 1 { "" } else { "s" }),
+    }
+}
+
 #[must_use]
 pub fn drives(n: usize) -> String {
     match lang!() {

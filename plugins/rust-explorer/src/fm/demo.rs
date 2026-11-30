@@ -12,16 +12,17 @@ use std::{
 use winrust_ui::core::App;
 
 use super::{
-    backend::{Backend, Clock, DriveInfo, Do, Facts, Flag, Found, JobView, Opts, Place, Places},
+    backend::{Backend, BinItem, Clock, DriveInfo, Do, Facts, Flag, Found, JobView, Opts, Place, Places},
     look::{DriveKind, IconKind, Special},
-    model::{Fm, Hook, Ren, View, pc_dir},
+    model::{Fm, Hook, Ren, View, bin_dir, pc_dir},
     text,
 };
 use crate::Row;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 17] = [
-    "folder", "this-pc", "images", "empty", "search", "nothing-found", "large-icons", "grouped", "no-preview", "file-menu", "folder-menu", "renaming", "copying", "usb-ejected", "pictures-list", "deep", "many",
+pub const STATES: [&str; 22] = [
+    "folder", "this-pc", "images", "empty", "search", "nothing-found", "large-icons", "grouped", "no-preview", "file-menu", "folder-menu", "renaming", "copying", "usb-ejected", "pictures-list", "deep", "many", "recycle-bin", "recycle-bin-empty",
+    "recycle-bin-menu", "recycle-bin-search", "recycle-bin-ask",
 ];
 
 const GIB: f64 = 1_073_741_824.0;
@@ -97,6 +98,31 @@ fn tree() -> HashMap<PathBuf, Vec<Row>> {
     t
 }
 
+/// An item of the made-up Recycle Bin: the id of its `$I` file, where it was, how big, when it went.
+fn bin_item(id: &str, orig: &str, size: u64, deleted: &str, dir: bool) -> BinItem {
+    let base = r"C:\$Recycle.Bin\S-1-5-21-1004336348-1177238915-682003330-1001";
+    BinItem { info: p(&format!(r"{base}\$I{id}")), data: p(&format!(r"{base}\$R{id}")), orig: p(orig), size, deleted: when(deleted), dir }
+}
+
+/// What the made-up Recycle Bin holds (in no order: the window sorts).
+pub fn bin_list() -> Vec<BinItem> {
+    let b = bin_item;
+    vec![
+        b("3F9A2B.zip", &format!(r"{HOME}\Downloads\setup-logs.zip"), 1_363_148, "2026-11-26 16:05", false),
+        b("A12C88.png", &format!(r"{HOME}\Pictures\Screenshots\old-settings.png"), 1_187_840, "2026-11-26 09:12", false),
+        b("B7710E", r"C:\Projects\dead-shelter\node_modules", 88_080_384, "2026-11-25 22:40", true),
+        b("C0DE41.docx", &format!(r"{HOME}\Documents\Plan 2026 (draft).docx"), 49_152, "2026-11-24 18:20", false),
+        b("D9150A.log", r"C:\Temp\install.log", 18_400, "2026-11-24 09:12", false),
+        b("E44B17.fig", r"D:\Projects\duet\design-v1.fig", 24_117_248, "2026-11-20 14:03", false),
+        b("F2029C.tmp", r"C:\Windows\Temp\~setup.tmp", 2_400_000, "2026-11-19 07:58", false),
+        b("G7E31D.jpg", &format!(r"{HOME}\Pictures\IMG_2031 copy.jpg"), 5_033_164, "2026-11-12 23:41", false),
+        b("H0B6F2.pdf", &format!(r"{HOME}\Downloads\invoice-october.pdf"), 225_280, "2026-10-30 11:22", false),
+        b("I5C09A.toml", r"C:\Projects\WinRust\config-old.toml", 3100, "2026-10-28 10:00", false),
+        b("J81D47.vhdx", r"D:\Backups\system-2026-09-01.vhdx", 118_111_600_640, "2026-10-01 03:10", false),
+        b("K2A9E5.md", r"C:\Projects\notes-2025.md", 6100, "2025-12-31 21:00", false),
+    ]
+}
+
 fn drive_list() -> Vec<DriveInfo> {
     let g = |x: f64| (x * GIB) as u64;
     vec![
@@ -150,6 +176,8 @@ fn picture(seed: u32, w: i32, h: i32) -> Vec<u32> {
 pub struct Fake {
     pub fs: Mutex<HashMap<PathBuf, Vec<Row>>>,
     pub drives: Mutex<Vec<DriveInfo>>,
+    /// The Recycle Bin: what the window asks to restore or delete is gone from it here, so that the next listing shows it.
+    pub bin: Mutex<Vec<BinItem>>,
     pub pins: Mutex<Vec<PathBuf>>,
     flags: Mutex<(bool, bool)>,
     pub job: Mutex<Option<JobView>>,
@@ -162,7 +190,7 @@ pub struct Fake {
 
 impl Default for Fake {
     fn default() -> Self {
-        Self { fs: Mutex::new(tree()), drives: Mutex::new(drive_list()), pins: Mutex::new(vec![p(r"C:\Projects")]), flags: Mutex::new((false, true)), job: Mutex::new(None), calls: Mutex::new(Vec::new()), era: AtomicU32::new(1), single: AtomicBool::new(false) }
+        Self { fs: Mutex::new(tree()), drives: Mutex::new(drive_list()), bin: Mutex::new(bin_list()), pins: Mutex::new(vec![p(r"C:\Projects")]), flags: Mutex::new((false, true)), job: Mutex::new(None), calls: Mutex::new(Vec::new()), era: AtomicU32::new(1), single: AtomicBool::new(false) }
     }
 }
 
@@ -336,8 +364,17 @@ impl Backend for Fake {
         self.single.load(Relaxed)
     }
 
+    fn bin_items(&self) -> Vec<BinItem> {
+        self.bin.lock().unwrap().clone()
+    }
+
     fn run(&self, _owner: isize, d: Do) {
         self.note(format!("{d:?}"));
+        match &d {
+            Do::BinRestore(ids) | Do::BinPurge(ids) => self.bin.lock().unwrap().retain(|i| !ids.contains(&i.info)),
+            Do::BinEmpty => self.bin.lock().unwrap().clear(),
+            _ => {}
+        }
     }
 }
 
@@ -354,7 +391,7 @@ pub fn build(state: &str) -> (Fm, Arc<Fake>) {
     fm.tabs = vec![p(r"C:\"), p(&format!(r"{HOME}\Downloads"))];
     let mut cx = winrust_ui::frame::Cx::default();
     let go = |fm: &mut Fm, d: &str, cx: &mut winrust_ui::frame::Cx| {
-        fm.load(if d == "pc" { pc_dir() } else { p(d) }, true, false, cx);
+        fm.load(match d { "pc" => pc_dir(), "bin" => bin_dir(), _ => p(d) }, true, false, cx);
         fm.tabs[0] = fm.dir.clone();
     };
     let pics = format!(r"{HOME}\Pictures");
@@ -367,6 +404,21 @@ pub fn build(state: &str) -> (Fm, Arc<Fake>) {
             fm.tabs = vec![p(&pics)];
             go(&mut fm, &pics, &mut cx);
             fm.select_names(&["mountains.jpg".to_string()]);
+        }
+        "recycle-bin" | "recycle-bin-menu" | "recycle-bin-search" | "recycle-bin-ask" | "recycle-bin-empty" => {
+            if state == "recycle-bin-empty" {
+                fake.bin.lock().unwrap().clear();
+            }
+            fm.tabs = vec![bin_dir()];
+            go(&mut fm, "bin", &mut cx);
+            if state == "recycle-bin-search" {
+                fm.srch.set_text("downloads");
+                fm.bin_set_filter("downloads", &mut cx);
+            }
+            let pick = fm.bin.iter().find(|i| i.name().starts_with("Plan 2026")).map(|i| i.info.to_string_lossy().into_owned());
+            if let Some(n) = pick.filter(|_| state != "recycle-bin-search") {
+                fm.select_names(&[n]);
+            }
         }
         "empty" => {
             fm.tabs = vec![p(&format!(r"{HOME}\Music"))];
@@ -413,6 +465,8 @@ pub fn build(state: &str) -> (Fm, Arc<Fake>) {
             fm.select_names(&["Projects".to_string()]);
             fm.hook = Hook::ItemMenu;
         }
+        "recycle-bin-menu" => fm.hook = Hook::ItemMenu,
+        "recycle-bin-ask" => fm.hook = Hook::EmptyAsk,
         "folder-menu" => {
             fm.list.sel.clear();
             fm.hook = Hook::FolderMenu;
@@ -437,7 +491,7 @@ pub fn build(state: &str) -> (Fm, Arc<Fake>) {
     }
     // the pictures of the state: a made-up photograph for every image in view
     let era = fm.era;
-    let paths: Vec<(usize, PathBuf)> = (0..fm.rows.len()).filter(|&i| !fm.rows[i].dir && crate::is_pic(&fm.row_path(i))).map(|i| (i, fm.row_path(i))).collect();
+    let paths: Vec<(usize, PathBuf)> = (0..fm.rows.len()).filter(|&i| !fm.at_bin() && !fm.rows[i].dir && crate::is_pic(&fm.row_path(i))).map(|i| (i, fm.row_path(i))).collect();
     for (k, (_, path)) in paths.into_iter().enumerate() {
         fm.got_picture(era, path, false, (96, 72), picture(k as u32, 96, 72));
     }
