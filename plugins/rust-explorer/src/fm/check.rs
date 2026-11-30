@@ -2,6 +2,8 @@
 //! on real windows put where nobody sees them, on made-up folders that never touch the machine (`demo::Fake`), and for the live parts
 //! (listing, renaming, pictures, the queue of what must run outside the window's call) on a temp folder the test makes itself.
 //!
+//! * `--bench launch`: what starting a file costs, from the request to the shell's call returning, on a console program of this machine's
+//!   (a copy of `where.exe`, asked for its help text: it shows nothing and stops), and what the window does for it on its own thread.
 //! * `--bench [open|listing|hover|scroll|menu|resize|rest|memory|all]`, the form of the other windows' benchmark. `open` is the generic
 //!   one (the time from `main` to the first frame committed); `listing` reads a folder of 10,000 files on disk and shows it; `hover`
 //!   sweeps the pointer over the toolbar, the sidebar and the rows, `scroll` runs the wheel over 10,000 rows, `menu` opens the folder's
@@ -24,7 +26,7 @@ use winrust_ui::{
 };
 
 use super::{
-    backend::{Backend, Real},
+    backend::{Backend, Opts, Real},
     demo,
     model::*,
 };
@@ -43,6 +45,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
     if let Some(rest) = after("--bench") {
         let what = rest.first().map_or("all", String::as_str);
         return match what {
+            "launch" => Some(launch()),
             "listing" | "hover" | "scroll" | "menu" | "resize" | "rest" | "memory" | "all" => Some(bench(what)),
             // `open` is the generic one: it starts the exe again with `open1`
             _ => None,
@@ -172,6 +175,79 @@ fn temp_folder(name: &str, n: usize) -> PathBuf {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // --bench
+
+/// `--bench launch`: ten starts of a copy of `where.exe` through the code the window starts a file with, one after the other: the time the
+/// window's own thread spends on the request, and the time until the shell's call returned (the program is up by then).
+fn launch() -> i32 {
+    use std::sync::mpsc;
+    let dir = std::env::temp_dir().join(format!("rx-launch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return 1;
+    }
+    let exe = dir.join("where-copy.exe");
+    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    if std::fs::copy(system.join(r"System32\where.exe"), &exe).is_err() {
+        return 1;
+    }
+    // the same checks the request makes on the window's thread before the shell is called: a file in a zip? our viewer for a picture?
+    let n = 2000;
+    let t = Instant::now();
+    for _ in 0..n {
+        std::hint::black_box((crate::zip_names(std::slice::from_ref(&exe)).is_some(), crate::tool("photoview").is_some() && crate::is_pic(&exe)));
+    }
+    println!("the request's own checks on the window's thread: {:.1} us", t.elapsed().as_secs_f64() * 1e6 / f64::from(n));
+    let (mut thread_ms, mut call_ms) = (Vec::new(), Vec::new());
+    for _ in 0..10 {
+        let (tx, rx) = mpsc::channel();
+        let t0 = Instant::now();
+        crate::shell_call(std::ptr::null_mut(), None, &exe, Some("/?"), move |code| {
+            let _ = tx.send((t0.elapsed(), code));
+        });
+        thread_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            Ok((d, code)) => {
+                call_ms.push(d.as_secs_f64() * 1000.0);
+                if code <= 32 {
+                    println!("the shell answered {code}");
+                }
+            }
+            Err(_) => println!("no answer in 20 s"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let (a, b) = (stats(&mut thread_ms), stats(&mut call_ms));
+    println!("window's thread, request to return   mean {:7.3}  p95 {:7.3}  max {:7.3} ms", a.0, a.1, a.2);
+    println!("request to the shell's call returned mean {:7.3}  p95 {:7.3}  max {:7.3} ms ({} starts)", b.0, b.1, b.2, call_ms.len());
+    // a folder opened: the listing the window takes on its own thread, 300 files and 30 folders
+    let folder = dir.join("many");
+    let _ = std::fs::create_dir_all(&folder);
+    for i in 0..300 {
+        let _ = std::fs::write(folder.join(format!("file {i:04}.txt")), b"x");
+    }
+    for i in 0..30 {
+        let _ = std::fs::create_dir_all(folder.join(format!("folder {i:02}")));
+    }
+    let mut list_ms = Vec::new();
+    for _ in 0..20 {
+        let t = Instant::now();
+        let rows = Real.list(&folder, &Opts { col: 0, asc: true, hidden: false, icons: false, group: false, folders_first: true });
+        list_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(rows);
+    }
+    let l = stats(&mut list_ms);
+    println!("a folder of 330 entries listed         mean {:7.3}  p95 {:7.3}  max {:7.3} ms", l.0, l.1, l.2);
+    let mut facts_ms = Vec::new();
+    for _ in 0..20 {
+        let t = Instant::now();
+        std::hint::black_box(Real.facts(&folder));
+        facts_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let f = stats(&mut facts_ms);
+    println!("the preview's facts of that folder     mean {:7.3}  p95 {:7.3}  max {:7.3} ms (on the window's thread)", f.0, f.1, f.2);
+    let _ = std::fs::remove_dir_all(&dir);
+    0
+}
 
 fn stats(v: &mut [f64]) -> (f64, f64, f64) {
     if v.is_empty() {

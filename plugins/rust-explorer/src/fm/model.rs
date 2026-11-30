@@ -256,6 +256,15 @@ pub struct Fm {
     pub quiet: bool,
     /// How the columns were set up last (0 folder, 1 This PC, 2 search hits): their widths are reset only when that changes.
     pub col_mode: u8,
+    /// The file being started (a program, a document): a repeat of the click does not start it again, and the window says it is starting.
+    pub launch: crate::gate::Gate,
+    /// What it is called, for the status line.
+    pub launch_name: String,
+    /// The last frame showed "starting": one more is drawn when it stops.
+    pub launch_shown: bool,
+    /// The paths of the last two clicks of the left button on a row, the older first: a double click is two clicks on one file, which
+    /// a listing taken between them may have changed under the same row number.
+    pub click_paths: [Option<PathBuf>; 2],
 }
 
 impl Fm {
@@ -324,6 +333,10 @@ impl Fm {
             watch_pending: false,
             quiet: false,
             col_mode: 9,
+            launch: crate::gate::Gate::default(),
+            launch_name: String::new(),
+            launch_shown: false,
+            click_paths: [None, None],
         };
         fm.set_titles();
         fm

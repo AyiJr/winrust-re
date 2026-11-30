@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, GCS_RESULTREADSTR, GCS_RESULTSTR, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -315,7 +315,23 @@ impl Host {
         } else {
             self.arm();
         }
+        self.show_working_cursor();
         later
+    }
+
+    /// Windows asks for the cursor only when the mouse moves; the little wheel that says "starting" must come, and go, at once.
+    fn show_working_cursor(&self) {
+        if self.core.pointer.is_none() {
+            return;
+        }
+        // SAFETY: stock cursors and the current one, on the window's own thread.
+        unsafe {
+            let wheel = LoadCursorW(null_mut(), IDC_APPSTARTING);
+            let want = self.core.cursor();
+            if (want == Cursor::Working) != (GetCursor() == wheel) {
+                SetCursor(LoadCursorW(null_mut(), cursor_id(want)));
+            }
+        }
     }
 
     fn set_dpi(&mut self, dpi: u32) {
@@ -391,6 +407,24 @@ pub(crate) fn event(hwnd: HWND, f: impl FnOnce(&mut Host) -> Option<Act>) {
     }
 }
 
+/// When the message being handled was posted, on `now`'s clock: the window may handle it late (a folder being read, a frame being
+/// made), and a double click is judged by when the buttons went down, not by when the window got to them.
+fn posted_at(now: u64) -> u64 {
+    // SAFETY: plain queries of the message being handled and the tick count (both in milliseconds since the system started, wrapping).
+    let age = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount().wrapping_sub(GetMessageTime() as u32) };
+    // a stamp from the far past (a clock that jumped) is no stamp
+    now.saturating_sub(u64::from(if age > 60_000 { 0 } else { age }))
+}
+
+/// The system's time and rectangle for a double click: what the user set in Mouse settings.
+fn double_click_limits(dpi: u32) -> crate::dblclick::DoubleClick {
+    // SAFETY: plain queries.
+    let (ms, w, h) = unsafe { (GetDoubleClickTime(), GetSystemMetricsForDpi(SM_CXDOUBLECLK, dpi), GetSystemMetricsForDpi(SM_CYDOUBLECLK, dpi)) };
+    let s = dpi as f32 / 96.0;
+    // the rectangle is centred on the first press: half of it either way; never smaller than the default, which the old window used
+    crate::dblclick::DoubleClick { ms: u64::from(ms), dx: (w as f32 / 2.0 / s).max(4.0), dy: (h as f32 / 2.0 / s).max(4.0) }
+}
+
 fn xy(lp: LPARAM) -> (i32, i32) {
     ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32)
 }
@@ -408,6 +442,7 @@ fn cursor_id(c: Cursor) -> *const u16 {
         Cursor::SizeWE => IDC_SIZEWE,
         Cursor::SizeNS => IDC_SIZENS,
         Cursor::Move => IDC_SIZEALL,
+        Cursor::Working => IDC_APPSTARTING,
     }
 }
 
@@ -643,9 +678,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // SAFETY: capturing the mouse for our own window: a held item follows the pointer beyond it.
             unsafe { SetCapture(hwnd) };
             let (m, _) = mods();
+            let posted = posted_at(now);
             event(hwnd, |h| {
                 h.core.held = m;
                 let s = h.core.scale;
+                h.core.set_input(posted, double_click_limits(h.dpi));
                 h.core.down(b, x as f32 / s, y as f32 / s, now);
                 h.core.ask_redraw();
                 None
@@ -662,9 +699,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // SAFETY: releases the capture taken above (a no-op without one).
             unsafe { ReleaseCapture() };
             let (m, _) = mods();
+            let posted = posted_at(now);
             event(hwnd, |h| {
                 h.core.held = m;
                 let s = h.core.scale;
+                h.core.set_input(posted, double_click_limits(h.dpi));
                 let act = h.core.up(b, x as f32 / s, y as f32 / s, now);
                 h.core.ask_redraw();
                 act
