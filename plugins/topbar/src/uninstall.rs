@@ -142,12 +142,13 @@ pub fn remove_store(family: &str) -> Result<(), String> {
 
 // ---- desktop apps ----
 
-/// Runs the app's own uninstaller when the registry says which one it is; else opens WinRust Settings on the Apps page with the
-/// app's name in its search box. Reads the registry, so it is a thread's job.
+/// Runs the app's own uninstaller when the registry surely says which one it is (the exe's own entry: see `entries::find`; the
+/// name alone never does) and it can be started the way its entry allows; anything less sure opens WinRust Settings on the Apps
+/// page with the app's name in its search box. Reads the registry, so it is a thread's job.
 pub fn uninstall_desktop(name: &str, target: &str) {
     let list = entries::programs();
-    match entries::find(&list, target, name) {
-        Found::One(i) if entries::run(&list[i].uninstall) => {}
+    match entries::find(&list, target) {
+        Found::One(i) if entries::run(&list[i]) => {}
         _ => winrust_common::settings::open_apps(name),
     }
 }
@@ -225,8 +226,8 @@ mod tests {
         println!("{} uninstall entries", list.len());
         for a in crate::apps::all() {
             match removal(&a) {
-                Some(Removal::Desktop(t)) => match entries::find(&list, &t, &a.name) {
-                    Found::One(i) => println!("ONE      {:<32} -> {} | {}", a.name, list[i].name, list[i].uninstall),
+                Some(Removal::Desktop(t)) => match entries::find(&list, &t) {
+                    Found::One(i) => println!("ONE      {:<32} -> {} | {}{}", a.name, list[i].name, list[i].uninstall, if list[i].per_user { "  [per-user]" } else { "" }),
                     Found::Several => println!("SEVERAL  {:<32}    {t}", a.name),
                     Found::None => println!("NONE     {:<32}    {t}", a.name),
                 },

@@ -350,7 +350,12 @@ pub fn night_helper() {
 
 // ---- installed programs (read and started by winrust_common::uninstall, which the bar's Start menu uses as well) ----
 
-pub use winrust_common::uninstall::{Program as App, programs, run as uninstall};
+pub use winrust_common::uninstall::{Program as App, run as uninstall};
+
+/// The programs, a name once (the machine-wide entry first).
+pub fn programs() -> Vec<App> {
+    winrust_common::uninstall::by_name(winrust_common::uninstall::programs())
+}
 #[cfg(test)]
 pub use winrust_common::uninstall::install_date;
 

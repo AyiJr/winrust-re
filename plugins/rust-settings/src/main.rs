@@ -154,7 +154,8 @@ pub enum Cmd {
     Vpn(ext::Vpn),
     CleanTemp,
     EmptyBin,
-    Uninstall(String),
+    /// A program's own uninstaller (with where its entry came from: a per-user one never runs elevated).
+    Uninstall(Box<ext::App>),
     BtPair(String),
     BtUnpair(String),
     BtScan,

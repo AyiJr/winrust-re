@@ -3,7 +3,7 @@
 //! the removal on a thread of its own and the card shows that it is going on; when it is over the card closes, or says what went
 //! wrong.
 
-use std::sync::mpsc::Receiver;
+use std::{cell::Cell, sync::mpsc::Receiver};
 
 use super::anim::{EASE, SPRING};
 use super::gfx::{Canvas, Font, Gfx, Rect, Rgba};
@@ -40,13 +40,16 @@ pub struct RemovePanel {
     start: Box<dyn Fn() -> Receiver<Result<(), String>>>,
     done: Option<Receiver<Result<(), String>>>,
     phase: Phase,
+    /// The button the keys are on: Cancel to start with, as in the other dialogs that ask about something that cannot be undone.
+    /// Enter does what it says; the arrows move it.
+    focus: Cell<i32>,
     screen: (f32, f32),
 }
 
 impl RemovePanel {
     #[must_use]
     pub fn new(name: &str, start: impl Fn() -> Receiver<Result<(), String>> + 'static) -> Self {
-        Self { name: name.to_string(), start: Box::new(start), done: None, phase: Phase::Ask, screen: (1440.0, 900.0) }
+        Self { name: name.to_string(), start: Box::new(start), done: None, phase: Phase::Ask, focus: Cell::new(CANCEL), screen: (1440.0, 900.0) }
     }
 
     /// The card as it is while the removal runs, or after it failed with `why` (the previews).
@@ -134,14 +137,18 @@ impl RemovePanel {
         c.text_wrapped(&self.body(), Rect::new(k.x + PAD_X, k.y + 128.0, w, 62.0), Font::new(14.0, 400), DIM, 20.0, 3);
 
         let (cancel, action) = self.buttons();
+        // the key focus: a ring of the accent round the button Enter would press
+        let ring = |c: &mut Canvas<'_>, r: Rect| c.ring(r.inset(-3.0), 17.0, 2.0, accent.alpha(0.9));
         match self.phase {
             Phase::Ask => {
+                ring(c, if self.focus.get() == ACTION { action } else { cancel });
                 button(c, f, CANCEL, cancel, t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"), Rgba::white(0.09), INK);
                 button(c, f, ACTION, action, t!("Удалить", "Uninstall", ja: "アンインストール", pt: "Desinstalar", zh: "卸载"), RED, Rgba::pure_white(1.0));
             }
             Phase::Working => {}
             Phase::Failed(_) => {
                 let both = Rect::new(cancel.x, cancel.y, cancel.w * 2.0 + 10.0, cancel.h);
+                ring(c, both);
                 button(c, f, CANCEL, both, "OK", accent.accent_fill(), ON_ACCENT);
             }
         }
@@ -217,12 +224,13 @@ impl Content for RemovePanel {
         }
     }
 
-    /// Enter removes (or, after a failure, closes); while it works nothing asks anything.
+    /// Enter presses the button the keys are on (Cancel until an arrow moves them), and after a failure closes; while it works
+    /// nothing asks anything.
     fn key(&mut self, vk: u32, cx: &mut Cx) -> bool {
         if vk == VK_RETURN {
             match self.phase {
-                Phase::Ask => self.confirm(),
-                Phase::Failed(_) => cx.close(),
+                Phase::Ask if self.focus.get() == ACTION => self.confirm(),
+                Phase::Ask | Phase::Failed(_) => cx.close(),
                 Phase::Working => {}
             }
         }
@@ -230,16 +238,17 @@ impl Content for RemovePanel {
     }
 
     fn nav(&self, from: Option<i32>, dir: Dir) -> Option<i32> {
+        let _ = from;
         if self.phase != Phase::Ask {
             return Some(CANCEL);
         }
-        Some(match (from, dir) {
-            (_, Dir::First) | (Some(ACTION), Dir::Up | Dir::Left) => CANCEL,
-            (_, Dir::Last) | (Some(CANCEL), Dir::Down | Dir::Right) => ACTION,
-            (None, Dir::Down | Dir::Right) => CANCEL,
-            (None, Dir::Up | Dir::Left) => ACTION,
-            (Some(id), _) => id,
-        })
+        // the keys' own focus, not the pointer's hover: Enter acts on what the arrows chose
+        let to = match dir {
+            Dir::First | Dir::Up | Dir::Left => CANCEL,
+            Dir::Last | Dir::Down | Dir::Right => ACTION,
+        };
+        self.focus.set(to);
+        Some(to)
     }
 
     /// The removal's end: the card goes, or says why not.
@@ -270,16 +279,14 @@ impl Content for RemovePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering::Relaxed},
-        mpsc,
-    };
+    use std::{cell::Cell, sync::mpsc};
 
-    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    // a test's own count: the tests run side by side, each on a thread of its own, and the removal starts on that thread
+    thread_local! { static RUNS: Cell<usize> = const { Cell::new(0) } }
 
     fn panel(result: Result<(), String>) -> RemovePanel {
         RemovePanel::new("Photo Lab", move || {
-            RUNS.fetch_add(1, Relaxed);
+            RUNS.set(RUNS.get() + 1);
             let (tx, rx) = mpsc::channel();
             tx.send(result.clone()).unwrap();
             rx
@@ -287,13 +294,32 @@ mod tests {
     }
 
     #[test]
+    fn enter_presses_the_focused_button_and_the_focus_starts_on_cancel() {
+        let before = RUNS.get();
+        let mut p = panel(Ok(()));
+        let mut cx = Cx::default();
+        assert!(p.key(VK_RETURN, &mut cx));
+        assert!(cx.close_asked() && p.phase == Phase::Ask, "Enter at once refuses");
+        assert_eq!(RUNS.get(), before);
+        // an arrow moves the focus to Uninstall; Enter then removes
+        let mut p = panel(Ok(()));
+        let mut cx = Cx::default();
+        assert_eq!(p.nav(None, Dir::Right), Some(ACTION));
+        assert_eq!(p.nav(Some(ACTION), Dir::Left), Some(CANCEL));
+        assert_eq!(p.nav(None, Dir::Down), Some(ACTION));
+        p.key(VK_RETURN, &mut cx);
+        assert!(!cx.close_asked() && p.phase == Phase::Working);
+        assert_eq!(RUNS.get(), before + 1);
+    }
+
+    #[test]
     fn nothing_is_removed_until_uninstall_is_pressed() {
-        let before = RUNS.load(Relaxed);
+        let before = RUNS.get();
         let mut p = panel(Ok(()));
         let mut cx = Cx::default();
         p.click(CANCEL, Button::Left, &mut cx);
         assert!(cx.close_asked());
-        assert_eq!(RUNS.load(Relaxed), before, "Cancel removes nothing");
+        assert_eq!(RUNS.get(), before, "Cancel removes nothing");
         assert_eq!(p.hit(10.0, 10.0), Some(BACKDROP), "a click beside the card refuses");
         let mut p = panel(Ok(()));
         let mut cx = Cx::default();
@@ -301,7 +327,7 @@ mod tests {
         assert_eq!(p.phase, Phase::Ask, "only a left click");
         p.click(ACTION, Button::Left, &mut cx);
         p.click(ACTION, Button::Left, &mut cx);
-        assert_eq!(RUNS.load(Relaxed), before + 1, "once, however often it is pressed");
+        assert_eq!(RUNS.get(), before + 1, "once, however often it is pressed");
         assert_eq!(p.phase, Phase::Working);
         assert_eq!(p.hit(p.card().cx(), p.card().cy() + 100.0), None, "nothing answers while it works");
     }
@@ -310,7 +336,7 @@ mod tests {
     fn the_card_closes_when_the_removal_succeeded_and_stays_with_the_reason_when_it_did_not() {
         let mut p = panel(Ok(()));
         let mut cx = Cx::default();
-        p.key(VK_RETURN, &mut cx);
+        p.confirm();
         p.tick(0, &mut cx);
         assert!(cx.close_asked());
 
