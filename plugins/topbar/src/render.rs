@@ -747,8 +747,15 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             demo_menu(kind, side, (sh as f32 / scale) - 130.0, side == Side::Right)
         } else if let Some(which) = what.strip_prefix("remove-") {
             // the question before a Store app is removed (`remove-ask`, `remove-working`, `remove-failed`); nothing is removed
-            let panel = ui::remove_popup::RemovePanel::new("Photo Lab", || std::sync::mpsc::channel().1);
-            Box::new(panel.in_phase(which, "0x80073CFA: Removal failed. Please contact your software vendor."))
+            // `remove-portable`, `remove-portable-nolnk`: an app that has no uninstaller (with a shortcut to take off, or without one)
+            if let Some(kind) = which.strip_prefix("portable") {
+                let lnk = (kind != "-nolnk").then(|| std::path::PathBuf::from(r"C:\Users\Alex\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Herdr.lnk"));
+                let exe = std::path::Path::new(r"C:\Users\Alex\AppData\Local\Programs\herdr-app\herdr-app.exe");
+                Box::new(ui::remove_popup::RemovePanel::portable("Herdr", exe, lnk, || {}, |_| Ok(())))
+            } else {
+                let panel = ui::remove_popup::RemovePanel::new("Photo Lab", || std::sync::mpsc::channel().1);
+                Box::new(panel.in_phase(which, "0x80073CFA: Removal failed. Please contact your software vendor."))
+            }
         } else if let Some(which) = what.strip_prefix("power-") {
             let kind = if which == "shutdown" { ui::power_popup::Kind::Shutdown } else { ui::power_popup::Kind::Restart };
             let panel = ui::power_popup::PowerPanel::new(kind, |_| {});

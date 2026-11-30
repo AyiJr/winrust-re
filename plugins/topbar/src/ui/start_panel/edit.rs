@@ -299,10 +299,8 @@ impl StartPanel {
                 // SAFETY: on the bar's thread, which opens its panels.
                 unsafe { crate::remove_confirm(app.name, family) }
             }),
-            Act::Uninstall(app, Removal::Desktop(target)) => cx.close_then(move || {
-                // the registry is read on a thread: the menu is gone, the uninstaller (or Settings) comes up in a moment
-                std::thread::spawn(move || crate::uninstall::uninstall_desktop(&app.name, &target));
-            }),
+            // the menu is gone; the registry says which uninstaller, or there is none and the bar's card says so
+            Act::Uninstall(app, Removal::Desktop(target)) => cx.close_then(move || crate::uninstall::uninstall_desktop(&app, &target)),
             Act::Pin(app) => {
                 apps::start_toggle(&key_of(&app));
                 self.update();

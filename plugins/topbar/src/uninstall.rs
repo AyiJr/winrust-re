@@ -5,8 +5,12 @@
 //! the app's name in its search box.
 use super::*;
 use crate::apps::App;
-use std::{collections::HashMap, sync::Mutex};
-use winrust_common::uninstall::{self as entries, Found};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use winrust_common::uninstall::{self as entries, Found, Program};
 
 /// What removing an app means.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,22 +40,23 @@ pub fn removal(app: &App) -> Option<Removal> {
         let target = unsafe { pins::lnk_target(&app.path) };
         return match pins::msix_family(&target) {
             Some((family, _)) => store(&family),
-            None => desktop(&target),
+            // the path as the shortcut spells it: it is shown to the user and handed to the file manager
+            None => desktop(&apps::link_path(Path::new(&path)).filter(|p| p.to_lowercase() == target).unwrap_or(target)),
         };
     }
-    low.ends_with(".exe").then(|| desktop(&low)).flatten()
+    low.ends_with(".exe").then(|| desktop(&path)).flatten()
 }
 
 fn store(family: &str) -> Option<Removal> {
     store_removable(family).then(|| Removal::Store(family.to_string()))
 }
 
-/// A desktop app's exe: an exe that is not WinRust's and not Windows' own.
+/// A desktop app's exe (kept as spelled): an exe that is not WinRust's and not Windows' own.
 fn desktop(target: &str) -> Option<Removal> {
     let t = target.to_lowercase();
     let windows = std::env::var("windir").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase();
     let own_dir = |d: &str| t.strip_prefix(d.trim_end_matches('\\')).is_some_and(|r| r.starts_with('\\'));
-    (t.ends_with(".exe") && !entries::is_own(&t) && !own_dir(&windows)).then_some(Removal::Desktop(t))
+    (t.ends_with(".exe") && !entries::is_own(&t) && !own_dir(&windows)).then_some(Removal::Desktop(target.to_string()))
 }
 
 /// The path an Apps folder id stands for: `C:\x\y.exe`, or `{known folder id}\x\y.exe` with the folder written out. None for ids
@@ -142,14 +147,87 @@ pub fn remove_store(family: &str) -> Result<(), String> {
 
 // ---- desktop apps ----
 
-/// Runs the app's own uninstaller when the registry surely says which one it is (the exe's own entry: see `entries::find`; the
-/// name alone never does) and it can be started the way its entry allows; anything less sure opens WinRust Settings on the Apps
-/// page with the app's name in its search box. Reads the registry, so it is a thread's job.
-pub fn uninstall_desktop(name: &str, target: &str) {
+/// What the card of an app without an uninstaller needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Portable {
+    /// The app's exe (the file manager shows it); its folder is where it lives.
+    pub exe: PathBuf,
+    /// The shortcut of the Start menu that lists it, when that is a file this program may move to the Recycle Bin.
+    pub shortcut: Option<PathBuf>,
+}
+
+/// The Start menu folders of this user and of everybody: the only places a shortcut is taken off the list from.
+fn start_menu_roots() -> Vec<PathBuf> {
+    ["APPDATA", "ProgramData"].iter().filter_map(std::env::var_os).map(|b| PathBuf::from(b).join(r"Microsoft\Windows\Start Menu")).collect()
+}
+
+/// `path` as a shortcut that can be taken off the Start menu: an existing `.lnk` in one of the Start menu folders `roots`.
+fn start_menu_shortcut(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    let p = PathBuf::from(path);
+    let low = path.to_lowercase().replace('/', "\\");
+    let inside = roots.iter().any(|r| low.strip_prefix(&r.to_string_lossy().to_lowercase().replace('/', "\\")).is_some_and(|t| t.starts_with('\\')));
+    (low.ends_with(".lnk") && inside && !low.contains("\\..\\") && p.is_file()).then_some(p)
+}
+
+/// The card's facts for `app`, whose exe is `target`.
+pub fn portable(app: &App, target: &str) -> Portable {
+    Portable { exe: PathBuf::from(target), shortcut: start_menu_shortcut(&wstr_of(&app.path), &start_menu_roots()) }
+}
+
+/// What "Uninstall" of a desktop app comes to (see [`uninstall_with`]).
+pub fn uninstall_desktop(app: &App, target: &str) {
     let list = entries::programs();
-    match entries::find(&list, target) {
-        Found::One(i) if entries::run(&list[i]) => {}
-        _ => winrust_common::settings::open_apps(name),
+    uninstall_with(
+        &list,
+        app,
+        target,
+        entries::run,
+        winrust_common::settings::open_apps,
+        // SAFETY: on the bar's thread, which opens its panels.
+        |p| unsafe { crate::remove_portable(&app.name, p) },
+    );
+}
+
+/// Runs the app's own uninstaller when the registry surely says which one it is (the exe's own entry: see `entries::find`; the
+/// name alone never does) and it can be started the way its entry allows. When several entries might be it, or it would not start,
+/// WinRust Settings opens on the Apps page with the app's name in its search box, which lists them. When none is (a portable app:
+/// no entry, no package, no uninstaller) there is nothing to open Settings for: the bar says so and offers what can be done.
+fn uninstall_with(list: &[Program], app: &App, target: &str, run: impl Fn(&Program) -> bool, settings: impl Fn(&str), portable_card: impl FnOnce(Portable)) {
+    match entries::find(list, target) {
+        Found::One(i) if run(&list[i]) => {}
+        Found::None => portable_card(portable(app, target)),
+        _ => settings(&app.name),
+    }
+}
+
+/// Moves a file to the Recycle Bin with the shell's own file operation (with its undo; a place that needs rights asks for them as
+/// the file manager does). Never a permanent delete: when the bin cannot take it, the shell asks, and a refusal is an error.
+pub fn recycle(path: &Path) -> Result<(), String> {
+    use windows::{
+        Win32::{
+            System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize},
+            UI::Shell::{FOF_ALLOWUNDO, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName},
+        },
+        core::PCWSTR,
+    };
+    let name = winrust_common::wide_os(path);
+    // SAFETY: the operation is made, used and released on this thread; the string lives through the calls.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let done = (|| -> windows::core::Result<bool> {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE)?;
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None)?;
+            op.DeleteItem(&item, None)?;
+            op.PerformOperations()?;
+            Ok(!op.GetAnyOperationsAborted()?.as_bool())
+        })();
+        CoUninitialize();
+        match done {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(t!("Корзина не приняла файл", "The Recycle Bin did not take the file", ja: "ごみ箱に移動できませんでした", pt: "A Lixeira não aceitou o arquivo", zh: "回收站未接受该文件").to_string()),
+            Err(e) => Err(e.message()),
+        }
     }
 }
 
@@ -163,7 +241,7 @@ mod tests {
 
     #[test]
     fn exes_of_the_user_are_desktop_apps_and_windows_and_winrust_are_not() {
-        assert_eq!(desktop(r"C:\Program Files\Foo\foo.exe"), Some(Removal::Desktop(r"c:\program files\foo\foo.exe".into())));
+        assert_eq!(desktop(r"C:\Program Files\Foo\foo.exe"), Some(Removal::Desktop(r"C:\Program Files\Foo\foo.exe".into())));
         assert_eq!(desktop(r"C:\Windows\System32\notepad.exe"), None);
         assert_eq!(desktop(r"C:\Windows\explorer.exe"), None);
         assert_eq!(desktop(r"C:\Program Files\WinRust\topbar.exe"), None);
@@ -175,8 +253,8 @@ mod tests {
 
     #[test]
     fn a_pinned_exe_and_a_shell_id_that_is_an_exe_are_desktop_apps() {
-        assert_eq!(removal(&app(r"C:\Tools\Foo\foo.exe")), Some(Removal::Desktop(r"c:\tools\foo\foo.exe".into())));
-        assert_eq!(removal(&app(r"shell:AppsFolder\D:\Tools\foo.exe")), Some(Removal::Desktop(r"d:\tools\foo.exe".into())));
+        assert_eq!(removal(&app(r"C:\Tools\Foo\foo.exe")), Some(Removal::Desktop(r"C:\Tools\Foo\foo.exe".into())));
+        assert_eq!(removal(&app(r"shell:AppsFolder\D:\Tools\foo.exe")), Some(Removal::Desktop(r"D:\Tools\foo.exe".into())));
         assert_eq!(removal(&app(r"shell:AppsFolder\Microsoft.Windows.ControlPanel")), None, "a shell item");
         assert_eq!(removal(&app(r"C:\Users\me\Desktop\notes.txt")), None);
         assert_eq!(removal(&app(r"C:\Windows\System32\cmd.exe")), None);
@@ -235,5 +313,71 @@ mod tests {
                 None => println!("no row   {}", a.name),
             }
         }
+    }
+
+    fn entry(name: &str, location: &str) -> Program {
+        Program { name: name.into(), location: location.into(), uninstall: r"C:\x\u.exe".into(), ..Program::default() }
+    }
+
+    /// What "Uninstall" did: the programs run, the names Settings was opened with, the cards shown.
+    #[derive(Default)]
+    struct Did {
+        ran: std::cell::RefCell<Vec<String>>,
+        settings: std::cell::RefCell<Vec<String>>,
+        cards: std::cell::RefCell<Vec<Portable>>,
+    }
+
+    fn uninstall(list: &[Program], target: &str, run_ok: bool) -> Did {
+        let did = Did::default();
+        let a = App { name: "Herdr".into(), path: wide(r"C:\x\Herdr.lnk") };
+        uninstall_with(list, &a, target, |p| {
+            did.ran.borrow_mut().push(p.name.clone());
+            run_ok
+        }, |n| did.settings.borrow_mut().push(n.to_string()), |p| did.cards.borrow_mut().push(p));
+        did
+    }
+
+    #[test]
+    fn an_app_that_no_entry_owns_gets_the_card_not_settings_and_several_candidates_still_open_settings() {
+        let herdr = r"C:\Users\ennan\AppData\Local\Programs\herdr-app\herdr-app.exe";
+        let list = vec![entry("Other", r"C:\Apps\Other")];
+        // nothing matches: the bar's own card, and Settings stays shut (its list would only say "No apps match")
+        let d = uninstall(&list, herdr, true);
+        assert!(d.ran.borrow().is_empty() && d.settings.borrow().is_empty());
+        assert_eq!(d.cards.borrow().len(), 1);
+        assert_eq!(d.cards.borrow()[0].exe, PathBuf::from(herdr), "the exe as the shortcut spells it");
+        // two entries could be it: Settings, which lists them by the name
+        let two = vec![entry("A", r"C:\Apps\Same"), entry("B", r"C:\Apps\Same")];
+        let d = uninstall(&two, r"C:\Apps\Same\s.exe", true);
+        assert_eq!(*d.settings.borrow(), ["Herdr"]);
+        assert!(d.ran.borrow().is_empty() && d.cards.borrow().is_empty());
+        // one entry owns it: its uninstaller runs, and nothing else opens
+        let one = vec![entry("Mine", r"C:\Apps\Mine")];
+        let d = uninstall(&one, r"C:\Apps\Mine\m.exe", true);
+        assert_eq!(*d.ran.borrow(), ["Mine"]);
+        assert!(d.settings.borrow().is_empty() && d.cards.borrow().is_empty());
+        // ... and when it cannot be started, Settings has it
+        let d = uninstall(&one, r"C:\Apps\Mine\m.exe", false);
+        assert_eq!(*d.settings.borrow(), ["Herdr"]);
+        assert!(d.cards.borrow().is_empty());
+    }
+
+    #[test]
+    fn only_a_shortcut_of_the_start_menu_is_offered_to_the_recycle_bin() {
+        let d = std::env::temp_dir().join(format!("winrust-start-{}", std::process::id()));
+        let programs = d.join(r"Start Menu\Programs");
+        std::fs::create_dir_all(&programs).unwrap();
+        let (inside, outside) = (programs.join("Herdr.lnk"), d.join("Herdr.lnk"));
+        std::fs::write(&inside, b"").unwrap();
+        std::fs::write(&outside, b"").unwrap();
+        std::fs::write(programs.join("Herdr.txt"), b"").unwrap();
+        let roots = [d.join("Start Menu")];
+        assert_eq!(start_menu_shortcut(&inside.to_string_lossy(), &roots), Some(inside.clone()));
+        assert_eq!(start_menu_shortcut(&outside.to_string_lossy(), &roots), None, "a shortcut elsewhere is the user's file");
+        assert_eq!(start_menu_shortcut(&programs.join("Herdr.txt").to_string_lossy(), &roots), None, "not a shortcut");
+        assert_eq!(start_menu_shortcut(&programs.join("Gone.lnk").to_string_lossy(), &roots), None, "the file is gone");
+        assert_eq!(start_menu_shortcut(r"C:\Users\ennan\herdr-app\herdr-app.exe", &roots), None, "an exe pinned directly");
+        assert_eq!(start_menu_shortcut(&format!(r"{}\..\Herdr.lnk", programs.display()), &roots), None, "no way out of the folder");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

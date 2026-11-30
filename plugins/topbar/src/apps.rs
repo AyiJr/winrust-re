@@ -548,7 +548,7 @@ fn remove_recent_with(dir: &std::path::Path, target: &str, resolve: impl Fn(&std
 }
 
 /// What a shortcut points at, as written in it (not lower-cased).
-fn link_path(lnk: &std::path::Path) -> Option<String> {
+pub(crate) fn link_path(lnk: &std::path::Path) -> Option<String> {
     link_info(lnk).map(|i| i.0)
 }
 

@@ -201,7 +201,7 @@ fn secs_left(age: u64) -> u64 {
 }
 
 /// CSS `filter: brightness(1.15)`.
-fn brighter(c: Rgba) -> Rgba {
+pub(super) fn brighter(c: Rgba) -> Rgba {
     let c = c.themed(); // brightness of what is drawn, in either mode
     Rgba::new((c.r * 1.15).min(1.0), (c.g * 1.15).min(1.0), (c.b * 1.15).min(1.0), c.a)
 }
