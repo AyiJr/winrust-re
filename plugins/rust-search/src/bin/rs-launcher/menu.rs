@@ -145,6 +145,7 @@ pub(crate) unsafe fn begin_rename(h: HWND, p: &str) {
         let name = p.rsplit('\\').next().unwrap_or(p);
         s.saved = std::mem::replace(&mut s.text, name.encode_utf16().collect());
         s.rename = Some(p.to_string());
+        s.all = false;
         s.caret = true;
     });
     InvalidateRect(h, null(), 0);
@@ -158,6 +159,7 @@ pub(crate) unsafe fn end_rename(h: HWND, renamed_to: Option<String>) {
             *r = new;
         }
         s.text = std::mem::take(&mut s.saved);
+        s.all = false;
     });
     InvalidateRect(h, null(), 0);
 }

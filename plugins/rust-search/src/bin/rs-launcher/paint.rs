@@ -11,6 +11,7 @@ pub(crate) struct View {
     total: usize,
     sel_f: f32,
     caret: bool,
+    all: bool,
     renaming: bool,
     menu: Option<(i32, i32, usize)>, // left, top, hot item
     menu_pinned: bool, // the menu's file is already in Start: item 3 reads "Remove from Start"
@@ -134,6 +135,7 @@ pub(crate) unsafe fn paint(h: HWND) {
         total: s.results.len(),
         sel_f: s.sel_f,
         caret: s.caret,
+        all: s.all,
         renaming: s.rename.is_some(),
         menu: s.menu.as_ref().map(|m| {
             let (l, t, ..) = menu_rect(s, m);
@@ -226,8 +228,11 @@ pub(crate) unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         let overflow = (size.cx - (area.right - area.left - p(4))).max(0); // keep the end (caret) in view
         let saved = SaveDC(dc);
         IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+        if v.all {
+            fill(dc, area.left - overflow, mid - p(13), area.left - overflow + size.cx, mid + p(13), c_hl());
+        }
         text(dc, v.fonts[F_INPUT], c_text(), RECT { left: area.left - overflow, ..area }, &shown, DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
-        if v.caret {
+        if v.caret && !v.all {
             fill(dc, area.left - overflow + size.cx + p(2), mid - p(13), area.left - overflow + size.cx + p(4), mid + p(13), c_accent());
         }
         RestoreDC(dc, saved);
