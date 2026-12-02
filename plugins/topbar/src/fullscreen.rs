@@ -2,10 +2,12 @@
 //! its peek), the dock in the way of a window (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
-/// True when the foreground window covers the whole monitor of `bar` (game, F11 video, presentation).
-/// A maximized window does not: the bar's reserved strip keeps it below the bar.
+/// True when the window in front on the monitor of `bar` covers the whole monitor (game, F11 video, presentation).
+/// A maximized window does not: the bar's reserved strip keeps it below the bar. The window in front is the foreground
+/// window when it is on this monitor, else the top window there: a video fullscreen on one monitor keeps its bar away
+/// while the other monitor is used (a click or scroll there moves the foreground away from the video).
 unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
-    let fg = GetForegroundWindow();
+    let fg = front_on(bar);
     if fg.is_null() || bars::of(fg).is_some() || IsWindowVisible(fg) == 0 {
         return false;
     }
@@ -14,32 +16,83 @@ unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "topbar_panel") {
         return false; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
+    // the bar's own monitor: front_on already chose a window that is there (a window spanning both monitors counts on each)
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-    GetMonitorInfoW(hm, &mut mi);
-    if hm as isize != bar.mon.get().id {
+    if GetMonitorInfoW(bar.mon.get().id as HMONITOR, &mut mi) == 0 {
         return false;
     }
     // A fullscreen game brought back with Alt+Tab gets the foreground while still minimized and only then switches the screen
     // over: if the bar stayed on top then, the game lost fullscreen again. The window that was fullscreen counts as such
     // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen (#197).
+    let key = bar.hwnd as isize;
     let mut quns = 0;
-    if SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
-        FS_WND.set(fg as isize); // so fs_settled never judges a stale window
+    if fg == GetForegroundWindow() && SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
+        fs_wnd_set(key, fg); // so fs_settled never judges a stale window
         return true;
     }
     if IsIconic(fg) != 0 {
-        return fg as isize == FS_WND.get();
+        return fg as isize == fs_wnd(key);
     }
     let mut r: RECT = zeroed();
     GetWindowRect(fg, &mut r);
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
     let fs = covers_monitor(r, mi.rcMonitor, caption, IsZoomed(fg) != 0);
     if fs {
-        FS_WND.set(fg as isize);
+        fs_wnd_set(key, fg);
     }
     fs
+}
+
+/// The window in front on `bar`'s monitor: the foreground window if it is there, else the first window there in z-order
+/// that a person looks at. Skipped on the way down: cloaked, minimized, tool and no-activate windows, click-through
+/// overlays, bars, windows that only touch the monitor (a maximized window's border on the next monitor) and topmost or
+/// owned windows that do not cover it (picture-in-picture, a recorder's frame, a popup): what is under them is in front.
+/// Null when nothing is there. The z-order comes from one EnumWindows snapshot, not a GetWindow walk that a window closing
+/// meanwhile could send round in a loop.
+unsafe fn front_on(bar: &bars::BarCx) -> HWND {
+    let mon = bar.mon.get();
+    let fg = GetForegroundWindow();
+    if !fg.is_null() && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) as isize == mon.id {
+        return fg;
+    }
+    unsafe extern "system" fn collect(w: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+        let v = &mut *(lp as *mut Vec<HWND>);
+        v.push(w);
+        (v.len() < 4096) as windows_sys::core::BOOL
+    }
+    let mut order: Vec<HWND> = Vec::new();
+    EnumWindows(Some(collect), &mut order as *mut _ as LPARAM);
+    let (l, t, r, b) = mon.rect;
+    let m = RECT { left: l, top: t, right: r, bottom: b };
+    let min = bar.dp(32.0);
+    for w in order {
+        if IsWindowVisible(w) == 0 || IsIconic(w) != 0 || bars::of(w).is_some() {
+            continue;
+        }
+        let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT) == WS_EX_LAYERED | WS_EX_TRANSPARENT {
+            continue;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(w, 14, (&mut cloaked as *mut u32).cast(), 4); // DWMWA_CLOAKED
+        if cloaked != 0 {
+            continue;
+        }
+        let mut wr: RECT = zeroed();
+        GetWindowRect(w, &mut wr);
+        let (iw, ih) = (wr.right.min(m.right) - wr.left.max(m.left), wr.bottom.min(m.bottom) - wr.top.max(m.top));
+        if iw < min || ih < min {
+            continue;
+        }
+        let side = ex & WS_EX_TOPMOST != 0 || !GetWindow(w, GW_OWNER).is_null();
+        let caption = GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+        if side && !covers_monitor(wr, m, caption, IsZoomed(w) != 0) {
+            continue;
+        }
+        return w;
+    }
+    std::ptr::null_mut()
 }
 
 /// A framed maximized window overhangs the monitor by its border and is not fullscreen (#88); but a game in "borderless
@@ -122,7 +175,6 @@ pub(crate) unsafe fn fs_update(_hwnd: HWND) {
     GetCursorPos(&mut pt);
     let now = now_ms();
     let (mut any_fs, mut poll) = (false, i18n::style::autohide() || dock());
-    let mut no_game = None; // asked once per look, and only when some bar is over a fullscreen window
     for bar in bars::all() {
         let fs = fs_settled(&bar, fullscreen_now(&bar));
         // desktop in front: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
@@ -133,7 +185,7 @@ pub(crate) unsafe fn fs_update(_hwnd: HWND) {
         let mut peek = bar.fs_peek.get();
         let was_out = peek.out();
         if fs {
-            let ok = *no_game.get_or_insert_with(|| fs_peek::allowed());
+            let ok = fs_peek::allowed(fs_wnd(bar.hwnd as isize) as HWND); // the window fullscreen on this monitor
             peek.step(now, ok, over, popup_open());
             // the dwell needs the pointer looked at while it lasts; over a game nothing is watched, as before
             poll |= ok;
@@ -180,7 +232,7 @@ pub(crate) unsafe fn fs_update(_hwnd: HWND) {
 
 thread_local! {
     static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
-    static FS_WND: Cell<isize> = const { Cell::new(0) }; // the window last seen fullscreen (fullscreen_now)
+    static FS_WND: RefCell<HashMap<isize, isize>> = RefCell::new(HashMap::new()); // per bar: the window last seen fullscreen there
     static FS_OFF: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // per bar: when a fullscreen window was last missing, ms
 }
 
@@ -199,9 +251,9 @@ unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
         }
         // the fullscreen window is gone, or it is the foreground window again with its frame (a video left fullscreen): no game
         // is switching, the bar need not wait (after upstream #269)
-        let w = FS_WND.get() as HWND;
+        let w = fs_wnd(bar.hwnd as isize) as HWND;
         // (none recorded yet: the normal wait)
-        if !w.is_null() && fs_gone(back_state(w)) {
+        if !w.is_null() && fs_gone(back_state(bar, w)) {
             off.remove(&(bar.hwnd as isize));
             return false;
         }
@@ -214,6 +266,9 @@ unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
     })
 }
 
+fn fs_wnd(bar: isize) -> isize { FS_WND.with_borrow(|m| m.get(&bar).copied().unwrap_or(0)) }
+fn fs_wnd_set(bar: isize, w: HWND) { FS_WND.with_borrow_mut(|m| { m.insert(bar, w as isize); }); }
+
 /// What `fs_gone` needs to know about the window that was fullscreen.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct FsWnd {
@@ -222,9 +277,10 @@ pub(crate) struct FsWnd {
     pub caption: bool,
 }
 
-unsafe fn back_state(w: HWND) -> Option<FsWnd> {
+/// `foreground`: it is the window in front on the bar's monitor (the foreground may be on another monitor).
+unsafe fn back_state(bar: &bars::BarCx, w: HWND) -> Option<FsWnd> {
     (IsWindow(w) != 0).then(|| FsWnd {
-        foreground: GetForegroundWindow() == w,
+        foreground: front_on(bar) == w,
         minimized: IsIconic(w) != 0,
         caption: GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION,
     })

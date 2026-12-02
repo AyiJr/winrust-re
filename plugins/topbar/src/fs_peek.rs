@@ -6,7 +6,7 @@ use std::mem::{size_of, zeroed};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CURSOR_SHOWING, CURSORINFO, GetClassNameW, GetClipCursor, GetCursorInfo, GetForegroundWindow, GetSystemMetrics,
+    CURSOR_SHOWING, CURSORINFO, GetClassNameW, GetClipCursor, GetCursorInfo, GetSystemMetrics,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
@@ -76,8 +76,8 @@ fn pointer_held(showing: bool, clip: RECT, screens: RECT) -> bool {
 
 /// May the pointer bring the bar over the fullscreen window in front? Not over a game: Windows' own word that a Direct3D game is
 /// fullscreen, a pointer a game has hidden or holds, and the window classes of the common engines say so.
-pub unsafe fn allowed() -> bool {
-    // SAFETY: plain queries about the session, the pointer and the foreground window, each into a buffer of its own size.
+pub unsafe fn allowed(w: windows_sys::Win32::Foundation::HWND) -> bool {
+    // SAFETY: plain queries about the session, the pointer and the window `w`, each into a buffer of its own size.
     unsafe {
         let mut quns = 0;
         if SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
@@ -96,7 +96,7 @@ pub unsafe fn allowed() -> bool {
             return false;
         }
         let mut cls = [0u16; 64];
-        let n = GetClassNameW(GetForegroundWindow(), cls.as_mut_ptr(), 64).max(0) as usize;
+        let n = GetClassNameW(w, cls.as_mut_ptr(), 64).max(0) as usize;
         !game_class(&String::from_utf16_lossy(&cls[..n]))
     }
 }
