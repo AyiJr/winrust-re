@@ -74,9 +74,14 @@ impl Journal {
         writeln!(f, "{line}").and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", self.0.display()))
     }
 
+    /// Writes the old value of `key`\`name` down (before the change). Everything that can fail about the journal itself is here.
+    pub(crate) fn record_reg(&self, key: &str, name: &str) -> Result<(), String> {
+        self.record(Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name)? })
+    }
+
     pub(crate) fn set_reg(&self, key: &str, name: &str, ty: &str, data: &str) -> Result<(), String> {
-        self.record(Entry::Reg { key: key.into(), name: name.into(), old: reg_get(key, name)? })?;
-        run("reg", &["add", key, "/v", name, "/t", ty, "/d", data, "/f"])
+        self.record_reg(key, name)?;
+        write_reg(key, name, ty, data)
     }
 
     pub(crate) fn set_svc(&self, name: &str, mode: &str) -> Result<(), String> {
@@ -98,19 +103,24 @@ impl Journal {
     }
 }
 
-fn restore(e: &Entry) -> Result<(), String> {
-    // a cosmetic value Windows refuses to write back (UCPD, #299) is a warning, never a reason to keep the plugin installed
-    if let Some(why) = i18n::journal::soften(e, restore_value(e))? {
-        soft("SearchboxTaskbarMode", Err(why));
-    }
-    Ok(())
+pub(crate) fn write_reg(key: &str, name: &str, ty: &str, data: &str) -> Result<(), String> {
+    run("reg", &["add", key, "/v", name, "/t", ty, "/d", data, "/f"])
 }
 
-fn restore_value(e: &Entry) -> Result<(), String> {
+fn restore(e: &Entry) -> Result<(), String> {
     match e {
-        // the change itself may have failed: a value that is not there is already restored
-        Entry::Reg { key, name, old: None } => run("reg", &["delete", key, "/v", name, "/f"]).or_else(|e| if matches!(reg_get(key, name), Ok(None)) { Ok(()) } else { Err(e) }),
-        Entry::Reg { key, name, old: Some((ty, d)) } => run("reg", &["add", key, "/v", name, "/t", ty, "/d", d, "/f"]),
+        Entry::Reg { key, name, old } => {
+            let w = match old {
+                // the change itself may have failed: a value that is not there is already restored
+                None => run("reg", &["delete", key, "/v", name, "/f"]).or_else(|e| if matches!(reg_get(key, name), Ok(None)) { Ok(()) } else { Err(e) }),
+                Some((ty, d)) => write_reg(key, name, ty, d),
+            };
+            // only the registry write of a cosmetic value Windows refuses (UCPD, #299) is a warning, never a reason to keep the plugin installed
+            if let Some(why) = i18n::journal::soften(e, w)? {
+                soft("SearchboxTaskbarMode", Err(why));
+            }
+            Ok(())
+        }
         // stripped builds may have lost the service since: nothing to restore
         Entry::Svc { name, mode } => run("sc.exe", &["config", name, "start=", mode]).or_else(|e| if run("sc.exe", &["query", name]).is_err() { Ok(()) } else { Err(e) }),
     }

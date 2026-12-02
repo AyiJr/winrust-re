@@ -60,7 +60,9 @@ pub(crate) fn install() -> Result<(), String> {
         j.set_reg(SH_KEY, "Debugger", "REG_SZ", "cmd.exe /c exit")?;
         let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
         // cosmetic, and Windows (UCPD) may deny it: a warning, not a failed install after WSearch and SearchHost were already switched off (after upstream #299)
-        soft("SearchboxTaskbarMode", j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0")); // hide the taskbar search box
+        // only the registry write is soft: a journal that cannot be read or written still fails the install (it could not be undone)
+        j.record_reg(SB_KEY, "SearchboxTaskbarMode")?;
+        soft("SearchboxTaskbarMode", write_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0")); // hide the taskbar search box
         Ok(())
     })
 }
