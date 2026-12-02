@@ -1,6 +1,7 @@
-//! topbar: something dragged from another window and held over an app button brings that app forward, so the drop can go into it
-//! (after upstream #265). An outside drag sends the bar no mouse messages, so the pointer is looked at by a timer: the 1 s tick
-//! only notices that the left button is down and starts a fast one, which stops when it comes up. Nothing runs otherwise.
+//! topbar: an item dragged (OLE drag and drop) from another window and held over an app button brings that app forward, so the drop
+//! can go into it (after upstream #265). An outside drag sends the bar no mouse messages, and the bar is elevated, so an IDropTarget
+//! on it would not hear of a drag from a normal-rights app: the pointer is looked at by a timer instead. The 1 s tick only notices
+//! that the left button is down and starts a fast one, which stops when it comes up. Nothing runs otherwise.
 use super::*;
 
 /// How long the pointer must rest on one button.
@@ -60,16 +61,36 @@ pub(crate) unsafe fn arm() {
     }
 }
 
-/// The app button of any bar under the pointer, while an outside drag is on: the left button is down, the press did not start on
-/// a bar, no button of ours is being carried, and the bar is what is on top at the pointer.
-unsafe fn over_button() -> Option<(isize, i32)> {
-    if OWN_PRESS.get() || BUTTON_DRAG.with_borrow(|d| d.is_some()) {
-        return None;
-    }
-    // a window being moved or resized by its title bar is no drag of an item
+/// The class of the window that has the mouse captured in the foreground thread (GetGUIThreadInfo works across integrity levels, so
+/// the elevated bar reads it for a drag started in a normal-rights app; an IDropTarget on the bar would not hear of that drag).
+unsafe fn capture_class() -> Option<String> {
     let mut gti: GUITHREADINFO = zeroed();
     gti.cbSize = size_of::<GUITHREADINFO>() as u32;
-    if GetGUIThreadInfo(0, &mut gti) != 0 && gti.flags & GUI_INMOVESIZE != 0 {
+    if GetGUIThreadInfo(0, &mut gti) == 0 || gti.hwndCapture.is_null() {
+        return None;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(gti.hwndCapture, cls.as_mut_ptr(), 64).max(0) as usize;
+    Some(String::from_utf16_lossy(&cls[..n]))
+}
+
+/// The class of the window OLE keeps the mouse captured with for the whole of a DoDragDrop (a file drag from Explorer, a text or
+/// link drag from a browser: any OLE drag). Seen on this Windows with a drag in another process, read from here: the source
+/// thread's hwndCapture was a CLIPBRDWNDCLASS window; an ordinary mouse hold (selecting text, moving a window by its title) has the
+/// app's own window, or nothing, captured. The shell's drag image (a "SysDragImage" window) is no signal: apps that draw no drag
+/// image have none.
+const OLE_DRAG_CAPTURE: &str = "CLIPBRDWNDCLASS";
+
+/// Whether the left button held now is a real drag: the foreground thread's capture window belongs to OLE's drag loop, the press
+/// did not begin on a bar and no button of the bar's own is being carried.
+pub(crate) fn is_item_drag(capture: Option<&str>, own_press: bool, own_button_drag: bool) -> bool {
+    !own_press && !own_button_drag && capture == Some(OLE_DRAG_CAPTURE)
+}
+
+/// The app button of any bar under the pointer, while an item is being dragged from another window (`is_item_drag`), and the bar
+/// is what is on top at the pointer.
+unsafe fn over_button() -> Option<(isize, i32)> {
+    if !is_item_drag(capture_class().as_deref(), OWN_PRESS.get(), BUTTON_DRAG.with_borrow(|d| d.is_some())) {
         return None;
     }
     let mut p = POINT { x: 0, y: 0 };
@@ -129,6 +150,17 @@ mod tests {
         assert!(!h.step(2100, Some((1, 3))), "back on it: a new hover");
         assert!(h.step(2100 + HOVER_MS, Some((1, 3))), "and it brings again");
         assert!(!h.step(5000, Some((2, 3))), "the same key on another bar is another button");
+    }
+
+    #[test]
+    fn only_an_ole_drag_from_elsewhere_counts() {
+        let ole = Some("CLIPBRDWNDCLASS");
+        assert!(is_item_drag(ole, false, false), "a drag from Explorer or a browser");
+        assert!(!is_item_drag(None, false, false), "a plain mouse hold");
+        assert!(!is_item_drag(Some("Chrome_WidgetWin_1"), false, false), "selecting text: the app's own window has the mouse");
+        assert!(!is_item_drag(Some("Edit"), false, false));
+        assert!(!is_item_drag(ole, true, false), "the press began on a bar");
+        assert!(!is_item_drag(ole, false, true), "a pinned button of the bar is being carried");
     }
 
     #[test]
