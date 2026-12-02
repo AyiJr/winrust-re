@@ -69,6 +69,7 @@ mod icons;
 mod pins;
 mod appid;
 mod fullscreen;
+mod drag_hover;
 mod snap;
 mod launch;
 mod jumplist;
