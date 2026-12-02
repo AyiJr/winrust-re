@@ -571,8 +571,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     }
                 }
                 0x58 if ctrl => {
-                    if let Some(t) = st(|s| edit::cut(&mut s.text, &mut s.all)) {
-                        clip::set(h, &t);
+                    // the field is emptied only when the clipboard really took the text
+                    if let Some(t) = st(|s| edit::copy(&s.text))
+                        && clip::set(h, &t)
+                    {
+                        st(|s| edit::clear(&mut s.text, &mut s.all));
                         text_changed(h);
                     }
                 }

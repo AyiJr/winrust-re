@@ -29,25 +29,30 @@ pub(crate) unsafe fn get(h: HWND) -> String {
     text
 }
 
-/// Puts `s` on the clipboard.
-pub(crate) unsafe fn set(h: HWND, s: &str) {
+/// Puts `s` on the clipboard; false when it could not (the old contents are then left as they were where possible: the block is
+/// made before the clipboard is opened and emptied, so a failed allocation costs nothing).
+pub(crate) unsafe fn set(h: HWND, s: &str) -> bool {
     let w = wide(s);
+    let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+    if mem.is_null() {
+        return false;
+    }
+    let p = GlobalLock(mem).cast::<u16>();
+    if p.is_null() {
+        GlobalFree(mem);
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+    GlobalUnlock(mem);
     if OpenClipboard(h) == 0 {
-        return;
+        GlobalFree(mem);
+        return false;
     }
     EmptyClipboard();
-    let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
-    if !mem.is_null() {
-        let p = GlobalLock(mem).cast::<u16>();
-        if p.is_null() {
-            GlobalFree(mem);
-        } else {
-            std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-            GlobalUnlock(mem);
-            if SetClipboardData(CF_UNICODETEXT, mem).is_null() {
-                GlobalFree(mem); // the clipboard owns it only when it took it
-            }
-        }
+    let ok = !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+    if !ok {
+        GlobalFree(mem); // the clipboard owns the block only when it took it
     }
     CloseClipboard();
+    ok
 }

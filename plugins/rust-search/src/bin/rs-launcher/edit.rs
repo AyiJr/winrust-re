@@ -55,12 +55,10 @@ pub(crate) fn copy(text: &[u16]) -> Option<String> {
     (!text.is_empty()).then(|| String::from_utf16_lossy(text))
 }
 
-/// What Ctrl+X takes: the same, and the field is emptied.
-pub(crate) fn cut(text: &mut Vec<u16>, all: &mut bool) -> Option<String> {
+/// The second half of Ctrl+X: the field is emptied, once the text is safely on the clipboard (a failed copy must not lose it).
+pub(crate) fn clear(text: &mut Vec<u16>, all: &mut bool) {
     *all = false;
-    let s = copy(text);
     text.clear();
-    s
 }
 
 /// A pasted text as one line: control characters (line breaks, tabs) become one space where they sit inside the text and go where
@@ -155,13 +153,13 @@ mod tests {
     }
 
     #[test]
-    fn copy_and_cut_take_the_field_and_leave_the_clipboard_alone_when_it_is_empty() {
+    fn copy_takes_the_field_and_leaves_the_clipboard_alone_when_it_is_empty() {
         let (mut t, mut all) = (w("calc"), true);
         assert_eq!(copy(&t), Some("calc".into()));
         assert_eq!(copy(&[]), None);
-        assert_eq!(cut(&mut t, &mut all), Some("calc".into()));
+        clear(&mut t, &mut all);
         assert!(t.is_empty() && !all);
-        assert_eq!(cut(&mut t, &mut all), None);
+        assert_eq!(copy(&t), None, "an emptied field copies nothing");
     }
 
     #[test]
