@@ -641,12 +641,8 @@ fn restore_defender_exclusion(kind: &str, value: &str, mut powershell: impl FnMu
     )))
 }
 
-/// One undo line put back; the line was already accepted by `undo_shaped`.
-fn restore_line(f: &[&str], line: &str) -> bool {
-    if !undo_known(f) {
-        println!("{}", tf!("{0}  {1}  (такой записи программа не делает: пропущено)", "{0}  {1}  (not something this program writes: skipped)", ja: "{0}  {1}  (このプログラムが書く内容ではありません: スキップしました)", pt: "{0}  {1}  (não é algo que este programa grava: ignorado)", zh: "{0}  {1}  （不是本程序写入的内容：已跳过）", restored(false), line));
-        return false;
-    }
+/// One undo line put back; the line was already accepted by `undo_shaped` and `undo_known`.
+fn restore_line(f: &[&str], _line: &str) -> bool {
     match f {
         ["svc", name, mode] => winrust_common::svc::set_start(name, mode),
         ["reg", key, value, "-"] => reg::delete_value(&reg::user_path(key), value), // also true when never written (the change itself failed)
@@ -681,6 +677,12 @@ fn undo_journal(path: &Path, read: io::Result<String>, mut restore: impl FnMut(&
     let lines: Vec<(&str, Vec<&str>)> = text.lines().map(|l| (l, l.splitn(4, '|').collect())).collect();
     if let Some(i) = lines.iter().position(|(_, f)| !undo_shaped(f)) {
         return Err(invalid(i + 1));
+    }
+    // a line of a shape --apply writes but naming something it never touches (the file sits in ProgramData, where a user could have
+    // made it): the whole file is refused before anything is restored, so it can run no part of what it says
+    if let Some(i) = lines.iter().position(|(_, f)| !undo_known(f)) {
+        let line = i + 1;
+        return Err(tf!("Запись {line} в файле отмены {}: такой записи программа не делает; ничего не восстановлено, файл сохранён", "Line {line} in undo file {}: not something this program writes; nothing was restored and the file was kept", ja: "元に戻すファイル {} の {line} 行目: このプログラムが書く内容ではありません。何も復元せず、ファイルは保持されました", pt: "Linha {line} no arquivo de desfazer {}: não é algo que este programa grava; nada foi restaurado e o arquivo foi mantido", zh: "撤销文件 {} 的第 {line} 行：不是本程序写入的内容；未恢复任何内容，文件已保留", path.display()));
     }
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(invalid(lines.len()));
@@ -791,6 +793,25 @@ mod tests {
         fs::write(&path, "").unwrap(); // an empty file is a journal with nothing in it
         undo_journal(&path, fs::read_to_string(&path), |_, _| panic!("unexpected restore")).unwrap();
         assert!(!path.exists());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn undo_refuses_the_whole_file_when_one_line_names_something_apply_never_touches() {
+        let path = temp_journal("unknown");
+        for bad in [
+            "svc|DiagTrack|auto\nsvc|WinDefend|disabled\nsvc|DiagTrack|demand\n", // a service this program does not manage, in the middle
+            "svc|WinDefend|auto\nsvc|DiagTrack|auto\n",
+            "svc|DiagTrack|auto\nreg|HKLM\\SOFTWARE\\Evil|Value|1\n",
+            "svc|DiagTrack|auto\ntask|\\Microsoft\\Windows\\Defrag\\ScheduledDefrag\n",
+            "svc|DiagTrack|auto\nnewtask|\\Evil\n",
+        ] {
+            fs::write(&path, bad).unwrap();
+            let mut restored = 0;
+            assert!(undo_journal(&path, fs::read_to_string(&path), |_, _| { restored += 1; true }).is_err(), "{bad:?}");
+            assert_eq!(restored, 0, "nothing is restored from a file with an unknown line: {bad:?}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), bad, "the journal stays");
+        }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
