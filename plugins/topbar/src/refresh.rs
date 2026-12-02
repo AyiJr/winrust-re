@@ -188,7 +188,7 @@ pub(crate) fn refresh() {
 pub(crate) fn refresh_windows() {
     unsafe { desks_win::sync() }; // the bar's own desktops learn of new and closed windows (nothing while Explorer runs)
     refresh_buttons();
-    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w) }));
+    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w) }));
 }
 
 /// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.

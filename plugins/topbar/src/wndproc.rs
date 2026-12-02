@@ -236,6 +236,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             place_if_moved(hwnd);
         }
         WM_TIMER if wp == 12 => peek_tick(hwnd),
+        WM_TIMER if wp == drag_hover::HOVER_TIMER => drag_hover::tick(),
         WM_TIMER if wp == wins::SW_CLIP_TIMER => { ClipCursor(null()); } // the Alt+Tab switcher lets the pointer out of a game's clip (#194)
         WM_TIMER if wp == wins::SW_BACK_TIMER => sw_back(hwnd),
         WM_TIMER if wp == 9 => preview_tick(hwnd),
@@ -327,6 +328,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
+            drag_hover::arm(); // the left button down: a drag from another window may be coming over the bar (#265)
             repaint_if_changed(hwnd, true);
         }
         WM_MOUSEMOVE => {
@@ -410,6 +412,9 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let x = if vert() { py + wy } else { px + wx }; // screen position along the bar
             hide_tip(hwnd);
             hide_preview();
+            if msg == WM_LBUTTONDOWN {
+                drag_hover::own_press(); // a press that began on the bar is not a drag from outside
+            }
             if h != NONE {
                 press(h);
             }

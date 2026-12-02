@@ -26,6 +26,7 @@ unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen (#197).
     let mut quns = 0;
     if SHQueryUserNotificationState(&mut quns) >= 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
+        FS_WND.set(fg as isize); // so fs_settled never judges a stale window
         return true;
     }
     if IsIconic(fg) != 0 {
@@ -196,6 +197,14 @@ unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
         if !bar.fs.get() {
             return false;
         }
+        // the fullscreen window is gone, or it is the foreground window again with its frame (a video left fullscreen): no game
+        // is switching, the bar need not wait (after upstream #269)
+        let w = FS_WND.get() as HWND;
+        // (none recorded yet: the normal wait)
+        if !w.is_null() && fs_gone(back_state(w)) {
+            off.remove(&(bar.hwnd as isize));
+            return false;
+        }
         let since = *off.entry(bar.hwnd as isize).or_insert(now);
         if now.saturating_sub(since) < 1500 {
             return true;
@@ -203,6 +212,28 @@ unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
         off.remove(&(bar.hwnd as isize));
         false
     })
+}
+
+/// What `fs_gone` needs to know about the window that was fullscreen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct FsWnd {
+    pub foreground: bool,
+    pub minimized: bool,
+    pub caption: bool,
+}
+
+unsafe fn back_state(w: HWND) -> Option<FsWnd> {
+    (IsWindow(w) != 0).then(|| FsWnd {
+        foreground: GetForegroundWindow() == w,
+        minimized: IsIconic(w) != 0,
+        caption: GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION,
+    })
+}
+
+/// The 1.5 s wait of `fs_settled` is for a game switching in and out of fullscreen. It is over at once when the window that was
+/// fullscreen no longer exists (None), or is the window in front again with its caption and not minimized: it left fullscreen.
+pub(crate) fn fs_gone(w: Option<FsWnd>) -> bool {
+    w.is_none_or(|w| w.foreground && !w.minimized && w.caption)
 }
 
 /// The dock is in the way of the window in front (one dragged down under it): it hides like over the
@@ -224,6 +255,17 @@ unsafe fn dock_covered(bar: &bars::BarCx) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_wait_ends_at_once_when_fullscreen_was_really_left() {
+        use super::{FsWnd, fs_gone};
+        let w = |foreground, minimized, caption| Some(FsWnd { foreground, minimized, caption });
+        assert!(fs_gone(None), "the window was destroyed");
+        assert!(fs_gone(w(true, false, true)), "a video back with its frame");
+        assert!(!fs_gone(w(true, false, false)), "no caption: a game still switching");
+        assert!(!fs_gone(w(false, false, true)), "another window is in front: the short gap of a switch");
+        assert!(!fs_gone(w(true, true, true)), "minimized: a game on its way back (Alt+Tab)");
+    }
+
     #[test]
     fn borderless_games_count_as_fullscreen() {
         use super::{RECT, covers_monitor};

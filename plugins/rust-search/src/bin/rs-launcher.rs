@@ -11,6 +11,10 @@
 mod regsweep;
 #[path = "../run.rs"]
 mod run;
+#[path = "rs-launcher/clip.rs"]
+mod clip;
+#[path = "rs-launcher/edit.rs"]
+mod edit;
 #[path = "rs-launcher/menu.rs"]
 mod menu;
 #[path = "rs-launcher/paint.rs"]
@@ -69,6 +73,10 @@ fn c_border() -> Rgb {
 fn c_sel() -> Rgb {
     cr(pal().active)
 }
+/// The selected text of the input (Ctrl+A).
+fn c_hl() -> Rgb {
+    cr(mixc(pal().bg, pal().accent, 0.4))
+}
 fn c_accent() -> Rgb {
     cr(pal().accent)
 }
@@ -126,6 +134,7 @@ struct St {
     y: i32,
     last: Option<Instant>,
     caret: bool,
+    all: bool, // Ctrl+A: the whole input is selected (edit.rs)
     mouse: (i32, i32),
     icons: HashMap<String, isize>,
     rename: Option<String>, // full path being renamed in the input box
@@ -232,6 +241,7 @@ unsafe fn show(h: HWND, run: bool) {
     QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // an answer still in flight from before the card was closed is stale
     st(|s| {
         s.text.clear();
+        s.all = false;
         s.run = run;
         // Run mode opens on the recent history; search starts empty
         (s.results, s.run_src) = if run { run::suggest("", &run::history(), &[]).into_iter().unzip() } else { (vec![], vec![]) };
@@ -391,36 +401,21 @@ fn row_at(y: i32) -> Option<usize> {
 
 unsafe fn on_char(h: HWND, c: u16) {
     if c >= 0x20 && c != 0x7f && st(|s| s.menu.is_none() && s.purge.is_none()) {
-        st(|s| {
-            if s.text.len() < 200 {
-                s.text.push(c);
-            }
-        });
+        st(|s| edit::type_char(&mut s.text, &mut s.all, c));
         text_changed(h);
     }
 }
 
 unsafe fn backspace(h: HWND, word: bool) {
     st(|s| {
-        let drop_one = |t: &mut Vec<u16>| {
-            if let Some(c) = t.pop()
-                && (0xDC00..0xE000).contains(&c)
-            {
-                t.pop(); // second half of a surrogate pair
-            }
-        };
-        drop_one(&mut s.text);
-        if word {
-            while s.text.last().is_some_and(|c| *c != 0x20) {
-                drop_one(&mut s.text);
-            }
-        }
+        edit::backspace(&mut s.text, &mut s.all, word);
         s.caret = true;
     });
     text_changed(h);
 }
 
 unsafe fn text_changed(h: HWND) {
+    st(|s| s.all = false);
     QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // any answer still in flight is for older text
     if st(|s| s.rename.is_some()) {
         // editing a file name: the results must stay put
@@ -560,6 +555,36 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 VK_NEXT => move_sel(MAX_ROWS as isize),
                 VK_PRIOR => move_sel(-(MAX_ROWS as isize)),
                 VK_BACK => backspace(h, ctrl),
+                // the field has one selection, all of it (#289): Ctrl+A, then typing, Delete, Ctrl+X or Ctrl+V replace it
+                0x41 if ctrl => {
+                    st(|s| edit::select_all(&s.text, &mut s.all));
+                    InvalidateRect(h, null(), 0);
+                }
+                VK_DELETE => {
+                    if st(|s| edit::delete(&mut s.text, &mut s.all)) {
+                        text_changed(h);
+                    }
+                }
+                0x43 if ctrl => {
+                    if let Some(t) = st(|s| edit::copy(&s.text)) {
+                        clip::set(h, &t);
+                    }
+                }
+                0x58 if ctrl => {
+                    // the field is emptied only when the clipboard really took the text
+                    if let Some(t) = st(|s| edit::copy(&s.text))
+                        && clip::set(h, &t)
+                    {
+                        st(|s| edit::clear(&mut s.text, &mut s.all));
+                        text_changed(h);
+                    }
+                }
+                0x56 if ctrl => {
+                    let t = clip::get(h);
+                    if st(|s| edit::paste(&mut s.text, &mut s.all, &t)) {
+                        text_changed(h);
+                    }
+                }
                 VK_TAB if st(|s| s.run) => {
                     // completes the input with the selected row (a folder row ends in \, so its entries show next)
                     if let Some(r) = st(|s| s.results.get(s.sel).cloned()) {

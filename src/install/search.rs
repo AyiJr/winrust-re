@@ -59,7 +59,11 @@ pub(crate) fn install() -> Result<(), String> {
         // SearchHost.exe (the Start/Win+S search UI) is not a service, so it gets the same IFEO trick as taskmgr: Windows runs `cmd /c exit` instead.
         j.set_reg(SH_KEY, "Debugger", "REG_SZ", "cmd.exe /c exit")?;
         let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
-        j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0") // hide the taskbar search box
+        // cosmetic, and Windows (UCPD) may deny it: a warning, not a failed install after WSearch and SearchHost were already switched off (after upstream #299)
+        // only the registry write is soft: a journal that cannot be read or written still fails the install (it could not be undone)
+        j.record_reg(SB_KEY, "SearchboxTaskbarMode")?;
+        soft("SearchboxTaskbarMode", write_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0")); // hide the taskbar search box
+        Ok(())
     })
 }
 

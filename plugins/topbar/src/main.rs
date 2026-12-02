@@ -54,6 +54,8 @@ mod desks_probe;
 mod desks_probe_games;
 #[cfg(test)]
 mod restore_probe;
+#[cfg(test)]
+mod workspace_probe;
 mod wins;
 mod wmi;
 mod render;
@@ -69,6 +71,7 @@ mod icons;
 mod pins;
 mod appid;
 mod fullscreen;
+mod drag_hover;
 mod snap;
 mod launch;
 mod jumplist;

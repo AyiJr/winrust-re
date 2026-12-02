@@ -178,11 +178,11 @@ strings! {
     ap_purge: ["Remove apps for good?", "Удалить приложения навсегда?", "アプリを完全に削除しますか?", "Remover os apps de vez?", "永久删除应用？"],
     ap_purge_ok: ["Remove for good", "Удалить навсегда", "完全に削除", "Remover de vez", "永久删除"],
     restore_point: [
-        "A restore point is created before installing.",
-        "Перед установкой создаётся точка восстановления.",
-        "インストールの前に復元ポイントを作成します。",
-        "Um ponto de restauração é criado antes de instalar.",
-        "安装前会创建还原点。"
+        "A restore point is made if System Protection is on.",
+        "Точка восстановления создаётся, если включена защита системы.",
+        "システムの保護が有効なら復元ポイントを作成します。",
+        "Um ponto de restauração é criado se a Proteção do Sistema estiver ativa.",
+        "如果已开启系统保护，将创建还原点。"
     ],
     so_title: ["Sign out now?", "Выйти из системы сейчас?", "今すぐサインアウトしますか?", "Sair da sessão agora?", "现在注销？"],
     so_text: [

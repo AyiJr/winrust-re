@@ -299,8 +299,167 @@ fn restore_rect(w: RECT) -> RECT {
     RECT { left: l, top: t, right: l + cw, bottom: t + ch }
 }
 
+/// The restore rectangle (`rcNormalPosition`, in workspace coordinates: the screen's shifted by `off`, see `placement_offset`) of a
+/// maximized window that is the stale maximized frame, brought to the work area: None for anything else. The signature is the one
+/// of the bug (after upstream #268/#293): Chrome and Discord, maximized while the work area was the whole monitor, keep the
+/// maximized frame as their restore rectangle (1936x1096 on a 1920x1080 monitor), so "Restore down" would put them past the edge
+/// and under the bar. That rectangle COVERS the work area and overhangs the monitor by no more than a window frame (`f`: the
+/// resize border and its padding; twice that and a few pixels is allowed on each side). A size the user chose, bigger than the
+/// monitor, spread over two monitors, or any smaller one that hangs under the bar, is not touched.
+fn fit_restore_rect(n: RECT, work: RECT, monitor: RECT, off: (i32, i32), f: i32) -> Option<RECT> {
+    let shift = |r: RECT| RECT { left: r.left - off.0, top: r.top - off.1, right: r.right - off.0, bottom: r.bottom - off.1 };
+    let (work, monitor) = (shift(work), shift(monitor));
+    let tol = 2 * f + 4;
+    let covers = n.left <= work.left && n.top <= work.top && n.right >= work.right && n.bottom >= work.bottom;
+    let near = n.left >= monitor.left - tol && n.top >= monitor.top - tol && n.right <= monitor.right + tol && n.bottom <= monitor.bottom + tol;
+    let same = (n.left, n.top, n.right, n.bottom) == (work.left, work.top, work.right, work.bottom);
+    (work.right > work.left && work.bottom > work.top && covers && near && !same).then_some(work)
+}
+
+thread_local! {
+    // (work area, primary monitor's work area) -> the offset measured there
+    static OFFSETS: RefCell<HashMap<[i32; 8], (i32, i32)>> = RefCell::new(HashMap::new());
+}
+
+/// How far `rcNormalPosition` is from the screen where the window is: screen minus placement, per axis. Windows documents it as
+/// the taskbar's top and left strip of the primary monitor, but it is MEASURED rather than assumed: a window of our own that is
+/// never shown is put inside `work` and its placement read back (the same call the bar makes on the real window, so the answer
+/// is the system's own, whatever it takes into account). Once per layout of work areas. If no window can be made, the primary
+/// monitor's strip (`prim`) is taken. On the owner's machine (both bars at the bottom) it measured (0, 0) on both monitors;
+/// `workspace_probe` prints it for every monitor.
+pub(crate) unsafe fn placement_offset(work: RECT, prim: &MONITORINFO) -> (i32, i32) {
+    let key = [work.left, work.top, work.right, work.bottom, prim.rcWork.left, prim.rcWork.top, prim.rcWork.right, prim.rcWork.bottom];
+    if let Some(o) = OFFSETS.with_borrow(|c| c.get(&key).copied()) {
+        return o;
+    }
+    let mut off = (prim.rcWork.left - prim.rcMonitor.left, prim.rcWork.top - prim.rcMonitor.top);
+    let probe = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("").as_ptr(), WS_OVERLAPPEDWINDOW, 0, 0, 200, 150, null_mut(), null_mut(), null_mut(), null());
+    if !probe.is_null() {
+        // no WS_VISIBLE and no ShowWindow: it is never on screen
+        SetWindowPos(probe, null_mut(), work.left + 20, work.top + 20, 200, 150, SWP_NOZORDER | SWP_NOACTIVATE);
+        let mut r: RECT = zeroed();
+        let mut wp: WINDOWPLACEMENT = zeroed();
+        wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowRect(probe, &mut r) != 0 && GetWindowPlacement(probe, &mut wp) != 0 {
+            off = (r.left - wp.rcNormalPosition.left, r.top - wp.rcNormalPosition.top);
+        }
+        DestroyWindow(probe);
+    }
+    OFFSETS.with_borrow_mut(|c| c.insert(key, off));
+    off
+}
+
+/// window -> (the restore rectangle it had when the bar fitted it, how many times): an app that puts its own rectangle back is not
+/// fought, and one that keeps changing it is left after three tries
+type Fitted = HashMap<isize, ((i32, i32, i32, i32), u8)>;
+
+thread_local! {
+    static FITTED: RefCell<Fitted> = RefCell::new(HashMap::new());
+}
+
+/// Whether `fit_normal` may fit `w` whose restore rectangle is `n` (only counts the try when it says yes).
+fn fit_allowed(seen: &mut Fitted, w: isize, n: RECT) -> bool {
+    let key = (n.left, n.top, n.right, n.bottom);
+    match seen.get(&w) {
+        Some(&(was, _)) if was == key => false,
+        Some(&(_, tries)) if tries >= 3 => false,
+        prev => {
+            let tries = prev.map_or(0, |p| p.1) + 1;
+            seen.insert(w, (key, tries));
+            true
+        }
+    }
+}
+
+/// A maximized top-level window whose restore rectangle is the stale maximized frame (see `fit_restore_rect`) gets the work area's, so
+/// "Restore down" does not land off screen or under the bar. The window stays maximized and is not activated: SW_SHOWNA keeps its state, and
+/// WPF_ASYNCWINDOWPLACEMENT posts the request to the window's own thread, so a hung window cannot hold the bar thread. Once per
+/// rectangle: see `FITTED`. Called for every window button on each refresh, so the cheap tests come first.
+pub(crate) unsafe fn fit_normal(w: HWND) {
+    if IsZoomed(w) == 0 || IsIconic(w) != 0 || IsWindowVisible(w) == 0 || bars::of(w).is_some() || IsHungAppWindow(w) != 0 {
+        return;
+    }
+    let mut wp: WINDOWPLACEMENT = zeroed();
+    wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+    if GetWindowPlacement(w, &mut wp) == 0 {
+        return;
+    }
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let mut prim: MONITORINFO = zeroed();
+    prim.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 || GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut prim) == 0 {
+        return;
+    }
+    // the window frame at this monitor's scale (a window that is not aware of scaling is stretched to it by the system)
+    let (mut dx, mut dy) = (96u32, 96u32);
+    windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), 0, &mut dx, &mut dy);
+    let f = windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXFRAME, dx) + windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dx);
+    // a tool window's placement is in screen coordinates, any other's in workspace coordinates
+    let off = if GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 { (0, 0) } else { placement_offset(mi.rcWork, &prim) };
+    let Some(n) = fit_restore_rect(wp.rcNormalPosition, mi.rcWork, mi.rcMonitor, off, f) else { return };
+    if !FITTED.with_borrow_mut(|s| {
+        if s.len() > 256 {
+            s.retain(|&k, _| IsWindow(k as HWND) != 0);
+        }
+        fit_allowed(s, w as isize, wp.rcNormalPosition)
+    }) {
+        return;
+    }
+    wp.rcNormalPosition = n;
+    wp.showCmd = SW_SHOWNA as u32; // not SW_SHOWMAXIMIZED: that would activate the window
+    wp.flags |= WPF_ASYNCWINDOWPLACEMENT;
+    SetWindowPlacement(w, &wp);
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_stale_maximized_frame_is_fitted_into_the_work_area() {
+        let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
+        let t = |r: Option<super::RECT>| r.map(|r| (r.left, r.top, r.right, r.bottom));
+        let m = rc(0, 0, 1920, 1080);
+        let f = 8; // frame + padding at 100 %: the overhang of Chrome's 1936x1096 is one of these on each side
+        // Chrome / Discord, bottom bar of 40: the stale frame becomes the work area
+        let bottom = rc(0, 0, 1920, 1040);
+        assert_eq!(t(super::fit_restore_rect(rc(-8, -8, 1928, 1088), bottom, m, (0, 0), f)), Some((0, 0, 1920, 1040)));
+        // top bar of 40: workspace coordinates start at the work area (off = 40); the stale rectangle as the window reports it
+        let top = rc(0, 40, 1920, 1080);
+        assert_eq!(t(super::fit_restore_rect(rc(-8, -48, 1928, 1048), top, m, (0, 40), f)), Some((0, 0, 1920, 1040)));
+        // left bar of 62
+        assert_eq!(t(super::fit_restore_rect(rc(-70, -8, 1866, 1088), rc(62, 0, 1920, 1080), m, (62, 0), f)), Some((0, 0, 1858, 1080)));
+        // exactly the monitor (a window maximized without a frame overhang) also covers the work area
+        assert_eq!(t(super::fit_restore_rect(m, bottom, m, (0, 0), f)), Some((0, 0, 1920, 1040)));
+        // the second monitor, to the left of the primary one, bottom bar, frame at 150 % (f = 12)
+        let (m2, w2) = (rc(-1920, -204, 0, 876), rc(-1920, -204, 0, 814));
+        assert_eq!(t(super::fit_restore_rect(rc(-1932, -216, 12, 888), w2, m2, (0, 0), 12)), Some((-1920, -204, 0, 814)));
+
+        // what the user chose is left alone
+        assert_eq!(t(super::fit_restore_rect(rc(100, 100, 900, 700), bottom, m, (0, 0), f)), None, "an ordinary window");
+        assert_eq!(t(super::fit_restore_rect(rc(0, 0, 1920, 1040), bottom, m, (0, 0), f)), None, "exactly the work area: nothing to do");
+        assert_eq!(t(super::fit_restore_rect(rc(300, 700, 1300, 1200), bottom, m, (0, 0), f)), None, "hangs under the bar, but is its own size");
+        assert_eq!(t(super::fit_restore_rect(rc(-300, -200, 2300, 1300), bottom, m, (0, 0), f)), None, "bigger than the monitor by far");
+        assert_eq!(t(super::fit_restore_rect(rc(0, 0, 3840, 1080), bottom, m, (0, 0), f)), None, "spread over two monitors");
+        assert_eq!(t(super::fit_restore_rect(rc(-1800, 0, 4200, 900), bottom, m, (0, 0), f)), None, "spread, not covering the height");
+        assert_eq!(t(super::fit_restore_rect(rc(-30, -30, 1950, 1110), bottom, m, (0, 0), f)), None, "more than a frame past each edge (24 is the most)");
+        assert_eq!(t(super::fit_restore_rect(rc(-20, -20, 1940, 1100), bottom, m, (0, 0), f)), Some((0, 0, 1920, 1040)), "20 = 2 frames + 4: still the signature");
+        assert_eq!(t(super::fit_restore_rect(rc(5, 5, 5, 5), bottom, m, (0, 0), f)), None, "empty");
+        assert_eq!(t(super::fit_restore_rect(rc(-8, -8, 1928, 1088), rc(0, 0, 0, 0), m, (0, 0), f)), None, "no work area");
+    }
+
+    #[test]
+    fn the_bar_fits_a_window_once_per_rectangle_and_does_not_fight_the_app() {
+        let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
+        let mut seen = std::collections::HashMap::new();
+        let a = rc(-8, -8, 1928, 1088);
+        assert!(super::fit_allowed(&mut seen, 7, a));
+        assert!(!super::fit_allowed(&mut seen, 7, a), "the app put the same rectangle back: left alone");
+        assert!(super::fit_allowed(&mut seen, 8, a), "another window");
+        assert!(super::fit_allowed(&mut seen, 7, rc(-9, -9, 1929, 1089)), "a new rectangle: one more try");
+        assert!(super::fit_allowed(&mut seen, 7, a));
+        assert!(!super::fit_allowed(&mut seen, 7, rc(-10, -10, 1930, 1090)), "three tries, then it is left");
+    }
+
     #[test]
     fn maximized_windows_follow_the_work_area_both_ways() {
         let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
