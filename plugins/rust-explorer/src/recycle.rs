@@ -221,18 +221,15 @@ fn numbered(p: &Path, n: u32) -> PathBuf {
     p.with_file_name(name)
 }
 
-/// How a `$R` goes to a name: `move_new` on one drive, [`move_across`] when it may be another (the tests hand in their own).
-type Mover<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
-
 /// Moves an item's `$R` to `want`, or to the next "(n)" name when that is taken (when it is looked at, or by the time the move is
 /// made: the move never replaces), and drops its `$I` once it is there. Returns the name it got.
-fn put_back(it: &Item, want: &Path, mv: Mover) -> io::Result<PathBuf> {
+fn put_back(it: &Item, want: &Path) -> io::Result<PathBuf> {
     for n in 1..=10_000 {
         let to = numbered(want, n);
         if fs::symlink_metadata(&to).is_ok() {
             continue;
         }
-        match mv(&it.data, &to) {
+        match move_new(&it.data, &to) {
             Ok(()) => {
                 let _ = fs::remove_file(&it.info);
                 return Ok(to);
@@ -254,7 +251,7 @@ pub fn restore(it: &Item) -> io::Result<PathBuf> {
     if let Some(d) = it.orig.parent() {
         fs::create_dir_all(d)?;
     }
-    put_back(it, &it.orig, &move_new)
+    put_back(it, &it.orig)
 }
 
 /// Whether `p` is where a drag out of the bin carries an item: a `$R` file or folder straight in a `$Recycle.Bin\<SID>` folder. Only
@@ -275,79 +272,70 @@ pub fn item_of_data(data: &Path) -> Option<Item> {
     item_at(&data.with_file_name(format!("$I{rest}")))
 }
 
-/// `ERROR_NOT_SAME_DEVICE`: what a move to another drive says when it is not allowed to copy.
-const NOT_SAME_DEVICE: i32 = 17;
-
-/// Copies a file or a folder tree to `to`, which must not be there. A link is no copy for another drive: it is refused.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    let m = fs::symlink_metadata(from)?;
-    if m.file_type().is_symlink() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, winrust_common::t!("ссылку нельзя скопировать на другой диск", "a link cannot be copied to another drive", ja: "リンクは別のドライブにコピーできません", pt: "um link não pode ser copiado para outra unidade", zh: "链接无法复制到另一个驱动器")));
-    }
-    if m.is_dir() {
-        fs::create_dir(to)?;
-        for e in fs::read_dir(from)? {
-            let e = e?;
-            copy_tree(&e.path(), &to.join(e.file_name()))?;
-        }
-        return Ok(());
-    }
-    let mut dst = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    io::copy(&mut fs::File::open(from)?, &mut dst)?;
-    if let Ok(t) = m.modified() {
-        let _ = dst.set_modified(t);
-    }
-    drop(dst);
-    fs::set_permissions(to, m.permissions())
-}
-
-/// A move that crosses drives: when `mv` says "not the same drive", the item is copied beside the name it is to get, takes the name
-/// (no replace), and only then is the original removed. Whatever fails leaves the original where it is and the copy removed.
-fn move_across_with(from: &Path, to: &Path, mv: Mover, cp: Mover) -> io::Result<()> {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    match mv(from, to) {
-        Err(e) if e.raw_os_error() == Some(NOT_SAME_DEVICE) => {}
-        r => return r,
-    }
-    let part = to.with_file_name(format!(".wr-restoring-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-    let res = cp(from, &part).and_then(|()| move_new(&part, to));
-    if res.is_err() {
-        let _ = remove_all(&part);
-        return res;
-    }
-    // the copy is whole and in place: the item is restored. Taking the original away is best effort (a file in use leaves the rest of
-    // its bytes in the bin, out of the list: the `$I` goes).
-    let _ = remove_all(from);
-    Ok(())
-}
-
-fn move_across(from: &Path, to: &Path) -> io::Result<()> {
-    move_across_with(from, to, &move_new, &copy_tree)
-}
-
 /// A name the bin remembers is taken for a name only when it is a plain one: not "." or "..", nor dots and spaces alone, no `:` (a stream).
 fn plain_name(n: &std::ffi::OsStr) -> bool {
     let s = n.to_string_lossy();
     !s.contains(':') && !s.trim_end_matches(['.', ' ']).is_empty()
 }
 
-/// Puts an item into the folder `dir` under the name it had (the next "(n)" name when that is taken), on this drive or another. The
-/// bin drag-out does this.
-///
-/// # Errors
-/// That the folder is no folder (or is inside a bin), the name is no plain name, or what the move or the copy said; the item stays in
-/// the bin then.
-pub fn restore_into(it: &Item, dir: &Path) -> io::Result<PathBuf> {
-    restore_into_with(it, dir, &move_across)
+/// The root of the volume `p` is on (`C:\`, or the folder a volume is mounted in), in lower case; None when Windows cannot say.
+fn volume_of(p: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let mut buf = [0u16; 1024];
+    // SAFETY: a NUL-terminated path that outlives the call, and a buffer of the length given.
+    if unsafe { GetVolumePathNameW(crate::longpath::wide(p).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+        return None;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).to_lowercase())
 }
 
-fn restore_into_with(it: &Item, dir: &Path, mv: Mover) -> io::Result<PathBuf> {
+/// Whether two paths start on the same drive letter (a look at the names only, for a drag on its way over a window: the drop checks
+/// the real place, [`restore_into`]).
+#[must_use]
+pub fn same_drive(a: &Path, b: &Path) -> bool {
+    let letter = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(x)) => match x.kind() {
+            Prefix::Disk(c) | Prefix::VerbatimDisk(c) => Some(c.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    };
+    letter(a).is_some() && letter(a) == letter(b)
+}
+
+/// The folder `dir` as it really is (links, junctions and short names followed, no `\\?\`), when an item whose `$R` is `data` may go
+/// into it: it is a folder, in no bin, on the volume of `data` (a rename never leaves its volume: the other volume is Restore's).
+fn target_dir(data: &Path, dir: &Path, vol: &dyn Fn(&Path) -> Option<String>) -> io::Result<PathBuf> {
     let bad = |m| io::Error::new(io::ErrorKind::InvalidInput, m);
-    let name = it.orig.file_name().filter(|n| plain_name(n)).ok_or_else(|| bad(winrust_common::t!("у элемента нет обычного имени", "the item has no plain name", ja: "項目に通常の名前がありません", pt: "o item não tem um nome simples", zh: "该项目没有普通名称")))?;
-    if dir.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin")) || !fs::metadata(dir)?.is_dir() {
+    let real = fs::canonicalize(dir)?;
+    let real = match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(r) if r.as_bytes().get(1) == Some(&b':') => PathBuf::from(r),
+        _ => real,
+    };
+    let in_bin = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"));
+    if !real.is_dir() || in_bin(dir) || in_bin(&real) {
         return Err(bad(winrust_common::t!("сюда восстановить нельзя", "it cannot be put back here", ja: "ここには戻せません", pt: "não pode ser restaurado aqui", zh: "无法还原到此处")));
     }
-    put_back(it, &dir.join(name), mv)
+    match (vol(&real), vol(data)) {
+        (Some(a), Some(b)) if a == b => Ok(real),
+        _ => Err(bad(winrust_common::t!("это другой диск: используйте «Восстановить»", "that is another drive: use Restore", ja: "別のドライブです。「元に戻す」を使ってください", pt: "essa é outra unidade: use Restaurar", zh: "这是另一个驱动器：请使用“还原”"))),
+    }
+}
+
+/// Puts an item into the folder `dir` under the name it had (the next "(n)" name when that is taken): a rename on the volume of its
+/// `$R`, which the bin drag-out does.
+///
+/// # Errors
+/// That the folder is no folder, is in a bin or on another volume, the name is no plain name, or what the move said; the item stays in
+/// the bin then.
+pub fn restore_into(it: &Item, dir: &Path) -> io::Result<PathBuf> {
+    restore_into_with(it, dir, &volume_of)
+}
+
+fn restore_into_with(it: &Item, dir: &Path, vol: &dyn Fn(&Path) -> Option<String>) -> io::Result<PathBuf> {
+    let name = it.orig.file_name().filter(|n| plain_name(n)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, winrust_common::t!("у элемента нет обычного имени", "the item has no plain name", ja: "項目に通常の名前がありません", pt: "o item não tem um nome simples", zh: "该项目没有普通名称")))?;
+    put_back(it, &target_dir(&it.data, dir, vol)?.join(name))
 }
 
 /// Deletes an item for good.
@@ -447,8 +435,8 @@ pub fn run(op: BinOp, ids: &[PathBuf]) -> BinDone {
     apply(op, &items)
 }
 
-/// What a drag out of the bin does on its drop: the items called `ids` go into the folder `dir` under their old names, each on its own,
-/// on this drive or another (a copy, then the original goes). Runs on a worker.
+/// What a drag out of the bin does on its drop: the items called `ids` go into the folder `dir` under their old names, each on its own
+/// (a folder on the volume of the bin they are in). Runs on a worker.
 #[must_use]
 pub fn run_into(ids: &[PathBuf], dir: &Path) -> BinDone {
     let items: Vec<Item> = ids.iter().filter_map(|i| item_at(i)).collect();
@@ -742,70 +730,53 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A mover that says what a move to another drive says.
-    fn other_drive(_: &Path, _: &Path) -> io::Result<()> {
-        Err(io::Error::from_raw_os_error(NOT_SAME_DEVICE))
-    }
-
     #[test]
-    fn another_drive_is_a_copy_and_the_original_goes_only_after_it_is_whole() {
-        let (root, d) = sid_bin("across", &[("AAA.txt", r"C:\old\a.txt", 5, false), ("BBB", r"C:\old\fold", 7, true)]);
+    fn another_volume_is_refused_and_the_item_stays_in_the_bin() {
+        let (root, d) = sid_bin("volume", &[("AAA.txt", r"C:\old\a.txt", 5, false), ("BBB", r"C:\old\fold", 7, true)]);
         let to = root.join("target");
         fs::create_dir_all(&to).unwrap();
-        let mut ro = fs::metadata(d.join("$RBBB").join("inner").join("x.txt")).unwrap().permissions();
-        ro.set_readonly(true);
-        fs::set_permissions(d.join("$RBBB").join("inner").join("x.txt"), ro).unwrap();
-        let across = |from: &Path, to: &Path| move_across_with(from, to, &other_drive, &copy_tree);
-        for it in list_in(&d) {
-            let got = restore_into_with(&it, &to, &across).unwrap();
-            assert!(got.starts_with(&to), "{got:?}");
-        }
-        assert_eq!(fs::read(to.join("a.txt")).unwrap(), b"aaaaa");
-        assert_eq!(fs::read(to.join("fold").join("inner").join("x.txt")).unwrap(), b"x", "the tree is whole");
-        assert!(fs::metadata(to.join("fold").join("inner").join("x.txt")).unwrap().permissions().readonly(), "attributes come along");
-        assert_eq!(fs::read_dir(&d).unwrap().count(), 0, "`$R` and `$I` of both are gone from the bin");
-        let names: Vec<_> = fs::read_dir(&to).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(names.len(), 2, "no half-made copy is left behind: {names:?}");
-        let mut rw = fs::metadata(to.join("fold").join("inner").join("x.txt")).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)] // Windows only: clears the attribute so that the folder can be removed
-        rw.set_readonly(false);
-        fs::set_permissions(to.join("fold").join("inner").join("x.txt"), rw).unwrap();
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_copy_that_fails_leaves_the_item_in_the_bin_and_no_trace_in_the_folder() {
-        let (root, d) = sid_bin("across-fail", &[("AAA.txt", r"C:\old\a.txt", 5, false), ("BBB", r"C:\old\fold", 7, true)]);
-        let to = root.join("target");
-        fs::create_dir_all(&to).unwrap();
-        // the disk fills up when the copy is done but for the last of it: the copy is whole on disk and still must not count
-        let full = |from: &Path, to: &Path| copy_tree(from, to).and_then(|()| Err(io::Error::other("disk full")));
-        let across = |from: &Path, to: &Path| move_across_with(from, to, &other_drive, &full);
+        // the volume of the folder is not the volume of the bin
+        let elsewhere = |p: &Path| Some(if p.to_string_lossy().contains("$Recycle.Bin") { r"c:\" } else { r"e:\" }.to_string());
         let items = list_in(&d);
-        assert_eq!(items.len(), 2);
-        let r = apply_with(BinOp::Restore, &items, |it| restore_into_with(it, &to, &across).map(|_| ()));
+        let r = apply_with(BinOp::Restore, &items, |it| restore_into_with(it, &to, &elsewhere).map(|_| ()));
         assert_eq!((r.done, r.failed.len()), (0, 2), "{r:?}");
-        assert!(r.failed[0].1.contains("disk full"), "the error path says why: {r:?}");
-        assert_eq!(fs::read_dir(&to).unwrap().count(), 0, "the copies are taken back");
+        assert!(r.failed[0].1.contains("Восстановить"), "it says what to do: {r:?}");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0, "nothing is made there");
         assert_eq!(list_in(&d).len(), 2, "both are still in the bin, whole");
         assert!(d.join("$RBBB").join("inner").join("x.txt").is_file() && d.join("$RAAA.txt").is_file());
-        // a mover that fails for any other reason is no reason to copy
-        let r = apply_with(BinOp::Restore, &items, |it| restore_into_with(it, &to, &|_, _| Err(io::Error::from(io::ErrorKind::PermissionDenied))).map(|_| ()));
-        assert_eq!((r.done, r.failed.len()), (0, 2));
-        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
-        assert_eq!(list_in(&d).len(), 2);
+        // a volume Windows cannot name is no guess either
+        assert!(restore_into_with(&items[0], &to, &|_| None).is_err());
+        // and the real volumes of one temp folder are the same one
+        assert_eq!(volume_of(&to), volume_of(&d));
+        assert!(volume_of(&to).is_some());
+        let r = apply_with(BinOp::Restore, &items, |it| restore_into_with(it, &to, &volume_of).map(|_| ()));
+        assert_eq!((r.done, r.failed.len()), (2, 0), "{r:?}");
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn the_copy_for_another_drive_never_follows_or_makes_a_link_and_never_overwrites() {
-        let (root, d) = sid_bin("copy-tree", &[("AAA.txt", r"C:\old\a.txt", 5, false)]);
-        let there = root.join("there.txt");
-        fs::write(&there, b"theirs").unwrap();
-        assert!(copy_tree(&d.join("$RAAA.txt"), &there).is_err(), "something is there: no overwrite");
-        assert_eq!(fs::read(&there).unwrap(), b"theirs");
-        assert!(copy_tree(&d.join("no-such"), &root.join("x")).is_err());
+    fn a_junction_into_a_bin_is_a_bin_whatever_it_is_called() {
+        let (root, d) = sid_bin("junction", &[("AAA.txt", r"C:\old\a.txt", 5, false)]);
+        let jn = root.join("innocent");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&jn).arg(&d).output().map(|o| o.status.success()).unwrap_or(false);
+        if made {
+            assert!(target_dir(&d.join("$RAAA.txt"), &jn, &volume_of).is_err(), "the real place is in a bin");
+            assert_eq!(run_into(&[d.join("$IAAA.txt")], &jn).failed.len(), 1);
+            assert_eq!(list_in(&d).len(), 1);
+            let _ = fs::remove_dir(&jn);
+        }
+        // a plain folder is given by its real name, without the `\\?\`
+        let real = target_dir(&d.join("$RAAA.txt"), &root, &volume_of).unwrap();
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"), "{real:?}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_look_at_the_names_tells_the_same_drive_for_a_drag_on_its_way() {
+        let p = Path::new;
+        assert!(same_drive(p(r"C:\$Recycle.Bin\S-1\$RAB"), p(r"c:\Users\x")));
+        assert!(!same_drive(p(r"C:\$Recycle.Bin\S-1\$RAB"), p(r"D:\x")));
+        assert!(!same_drive(p(r"C:\a"), p(r"\\server\share\x")) && !same_drive(p(r"\\a\b\c"), p(r"\\a\b\c")) && !same_drive(p(r"C:\a"), p("::bin")));
     }
 
     /// Only lists: the real bin of whoever runs this is read and never changed (`cargo test -- --ignored`).

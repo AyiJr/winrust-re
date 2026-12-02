@@ -736,7 +736,7 @@ impl App for Fm {
         let at = self.drop_at(x, y);
         if from_bin(paths) {
             // items out of the bin go into a folder on disk, always as a move; onto the bin itself (or its list) nothing happens
-            let ok = at.as_ref().is_some_and(|d| real_folder(&self.drop_path(d)));
+            let ok = at.as_ref().is_some_and(|d| bin_target(paths, &self.drop_path(d)));
             self.fx_move.set(true);
             self.drop_hl = if ok { at.filter(|d| !matches!(d, DropAt::Here)) } else { None };
             return ok;
@@ -769,6 +769,11 @@ impl App for Fm {
         if ctrl || !self.fx_move.get() { DropFx::Copy } else { DropFx::Move }
     }
 
+    fn drop_effect(&self, paths: &[String], ctrl: bool) -> DropFx {
+        // the restore is done later by a worker: the source is told nothing was moved, and takes nothing away
+        if from_bin(paths) { DropFx::Handled } else { self.drag_effect(paths, ctrl) }
+    }
+
     fn drop(&mut self, paths: Vec<String>, x: f32, y: f32, cx: &mut Cx) {
         let at = self.drop_at(x, y);
         self.drop_hl = None;
@@ -776,7 +781,7 @@ impl App for Fm {
         let to = self.drop_path(&at);
         if from_bin(&paths) {
             let ids: Vec<PathBuf> = paths.iter().filter_map(|p| crate::recycle::item_of_data(std::path::Path::new(p))).map(|i| i.info).collect();
-            if real_folder(&to) && !ids.is_empty() {
+            if bin_target(&paths, &to) && !ids.is_empty() {
                 self.be.run(self.hwnd, Do::BinTake { ids, to });
             }
             return;
@@ -801,9 +806,10 @@ fn from_bin(paths: &[String]) -> bool {
     !paths.is_empty() && paths.iter().all(|p| crate::recycle::is_bin_data(std::path::Path::new(p)))
 }
 
-/// A folder on disk that things can be put into: not the bin, This PC or what is inside an archive.
-fn real_folder(to: &std::path::Path) -> bool {
-    to != bin_dir() && to != pc_dir() && crate::zipx::split_zip(to).is_none()
+/// Whether items of the bin may be dropped on `to`: a folder on disk (not the bin, This PC or what is inside an archive) on the drive of
+/// the bin they are in. Another drive is Restore's: a rename does not go there.
+fn bin_target(paths: &[String], to: &std::path::Path) -> bool {
+    to != bin_dir() && to != pc_dir() && crate::zipx::split_zip(to).is_none() && paths.iter().all(|p| crate::recycle::same_drive(std::path::Path::new(p), to))
 }
 
 /// How far a notch of the wheel moves the list (3 rows).

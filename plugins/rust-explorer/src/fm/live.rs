@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, ClientToScreen, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::{ChangeWindowMessageFilterEx, IsIconic, KillTimer, MSGFLT_ALLOW, PostMessageW, SW_RESTORE, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, WM_APP, WM_APPCOMMAND, WM_COPYDATA, WM_DEVICECHANGE, WM_LBUTTONUP, WM_NCDESTROY, WM_TIMER},
+        WindowsAndMessaging::{ChangeWindowMessageFilterEx, IsIconic, IsWindow, KillTimer, MSGFLT_ALLOW, PostMessageW, SW_RESTORE, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, WM_APP, WM_APPCOMMAND, WM_COPYDATA, WM_DEVICECHANGE, WM_LBUTTONUP, WM_NCDESTROY, WM_TIMER},
     },
 };
 use winrust_common::{deskmenu, filemenu, t, tf};
@@ -367,21 +367,46 @@ pub fn run(owner: isize, d: Do) {
     }
 }
 
-/// Items of the bin were dropped on a window of ours, which may be another process's: it puts them back on a worker of its own, which can
-/// take a while across drives. The window they came from lists the bin again as their `$R` files go (for ten minutes at most).
+/// What is still to be seen gone for a window that had items of the bin dropped on a window of ours: (window, their `$R` files, until when).
+static LEFT: std::sync::Mutex<Vec<(isize, Vec<PathBuf>, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// Items of the bin were dropped on a window of ours, which may be another process's (the desktop): that one puts them back on a worker
+/// of its own. The window they came from lists the bin again as their `$R` files go. One watcher per window, for 30 seconds at most:
+/// another drop in the meantime adds its files and the time to it, and a window that is gone ends it.
 fn bin_left(owner: isize, data: Vec<PathBuf>) {
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + Duration::from_secs(30);
+    {
+        let mut w = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(e) = w.iter_mut().find(|e| e.0 == owner) {
+            e.1.extend(data);
+            e.2 = until;
+            return;
+        }
+        w.push((owner, data, until));
+    }
     std::thread::spawn(move || {
-        let left = || data.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).count();
-        let mut seen = left();
-        for _ in 0..3000 {
-            if seen == 0 {
-                break;
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let mut w = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(i) = w.iter().position(|e| e.0 == owner) else { return };
+            // SAFETY: a plain question about a window handle.
+            if unsafe { IsWindow(hw(owner)) } == 0 || Instant::now() > w[i].2 {
+                w.remove(i);
+                return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            let now = left();
-            if now != seen {
-                seen = now;
+            let before = w[i].1.len();
+            w[i].1.retain(|p| std::fs::symlink_metadata(p).is_ok());
+            let (changed, done) = (w[i].1.len() != before, w[i].1.is_empty());
+            if done {
+                w.remove(i);
+            }
+            drop(w);
+            if changed {
                 post(owner, MSG_RELOAD);
+            }
+            if done {
+                return;
             }
         }
     });

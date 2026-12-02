@@ -221,13 +221,10 @@ impl IDropSource_Impl for BinSource_Impl {
     }
 }
 
-/// Whether an executable's path is a program of ours: the file manager windows and the desktop are each a process of the same exe.
+/// Whether an executable's full path is the one this program runs from (case ignored): the file manager windows and the desktop are
+/// processes of the same exe; another copy of it, or any other program, is foreign.
 fn is_our_exe(other: &std::path::Path) -> bool {
-    let me = std::env::current_exe().ok();
-    match (other.file_name(), me.as_deref().and_then(std::path::Path::file_name)) {
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        _ => false,
-    }
+    std::env::current_exe().is_ok_and(|me| me.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase())
 }
 
 /// Whether the window under the pointer is one of a program of ours. Anything not known (no window, a process that cannot be asked
@@ -299,7 +296,8 @@ mod tests {
     fn a_drag_out_of_the_bin_ends_only_on_a_program_of_ours() {
         let me = std::env::current_exe().unwrap();
         assert!(is_our_exe(&me));
-        assert!(is_our_exe(&std::path::Path::new(r"C:\Program Files\WinRust\plugins").join(me.file_name().unwrap().to_ascii_uppercase())), "another copy, any case");
+        assert!(is_our_exe(std::path::Path::new(&me.to_string_lossy().to_uppercase())), "any case");
+        assert!(!is_our_exe(&std::path::Path::new(r"C:\Program Files\WinRust\plugins").join(me.file_name().unwrap())), "the same name elsewhere is another copy");
         for other in [r"C:\Windows\explorer.exe", r"C:\Program Files\Telegram Desktop\Telegram.exe", r"C:\Program Files\WinRust\topbar.exe", "", r"C:\"] {
             assert!(!is_our_exe(std::path::Path::new(other)), "{other}");
         }

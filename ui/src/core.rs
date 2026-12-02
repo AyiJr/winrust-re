@@ -76,6 +76,11 @@ pub trait App {
     fn drag_effect(&self, _paths: &[String], _ctrl: bool) -> DropFx {
         DropFx::Copy
     }
+    /// What the drop itself answers the drag source (the cursor over the window is [`App::drag_effect`]). The same by default; an app
+    /// that does the work later or itself answers [`DropFx::Handled`], so that the source is told nothing was moved.
+    fn drop_effect(&self, paths: &[String], ctrl: bool) -> DropFx {
+        self.drag_effect(paths, ctrl)
+    }
     /// `--render`: the items the renderer clicks, one after the other, before it takes the picture (what a state of the design needs
     /// open: a menu, a toast).
     fn demo_clicks(&self) -> Vec<Id> {
@@ -88,6 +93,8 @@ pub trait App {
 pub enum DropFx {
     Copy,
     Move,
+    /// Only as the answer of a drop: the app takes it from here, the source is told "nothing" and must take nothing away.
+    Handled,
 }
 
 /// What Windows is told about a point of the window (`WM_NCHITTEST`).

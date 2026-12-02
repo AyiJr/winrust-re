@@ -14,9 +14,10 @@ fn from_bin(paths: &[PathBuf]) -> bool {
     !paths.is_empty() && paths.iter().all(|p| crate::recycle::is_bin_data(p))
 }
 
-/// The effect of dropping items of the bin on `to`.
-fn bin_effect(to: Option<&std::path::Path>) -> DROPEFFECT {
-    if to.is_some_and(|t| !crate::recycle::is_bin(t)) { DROPEFFECT_MOVE } else { DROPEFFECT_NONE }
+/// The effect of dropping items of the bin (`data`, their `$R` files) on `to`: a move into a folder of the drive they are on; anything
+/// else (the bin itself, an archive, another drive: that is Restore's) is no drop.
+fn bin_effect(data: &[PathBuf], to: Option<&std::path::Path>) -> DROPEFFECT {
+    if to.is_some_and(|t| !crate::recycle::is_bin(t) && data.iter().all(|d| crate::recycle::same_drive(d, t))) { DROPEFFECT_MOVE } else { DROPEFFECT_NONE }
 }
 
 /// Puts items of the bin into `to` on a worker (across drives it is a copy of whatever they hold) and has the desktop listed again; what
@@ -83,7 +84,7 @@ impl DropT {
     unsafe fn offer(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) {
         let to = self.target(pt);
         if self.from_bin.get() {
-            unsafe { *e = bin_effect(to.as_deref()) };
+            unsafe { *e = bin_effect(&self.dragged.borrow(), to.as_deref()) };
             return;
         }
         unsafe {
@@ -130,7 +131,7 @@ impl IDropTarget_Impl for DropT_Impl {
             // done here by a worker: the source is told nothing was moved, and takes nothing away (the `$R` files go as they are put back)
             unsafe { *e = DROPEFFECT_NONE };
             let ids: Vec<PathBuf> = paths.iter().filter_map(|p| crate::recycle::item_of_data(p)).map(|i| i.info).collect();
-            if bin_effect(Some(&to)) == DROPEFFECT_MOVE && !ids.is_empty() {
+            if bin_effect(&paths, Some(&to)) == DROPEFFECT_MOVE && !ids.is_empty() {
                 if super::desk() { super::desk::want_near((pt.x, pt.y)); } // the icons appear at the drop point
                 take_from_bin(self.main, ids, to);
             }
@@ -179,10 +180,11 @@ mod drop_tests {
         let data = [p(r"C:\$Recycle.Bin\S-1-5-21-1\$RAB12.txt")];
         assert!(super::from_bin(&data));
         assert!(!super::from_bin(&[]) && !super::from_bin(&[p(r"C:\Users\x\Desktop\a.txt")]) && !super::from_bin(&[data[0].clone(), p(r"C:\x\b.txt")]));
-        assert_eq!(super::bin_effect(Some(&p(r"C:\Users\x\Desktop"))), super::DROPEFFECT_MOVE, "no copy, whatever Ctrl says");
-        assert_eq!(super::bin_effect(Some(&p(crate::recycle::NAME))), super::DROPEFFECT_NONE, "onto the bin itself nothing happens");
-        assert_eq!(super::bin_effect(Some(&p(&format!(r"C:\Users\x\Desktop\{}", crate::recycle::NAME)))), super::DROPEFFECT_NONE);
-        assert_eq!(super::bin_effect(None), super::DROPEFFECT_NONE, "inside an archive");
+        assert_eq!(super::bin_effect(&data, Some(&p(r"C:\Users\x\Desktop"))), super::DROPEFFECT_MOVE, "no copy, whatever Ctrl says");
+        assert_eq!(super::bin_effect(&data, Some(&p(r"D:\Stuff"))), super::DROPEFFECT_NONE, "another drive is Restore's");
+        assert_eq!(super::bin_effect(&data, Some(&p(crate::recycle::NAME))), super::DROPEFFECT_NONE, "onto the bin itself nothing happens");
+        assert_eq!(super::bin_effect(&data, Some(&p(&format!(r"C:\Users\x\Desktop\{}", crate::recycle::NAME)))), super::DROPEFFECT_NONE);
+        assert_eq!(super::bin_effect(&data, None), super::DROPEFFECT_NONE, "inside an archive");
     }
 
     #[test]

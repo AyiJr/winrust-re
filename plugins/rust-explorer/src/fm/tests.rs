@@ -1682,15 +1682,20 @@ fn items_of_the_bin_dropped_on_a_folder_are_put_back_there_as_a_move_and_nowhere
         (Rect::new(8.0, 320.0, 200.0, 32.0), PathBuf::from(r"D:\")),
     ];
     let mut cx = Cx::default();
-    // a folder of a place: a move, whatever Ctrl says, and also over another drive (the bin copies there itself)
-    for (y, to) in [(210.0, r"C:\Users\Alex\Documents"), (330.0, r"D:\")] {
-        assert!(t.fm.drag_over(&data, 20.0, y));
-        assert_eq!(t.fm.drag_effect(&data, false), DropFx::Move);
-        assert_eq!(t.fm.drag_effect(&data, true), DropFx::Move, "no copy out of the bin");
-        t.fm.drop(data.clone(), 20.0, y, &mut cx);
-        let calls = t.calls();
-        assert_eq!(calls, [format!("BinTake {{ ids: {:?}, to: {:?} }}", infos.iter().map(PathBuf::from).collect::<Vec<_>>(), to)], "the `$I` files are named: that is what the bin knows items by");
-    }
+    // a folder of a place on the drive of the bin: a move, whatever Ctrl says; and the drop tells the source nothing was moved (a worker does
+    // it later), so that it takes nothing away
+    assert!(t.fm.drag_over(&data, 20.0, 210.0));
+    assert_eq!(t.fm.drag_effect(&data, false), DropFx::Move);
+    assert_eq!(t.fm.drag_effect(&data, true), DropFx::Move, "no copy out of the bin");
+    assert_eq!(t.fm.drop_effect(&data, false), DropFx::Handled);
+    assert_eq!(t.fm.drop_effect(&[r"C:\x.txt".to_string()], false), DropFx::Move, "files of the disk are answered as ever");
+    t.fm.drop(data.clone(), 20.0, 210.0, &mut cx);
+    let calls = t.calls();
+    assert_eq!(calls, [format!("BinTake {{ ids: {:?}, to: {:?} }}", infos.iter().map(PathBuf::from).collect::<Vec<_>>(), r"C:\Users\Alex\Documents")], "the `$I` files are named: that is what the bin knows items by");
+    // another drive is Restore's: no drop cursor, nothing done
+    assert!(!t.fm.drag_over(&data, 20.0, 330.0));
+    t.fm.drop(data.clone(), 20.0, 330.0, &mut cx);
+    assert!(t.calls().is_empty());
     // the list of the folder shown takes them too
     assert!(t.fm.drag_over(&data, 500.0, 300.0));
     t.fm.drop(data.clone(), 500.0, 300.0, &mut cx);

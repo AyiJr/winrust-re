@@ -39,7 +39,7 @@ fn hdrop_paths(o: &IDataObject) -> Vec<String> {
 /// does not offer becomes a copy (a copy-only source, like an archive or a mail, never deletes anything); a copy it does not offer is refused.
 fn answer(allowed: DROPEFFECT, ok: bool, fx: DropFx) -> DROPEFFECT {
     let has = |e: DROPEFFECT| allowed.0 & e.0 != 0;
-    if !ok { DROPEFFECT_NONE } else if fx == DropFx::Move && has(DROPEFFECT_MOVE) { DROPEFFECT_MOVE } else if has(DROPEFFECT_COPY) { DROPEFFECT_COPY } else { DROPEFFECT_NONE }
+    if !ok || fx == DropFx::Handled { DROPEFFECT_NONE } else if fx == DropFx::Move && has(DROPEFFECT_MOVE) { DROPEFFECT_MOVE } else if has(DROPEFFECT_COPY) { DROPEFFECT_COPY } else { DROPEFFECT_NONE }
 }
 
 #[implement(IDropTarget)]
@@ -110,7 +110,7 @@ impl IDropTarget_Impl for Target_Impl {
         event(self.hwnd as _, |h| {
             h.core.drag_leave(anim::now_ms());
             if got {
-                fx = h.core.app.drag_effect(&paths, k.0 & 8 != 0);
+                fx = h.core.app.drop_effect(&paths, k.0 & 8 != 0);
                 h.core.files(paths, x, y, anim::now_ms());
             }
             None
@@ -152,5 +152,6 @@ mod tests {
         assert_eq!(answer(DROPEFFECT_MOVE, true, DropFx::Copy), DROPEFFECT_NONE, "a copy it does not offer is refused");
         assert_eq!(answer(DROPEFFECT(4), true, DropFx::Move), DROPEFFECT_NONE, "link only");
         assert_eq!(answer(both, false, DropFx::Copy), DROPEFFECT_NONE);
+        assert_eq!(answer(both, true, DropFx::Handled), DROPEFFECT_NONE, "done by the app itself: the source takes nothing away");
     }
 }
