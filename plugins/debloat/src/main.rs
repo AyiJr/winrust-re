@@ -16,7 +16,7 @@
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -585,46 +585,124 @@ fn undo_known(f: &[&str]) -> bool {
     }
 }
 
-fn undo(g: Group) -> Result<(), String> {
-    let path = undo_path(g);
-    let Ok(text) = fs::read_to_string(&path) else {
-        println!("{}", t!("отменять нечего (нет файла отмены)", "nothing to undo (no undo file)", ja: "元に戻すものはありません (元に戻すファイルがありません)", pt: "nada para desfazer (sem arquivo de desfazer)", zh: "没有可撤销的内容（没有撤销文件）"));
-        return Ok(());
+/// Whether an undo line (split at `|`) has a shape `--apply` writes. Checked for every line before anything is restored: a
+/// journal with a line we cannot read is not played back half way, and is kept.
+fn undo_shaped(f: &[&str]) -> bool {
+    let named = |s: &str| !s.trim().is_empty() && !s.contains('\0');
+    match f {
+        ["svc", name, mode] => named(name) && named(mode),
+        ["reg", key, value, old] => named(key) && named(value) && (*old == "-" || old.parse::<u32>().is_ok()),
+        ["task", name] | ["newtask", name] => named(name),
+        ["mpx", "path" | "proc", p] => named(p),
+        ["hosts", "block"] => true,
+        _ => false,
+    }
+}
+
+fn powershell_confirms_absence((ok, output): (bool, String)) -> bool {
+    ok && output.trim() == "absent"
+}
+
+/// A task that is really gone (after upstream #212): only "file/path not found" from the exact lookup says so; a query that
+/// failed for another reason (Task Scheduler stopped, access denied) is not "the task is missing".
+fn task_is_missing(path: &str, powershell: impl FnOnce(&str) -> (bool, String)) -> bool {
+    let Some((folder, task)) = path.rsplit_once('\\') else { return false };
+    if task.is_empty() {
+        return false;
+    }
+    let folder = psq(if folder.is_empty() { r"\" } else { folder });
+    let task = psq(task);
+    let script = format!(
+        "$s=New-Object -ComObject Schedule.Service -ErrorAction Stop; $s.Connect(); \
+         try {{ $null=$s.GetFolder({folder}).GetTask({task}) }} catch {{ \
+             $e=$_.Exception; while ($null -ne $e) {{ \
+                 if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; return }} \
+                 $e=$e.InnerException \
+             }}; throw \
+         }}"
+    );
+    powershell_confirms_absence(powershell(&script))
+}
+
+/// Takes one Defender exclusion back out. One that is already gone (an earlier, interrupted undo removed it) counts as done, but
+/// only when the exclusion list can be read and says so: a hidden or unreadable list proves nothing.
+fn restore_defender_exclusion(kind: &str, value: &str, mut powershell: impl FnMut(&str) -> (bool, String)) -> bool {
+    let value = psq(value);
+    if powershell(&format!("Remove-MpPreference -ErrorAction Stop -Exclusion{kind} {value}")).0 {
+        return true;
+    }
+    powershell_confirms_absence(powershell(&format!(
+        "$p=Get-MpPreference -ErrorAction Stop; \
+         if ($null -ne $p) {{ \
+             $visibility = $p.PSObject.Properties['HideExclusionsFromLocalAdmins']; \
+             if ($null -ne $visibility -and $null -ne $visibility.Value -and $visibility.Value -eq 0 \
+                 -and $p.Exclusion{kind} -notcontains {value}) {{ 'absent' }} \
+         }}"
+    )))
+}
+
+/// One undo line put back; the line was already accepted by `undo_shaped`.
+fn restore_line(f: &[&str], line: &str) -> bool {
+    if !undo_known(f) {
+        println!("{}", tf!("{0}  {1}  (такой записи программа не делает: пропущено)", "{0}  {1}  (not something this program writes: skipped)", ja: "{0}  {1}  (このプログラムが書く内容ではありません: スキップしました)", pt: "{0}  {1}  (não é algo que este programa grava: ignorado)", zh: "{0}  {1}  （不是本程序写入的内容：已跳过）", restored(false), line));
+        return false;
+    }
+    match f {
+        ["svc", name, mode] => winrust_common::svc::set_start(name, mode),
+        ["reg", key, value, "-"] => reg::delete_value(&reg::user_path(key), value), // also true when never written (the change itself failed)
+        ["reg", key, value, old] => old.parse().is_ok_and(|d| reg_set(key, value, d)),
+        ["task", name] => run("schtasks.exe", &["/change", "/tn", name, "/enable"]).0 || task_is_missing(name, ps), // uninstalled with its app meanwhile
+        ["newtask", name] => run("schtasks.exe", &["/delete", "/tn", name, "/f"]).0 || task_is_missing(name, ps),
+        ["mpx", "path", p] => restore_defender_exclusion("Path", p, ps),
+        ["mpx", "proc", p] => restore_defender_exclusion("Process", p, ps),
+        ["hosts", "block"] => {
+            let p = hosts_path();
+            let ok = fs::read_to_string(&p).is_ok_and(|t| fs::write(&p, strip_block(&t)).is_ok());
+            let _ = run("ipconfig.exe", &["/flushdns"]);
+            ok
+        }
+        _ => false,
+    }
+}
+
+/// Plays the undo file back, newest line first. Only a file that does not exist means "nothing to undo": a file that cannot be
+/// read, a line that is not one of ours, or a last line cut short (the writer ends every record with '\n' before the change it
+/// describes) is a failure, and the file stays so the services it would have put back are not forgotten.
+fn undo_journal(path: &Path, read: io::Result<String>, mut restore: impl FnMut(&[&str], &str) -> bool) -> Result<(), String> {
+    let text = match read {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            println!("{}", t!("отменять нечего (нет файла отмены)", "nothing to undo (no undo file)", ja: "元に戻すものはありません (元に戻すファイルがありません)", pt: "nada para desfazer (sem arquivo de desfazer)", zh: "没有可撤销的内容（没有撤销文件）"));
+            return Ok(());
+        }
+        Err(error) => return Err(tf!("Не удалось прочитать файл отмены {}: {error}", "Could not read undo file {}: {error}", ja: "元に戻すファイル {} を読み取れませんでした: {error}", pt: "Não foi possível ler o arquivo de desfazer {}: {error}", zh: "无法读取撤销文件 {}：{error}", path.display())),
     };
+    let invalid = |line: usize| tf!("Неверная строка {line} в файле отмены {}; файл сохранён", "Invalid line {line} in undo file {}; the file was kept", ja: "元に戻すファイル {} の {line} 行目が無効です。ファイルは保持されました", pt: "Linha {line} inválida no arquivo de desfazer {}; o arquivo foi mantido", zh: "撤销文件 {} 的第 {line} 行无效，文件已保留", path.display());
+    let lines: Vec<(&str, Vec<&str>)> = text.lines().map(|l| (l, l.splitn(4, '|').collect())).collect();
+    if let Some(i) = lines.iter().position(|(_, f)| !undo_shaped(f)) {
+        return Err(invalid(i + 1));
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(invalid(lines.len()));
+    }
     let mut failed = 0;
     // the first line per item holds the ORIGINAL value (an earlier --apply may have logged the same item again)
-    for line in text.lines().rev() {
-        let f: Vec<&str> = line.splitn(4, '|').collect();
-        if !undo_known(&f) {
-            failed += 1;
-            println!("{}", tf!("{0}  {1}  (такой записи программа не делает: пропущено)", "{0}  {1}  (not something this program writes: skipped)", ja: "{0}  {1}  (このプログラムが書く内容ではありません: スキップしました)", pt: "{0}  {1}  (não é algo que este programa grava: ignorado)", zh: "{0}  {1}  （不是本程序写入的内容：已跳过）", restored(false), line));
-            continue;
-        }
-        let ok = match f.as_slice() {
-            ["svc", name, mode] => winrust_common::svc::set_start(name, mode),
-            ["reg", key, value, "-"] => reg::delete_value(&reg::user_path(key), value), // also true when never written (the change itself failed)
-            ["reg", key, value, old] => old.parse().is_ok_and(|d| reg_set(key, value, d)),
-            ["task", name] => run("schtasks.exe", &["/change", "/tn", name, "/enable"]).0 || task_enabled(name).is_none(), // uninstalled with its app meanwhile
-            ["newtask", name] => run("schtasks.exe", &["/delete", "/tn", name, "/f"]).0 || task_enabled(name).is_none(),
-            ["mpx", "path", p] => ps(&format!("Remove-MpPreference -ErrorAction Stop -ExclusionPath {}", psq(p))).0,
-            ["mpx", "proc", p] => ps(&format!("Remove-MpPreference -ErrorAction Stop -ExclusionProcess {}", psq(p))).0,
-            ["hosts", "block"] => {
-                let p = hosts_path();
-                let ok = fs::read_to_string(&p).is_ok_and(|t| fs::write(&p, strip_block(&t)).is_ok());
-                let _ = run("ipconfig.exe", &["/flushdns"]);
-                ok
-            }
-            _ => continue,
-        };
+    for (line, f) in lines.iter().rev() {
+        let ok = restore(f, line);
         failed += !ok as u32;
         println!("{}", tf!("{0}  {1}", "{0}  {1}", ja: "{0}  {1}", pt: "{0}  {1}", zh: "{0}  {1}", restored(ok), line));
     }
     if failed > 0 {
         return Err(tf!("{failed} элемент(ов) не восстановлено; файл отмены сохранён в {}", "{failed} item(s) not restored; the undo file is kept at {}", ja: "{failed} 件を元に戻せませんでした。元に戻すファイルは {} に残っています", pt: "{failed} item(ns) não restaurado(s); o arquivo de desfazer foi mantido em {}", zh: "{failed} 项未能恢复；撤销文件保留在 {}", path.display()));
     }
-    fs::remove_file(&path).map_err(|e| e.to_string())?;
+    fs::remove_file(path).map_err(|e| e.to_string())?;
     println!("{}", t!("\nВсё восстановлено (службы снова запустятся после перезагрузки или вручную).", "\nRestored (services start again after a reboot or by hand).", ja: "\n復元しました (サービスは再起動後、または手動で再び開始されます)。", pt: "\nRestaurado (os serviços voltam a iniciar após reiniciar ou manualmente).", zh: "\n已恢复（服务会在重启后或手动启动时重新运行）。"));
     Ok(())
+}
+
+fn undo(g: Group) -> Result<(), String> {
+    let path = undo_path(g);
+    undo_journal(&path, fs::read_to_string(&path), restore_line)
 }
 
 fn main() {
@@ -663,6 +741,97 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_journal(tag: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("winrust-debloat-{tag}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        dir.join("undo.txt")
+    }
+
+    #[test]
+    fn undo_only_a_missing_journal_means_nothing_to_undo() {
+        let path = Path::new("undo.txt");
+        assert!(undo_journal(path, Err(io::ErrorKind::NotFound.into()), |_, _| panic!("unexpected restore")).is_ok());
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidData, io::ErrorKind::Other] {
+            assert!(undo_journal(path, Err(kind.into()), |_, _| panic!("unexpected restore")).is_err(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn undo_keeps_a_journal_it_cannot_read_whole_and_restores_nothing() {
+        let path = temp_journal("invalid");
+        for bad in [
+            "svc|DiagTrack|auto\nunknown|record\nhosts|block\n", // a line that is not ours
+            "svc|DiagTrack|auto\nreg|HKLM\\X|Value|invalid\n",   // a DWORD that is not one
+            "svc|DiagTrack|auto\n\nsvc|DiagTrack|demand\n",      // an empty line in the middle
+            "svc|DiagTrack|auto\nreg|HKLM\\X|Value|1",           // the last line cut short
+            "svc|DiagTrack|auto\nsvc|DiagTrack|demand",
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(undo_journal(&path, fs::read_to_string(&path), |_, _| panic!("unexpected restore")).is_err(), "{bad:?}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), bad, "the journal stays");
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn undo_keeps_the_journal_until_every_line_is_restored() {
+        let path = temp_journal("retry");
+        let journal = "svc|DiagTrack|auto\r\nsvc|DiagTrack|demand\r\n";
+        fs::write(&path, journal).unwrap();
+        assert!(undo_journal(&path, fs::read_to_string(&path), |_, _| false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), journal);
+        let mut modes = vec![];
+        undo_journal(&path, fs::read_to_string(&path), |f, _| {
+            modes.push(f[2].to_owned());
+            true
+        }).unwrap();
+        assert_eq!(modes, ["demand", "auto"], "newest first");
+        assert!(!path.exists());
+        fs::write(&path, "").unwrap(); // an empty file is a journal with nothing in it
+        undo_journal(&path, fs::read_to_string(&path), |_, _| panic!("unexpected restore")).unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn every_line_apply_writes_has_a_shape_undo_accepts() {
+        for l in ["svc|DiagTrack|auto", "reg|HKLM\\X|Value|-", "reg|HKLM\\X|Value|26", "task|\\A\\B", "newtask|\\WinRust\\Update apps", "mpx|path|C:\\Build", "mpx|proc|build.exe", "hosts|block"] {
+            assert!(undo_shaped(&l.splitn(4, '|').collect::<Vec<_>>()), "{l}");
+        }
+        for l in ["", "svc||auto", "svc|A", "reg|K|V|x", "task|", "mpx|other|x", "hosts|allow", "hosts|block|x"] {
+            assert!(!undo_shaped(&l.splitn(4, '|').collect::<Vec<_>>()), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn undo_task_is_missing_only_when_the_lookup_says_not_found() {
+        let task = r"\Vendor\Update";
+        assert!(task_is_missing(task, |script| {
+            assert!(script.contains(r"GetFolder('\Vendor').GetTask('Update')"));
+            (true, "absent\r\n".into())
+        }));
+        assert!(!task_is_missing(task, |_| (true, String::new())), "the query ran and found no 'absent'");
+        assert!(!task_is_missing(task, |_| (false, "absent".into())), "the query itself failed");
+        assert!(!task_is_missing("Update", |_| (true, "absent".into())), "not a task path");
+    }
+
+    #[test]
+    fn defender_exclusion_already_gone_counts_as_restored() {
+        // removed at once
+        assert!(restore_defender_exclusion("Path", r"C:\Build", |s| (s.starts_with("Remove-MpPreference"), String::new())));
+        // the remove fails (nothing to remove) and the readable list does not hold it
+        assert!(restore_defender_exclusion("Process", "build.exe", |s| {
+            if s.starts_with("Remove-MpPreference") {
+                return (false, String::new());
+            }
+            assert!(s.contains("HideExclusionsFromLocalAdmins") && s.contains(".ExclusionProcess -notcontains 'build.exe'"));
+            (true, "absent\r\n".into())
+        }));
+        // the remove fails and the list is hidden or unreadable: still a failure
+        assert!(!restore_defender_exclusion("Path", r"C:\Build", |s| (!s.starts_with("Remove-MpPreference"), String::new())));
+        assert!(!restore_defender_exclusion("Path", r"C:\Build", |_| (false, "absent".into())));
+    }
 
     #[test]
     fn reads_values_and_start_modes_natively() {
