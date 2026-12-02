@@ -99,6 +99,14 @@ impl Journal {
 }
 
 fn restore(e: &Entry) -> Result<(), String> {
+    // a cosmetic value Windows refuses to write back (UCPD, #299) is a warning, never a reason to keep the plugin installed
+    if let Some(why) = i18n::journal::soften(e, restore_value(e))? {
+        soft("SearchboxTaskbarMode", Err(why));
+    }
+    Ok(())
+}
+
+fn restore_value(e: &Entry) -> Result<(), String> {
     match e {
         // the change itself may have failed: a value that is not there is already restored
         Entry::Reg { key, name, old: None } => run("reg", &["delete", key, "/v", name, "/f"]).or_else(|e| if matches!(reg_get(key, name), Ok(None)) { Ok(()) } else { Err(e) }),

@@ -72,6 +72,20 @@ pub fn split_torn_tail(text: &str) -> Result<(Vec<Entry>, Option<&str>), usize> 
     Ok((parse_all(whole)?, (!tail.is_empty()).then_some(tail)))
 }
 
+/// A value Windows may refuse to change (UCPD guards the taskbar search box setting) and that only dresses the install up:
+/// failing to write it must neither fail the install nor block the restore.
+pub fn is_cosmetic(e: &Entry) -> bool {
+    matches!(e, Entry::Reg { name, .. } if name.eq_ignore_ascii_case("SearchboxTaskbarMode"))
+}
+
+/// The outcome of restoring `e`: a failure of a cosmetic value becomes `Ok(Some(why))` (done, with a warning), anything else is kept.
+pub fn soften(e: &Entry, r: Result<(), String>) -> Result<Option<String>, String> {
+    match r {
+        Err(why) if is_cosmetic(e) => Ok(Some(why)),
+        r => r.map(|()| None),
+    }
+}
+
 /// `sc config` start mode from a service's Start and DelayedAutostart values. None = boot/system driver or unknown: never touched.
 pub fn svc_mode(start: Option<u32>, delayed: Option<u32>) -> Option<&'static str> {
     match (start?, delayed.unwrap_or(0)) {
@@ -131,6 +145,15 @@ mod tests {
         assert_eq!(Entry::Svc { name: "S".into(), mode: "boot".into() }.line(), None);
         assert_eq!(Entry::parse("svc|S|boot"), None);
         assert_eq!(Entry::parse("reg|K|V|REG_BINARY|00"), None);
+    }
+
+    #[test]
+    fn a_denied_cosmetic_value_does_not_fail_the_restore() {
+        let sb = Entry::Reg { key: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Search".into(), name: "SearchboxTaskbarMode".into(), old: Some(("REG_DWORD".into(), "2".into())) };
+        assert_eq!(soften(&sb, Err("denied".into())), Ok(Some("denied".into())));
+        assert_eq!(soften(&sb, Ok(())), Ok(None));
+        assert_eq!(soften(&reg(None), Err("denied".into())), Err("denied".into()), "any other value still fails");
+        assert_eq!(soften(&Entry::Svc { name: "WSearch".into(), mode: "auto".into() }, Err("x".into())), Err("x".into()));
     }
 
     #[test]
