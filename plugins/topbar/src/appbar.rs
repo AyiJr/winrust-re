@@ -299,8 +299,132 @@ fn restore_rect(w: RECT) -> RECT {
     RECT { left: l, top: t, right: l + cw, bottom: t + ch }
 }
 
+/// A maximized window's restore rectangle (`rcNormalPosition`, in workspace coordinates: the screen's, shifted by what the bars and
+/// taskbars take on the primary monitor's top and left, `off`) when it does not fit the work area of the monitor the window is on,
+/// brought inside it: the size kept where it fits, otherwise the work area's, and moved in. Chrome and Discord, maximized while the
+/// work area was the whole monitor, report 1936x1096 on a 1920x1040 work area, so "Restore down" would put them past the edge and
+/// under the bar (after upstream #268/#293). None = nothing to do: it fits already, or its middle is on another monitor (a window
+/// spread over two is the user's own size, not a stale one).
+fn fit_restore_rect(n: RECT, work: RECT, monitor: RECT, off: (i32, i32)) -> Option<RECT> {
+    let shift = |r: RECT| RECT { left: r.left - off.0, top: r.top - off.1, right: r.right - off.0, bottom: r.bottom - off.1 };
+    let (work, monitor) = (shift(work), shift(monitor));
+    let (maxw, maxh) = (work.right - work.left, work.bottom - work.top);
+    let (cx, cy) = ((n.left + n.right) / 2, (n.top + n.bottom) / 2);
+    let on_monitor = cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom;
+    if maxw <= 0 || maxh <= 0 || n.right <= n.left || n.bottom <= n.top || !on_monitor {
+        return None;
+    }
+    if n.left >= work.left && n.top >= work.top && n.right <= work.right && n.bottom <= work.bottom {
+        return None;
+    }
+    let (w, h) = ((n.right - n.left).min(maxw), (n.bottom - n.top).min(maxh));
+    let (x, y) = (n.left.max(work.left).min(work.right - w), n.top.max(work.top).min(work.bottom - h));
+    Some(RECT { left: x, top: y, right: x + w, bottom: y + h })
+}
+
+/// window -> (the restore rectangle it had when the bar fitted it, how many times): an app that puts its own rectangle back is not
+/// fought, and one that keeps changing it is left after three tries
+type Fitted = HashMap<isize, ((i32, i32, i32, i32), u8)>;
+
+thread_local! {
+    static FITTED: RefCell<Fitted> = RefCell::new(HashMap::new());
+}
+
+/// Whether `fit_normal` may fit `w` whose restore rectangle is `n` (only counts the try when it says yes).
+fn fit_allowed(seen: &mut Fitted, w: isize, n: RECT) -> bool {
+    let key = (n.left, n.top, n.right, n.bottom);
+    match seen.get(&w) {
+        Some(&(was, _)) if was == key => false,
+        Some(&(_, tries)) if tries >= 3 => false,
+        prev => {
+            let tries = prev.map_or(0, |p| p.1) + 1;
+            seen.insert(w, (key, tries));
+            true
+        }
+    }
+}
+
+/// A maximized top-level window whose restore rectangle does not fit its monitor's work area gets one that does, so "Restore down"
+/// does not land off screen or under the bar. The window stays maximized and is not activated: SW_SHOWNA keeps its state, and
+/// WPF_ASYNCWINDOWPLACEMENT posts the request to the window's own thread, so a hung window cannot hold the bar thread. Once per
+/// rectangle: see `FITTED`. Called for every window button on each refresh, so the cheap tests come first.
+pub(crate) unsafe fn fit_normal(w: HWND) {
+    if IsZoomed(w) == 0 || IsIconic(w) != 0 || IsWindowVisible(w) == 0 || bars::of(w).is_some() || IsHungAppWindow(w) != 0 {
+        return;
+    }
+    let mut wp: WINDOWPLACEMENT = zeroed();
+    wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+    if GetWindowPlacement(w, &mut wp) == 0 {
+        return;
+    }
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let mut prim: MONITORINFO = zeroed();
+    prim.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 || GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut prim) == 0 {
+        return;
+    }
+    // a tool window's placement is in screen coordinates, any other's is shifted by the primary monitor's taskbar strips
+    let off = if GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 { (0, 0) } else { (prim.rcWork.left - prim.rcMonitor.left, prim.rcWork.top - prim.rcMonitor.top) };
+    let Some(n) = fit_restore_rect(wp.rcNormalPosition, mi.rcWork, mi.rcMonitor, off) else { return };
+    if !FITTED.with_borrow_mut(|s| {
+        if s.len() > 256 {
+            s.retain(|&k, _| IsWindow(k as HWND) != 0);
+        }
+        fit_allowed(s, w as isize, wp.rcNormalPosition)
+    }) {
+        return;
+    }
+    wp.rcNormalPosition = n;
+    wp.showCmd = SW_SHOWNA as u32; // not SW_SHOWMAXIMIZED: that would activate the window
+    wp.flags |= WPF_ASYNCWINDOWPLACEMENT;
+    SetWindowPlacement(w, &wp);
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_maximized_window_restore_rect_is_fitted_into_the_work_area() {
+        let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
+        let t = |r: Option<super::RECT>| r.map(|r| (r.left, r.top, r.right, r.bottom));
+        let m = rc(0, 0, 1920, 1080);
+        // a top bar of 40: the work area starts 40 down, workspace coordinates start there too (off = 40)
+        let top = (rc(0, 40, 1920, 1080), (0, 40));
+        // Chrome / Discord: the maximized frame, 1936x1096, as the restore rectangle
+        assert_eq!(t(super::fit_restore_rect(rc(-8, -8, 1928, 1088), top.0, m, top.1)), Some((0, 0, 1920, 1040)));
+        // a bottom bar of 40: the work area ends 40 up, nothing is shifted
+        assert_eq!(t(super::fit_restore_rect(rc(-8, -8, 1928, 1088), rc(0, 0, 1920, 1040), m, (0, 0))), Some((0, 0, 1920, 1040)));
+        // a left bar of 62: workspace x starts at it
+        assert_eq!(t(super::fit_restore_rect(rc(-8, -8, 1928, 1088), rc(62, 0, 1920, 1080), m, (62, 0))), Some((0, 0, 1858, 1080)));
+        // a smaller window that hangs under the bottom bar is moved up, its size kept
+        assert_eq!(t(super::fit_restore_rect(rc(300, 700, 1300, 1200), rc(0, 0, 1920, 1040), m, (0, 0))), Some((300, 540, 1300, 1040)));
+        // fits: left alone, also one that is exactly the work area
+        assert_eq!(t(super::fit_restore_rect(rc(100, 100, 900, 700), top.0, m, top.1)), None);
+        assert_eq!(t(super::fit_restore_rect(rc(0, 0, 1920, 1040), top.0, m, top.1)), None);
+        // a second monitor to the right with its own bottom bar, the primary one has the top bar (off = 40): the rectangle is
+        // fitted to that monitor's work area (shifted by off), not to the primary one
+        let m2 = rc(1920, 0, 3840, 1080);
+        assert_eq!(t(super::fit_restore_rect(rc(1912, -48, 3848, 1048), rc(1920, 0, 3840, 1032), m2, top.1)), Some((1920, -40, 3840, 992)));
+        // a window spread over two monitors, its middle on the other one: not this monitor's to fix
+        assert_eq!(t(super::fit_restore_rect(rc(1800, 0, 4200, 900), top.0, m, top.1)), None);
+        // empty rectangles and an empty work area: nothing
+        assert_eq!(t(super::fit_restore_rect(rc(5, 5, 5, 5), top.0, m, top.1)), None);
+        assert_eq!(t(super::fit_restore_rect(rc(-8, -8, 1928, 1088), rc(0, 0, 0, 0), m, (0, 0))), None);
+    }
+
+    #[test]
+    fn the_bar_fits_a_window_once_per_rectangle_and_does_not_fight_the_app() {
+        let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
+        let mut seen = std::collections::HashMap::new();
+        let a = rc(-8, -8, 1928, 1088);
+        assert!(super::fit_allowed(&mut seen, 7, a));
+        assert!(!super::fit_allowed(&mut seen, 7, a), "the app put the same rectangle back: left alone");
+        assert!(super::fit_allowed(&mut seen, 8, a), "another window");
+        assert!(super::fit_allowed(&mut seen, 7, rc(-9, -9, 1929, 1089)), "a new rectangle: one more try");
+        assert!(super::fit_allowed(&mut seen, 7, a));
+        assert!(!super::fit_allowed(&mut seen, 7, rc(-10, -10, 1930, 1090)), "three tries, then it is left");
+    }
+
     #[test]
     fn maximized_windows_follow_the_work_area_both_ways() {
         let rc = |l, t, r, b| super::RECT { left: l, top: t, right: r, bottom: b };
