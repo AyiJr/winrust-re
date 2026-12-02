@@ -204,7 +204,8 @@ impl Fm {
         if let Some((_, p)) = self.geo.places.iter().find(|(r, _)| r.contains(x, y)) {
             return Some(DropAt::Place(p.clone()));
         }
-        if let Some((_, i)) = self.geo.rows.iter().find(|(r, i)| r.contains(x, y) && self.rows.get(*i).is_some_and(|r| r.dir)) {
+        // (a folder of the bin's list is a deleted one: nothing goes into it)
+        if let Some((_, i)) = self.geo.rows.iter().find(|(r, i)| r.contains(x, y) && !self.at_bin() && self.rows.get(*i).is_some_and(|r| r.dir)) {
             return Some(DropAt::Row(*i, self.row_path(*i)));
         }
         if self.geo.content.contains(x, y) && !self.virtual_dir() && !self.in_zip() && !self.searching() {
@@ -325,7 +326,6 @@ impl App for Fm {
         } else if self.tab_drag.is_some() {
             self.drag_tab(x);
         } else if let (Some((i, px, py)), false) = (self.press, self.dragging)
-            && !self.at_bin() // what is in the bin is not dragged out (it is put back with Restore)
             && row_of(ID_LIST, id) == Some(i)
             && winrust_ui::widgets::list_model::drag_threshold(x - px, y - py)
         {
@@ -335,7 +335,8 @@ impl App for Fm {
             if !self.list.sel.contains(&i) {
                 self.list.click(i, false, false);
             }
-            let paths = self.sel_paths();
+            // the bin's rows are dragged as their `$R` files: dropped on a folder of ours they are put back there (not elsewhere: `sh::drag`)
+            let paths = if self.at_bin() { self.bin_drag_paths(i) } else { self.sel_paths() };
             if !paths.is_empty() {
                 self.be.run(self.hwnd, Do::Drag(paths));
             }
@@ -733,6 +734,13 @@ impl App for Fm {
 
     fn drag_over(&mut self, paths: &[String], x: f32, y: f32) -> bool {
         let at = self.drop_at(x, y);
+        if from_bin(paths) {
+            // items out of the bin go into a folder on disk, always as a move; onto the bin itself (or its list) nothing happens
+            let ok = at.as_ref().is_some_and(|d| bin_target(paths, &self.drop_path(d)));
+            self.fx_move.set(true);
+            self.drop_hl = if ok { at.filter(|d| !matches!(d, DropAt::Here)) } else { None };
+            return ok;
+        }
         // dragging the rows over the folder they come from is no drop
         let own_dir = paths.first().and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf);
         let ok = match &at {
@@ -753,9 +761,17 @@ impl App for Fm {
         self.drop_hl = None;
     }
 
-    fn drag_effect(&self, _paths: &[String], ctrl: bool) -> DropFx {
+    fn drag_effect(&self, paths: &[String], ctrl: bool) -> DropFx {
+        if from_bin(paths) {
+            return DropFx::Move; // Ctrl does not copy out of the bin
+        }
         self.fx_ctrl.set(ctrl);
         if ctrl || !self.fx_move.get() { DropFx::Copy } else { DropFx::Move }
+    }
+
+    fn drop_effect(&self, paths: &[String], ctrl: bool) -> DropFx {
+        // the restore is done later by a worker: the source is told nothing was moved, and takes nothing away
+        if from_bin(paths) { DropFx::Handled } else { self.drag_effect(paths, ctrl) }
     }
 
     fn drop(&mut self, paths: Vec<String>, x: f32, y: f32, cx: &mut Cx) {
@@ -763,6 +779,13 @@ impl App for Fm {
         self.drop_hl = None;
         let Some(at) = at else { return };
         let to = self.drop_path(&at);
+        if from_bin(&paths) {
+            let ids: Vec<PathBuf> = paths.iter().filter_map(|p| crate::recycle::item_of_data(std::path::Path::new(p))).map(|i| i.info).collect();
+            if bin_target(&paths, &to) && !ids.is_empty() {
+                self.be.run(self.hwnd, Do::BinTake { ids, to });
+            }
+            return;
+        }
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         if paths.is_empty() || paths.iter().any(|p| *p == to || to.starts_with(p)) || paths[0].parent() == Some(to.as_path()) {
             return;
@@ -776,6 +799,17 @@ impl App for Fm {
     fn close(&mut self, _cx: &mut Cx) -> bool {
         true
     }
+}
+
+/// What a drag carries is items of the Recycle Bin (their `$R` files, see `sh::drag`).
+fn from_bin(paths: &[String]) -> bool {
+    !paths.is_empty() && paths.iter().all(|p| crate::recycle::is_bin_data(std::path::Path::new(p)))
+}
+
+/// Whether items of the bin may be dropped on `to`: a folder on disk (not the bin, This PC or what is inside an archive) on the drive of
+/// the bin they are in. Another drive is Restore's: a rename does not go there.
+fn bin_target(paths: &[String], to: &std::path::Path) -> bool {
+    to != bin_dir() && to != pc_dir() && crate::zipx::split_zip(to).is_none() && paths.iter().all(|p| crate::recycle::same_drive(std::path::Path::new(p), to))
 }
 
 /// How far a notch of the wheel moves the list (3 rows).

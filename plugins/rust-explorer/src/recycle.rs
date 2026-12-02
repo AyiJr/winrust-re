@@ -221,18 +221,11 @@ fn numbered(p: &Path, n: u32) -> PathBuf {
     p.with_file_name(name)
 }
 
-/// Puts an item back where it was deleted from (the `$R` file is on the same drive: a move that never replaces). A place that is taken
-/// when it is looked at, or by the time the move is made, gives the next "(n)" name.
-///
-/// # Errors
-/// That the original path is no plain path on this drive, or what the creation of the old folder or the move said.
-pub fn restore(it: &Item) -> io::Result<PathBuf> {
-    check_orig(&it.orig, &it.info)?;
-    if let Some(d) = it.orig.parent() {
-        fs::create_dir_all(d)?;
-    }
+/// Moves an item's `$R` to `want`, or to the next "(n)" name when that is taken (when it is looked at, or by the time the move is
+/// made: the move never replaces), and drops its `$I` once it is there. Returns the name it got.
+fn put_back(it: &Item, want: &Path) -> io::Result<PathBuf> {
     for n in 1..=10_000 {
-        let to = numbered(&it.orig, n);
+        let to = numbered(want, n);
         if fs::symlink_metadata(&to).is_ok() {
             continue;
         }
@@ -246,6 +239,103 @@ pub fn restore(it: &Item) -> io::Result<PathBuf> {
         }
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name"))
+}
+
+/// Puts an item back where it was deleted from (the `$R` file is on the same drive: a move that never replaces). A place that is taken
+/// when it is looked at, or by the time the move is made, gives the next "(n)" name.
+///
+/// # Errors
+/// That the original path is no plain path on this drive, or what the creation of the old folder or the move said.
+pub fn restore(it: &Item) -> io::Result<PathBuf> {
+    check_orig(&it.orig, &it.info)?;
+    if let Some(d) = it.orig.parent() {
+        fs::create_dir_all(d)?;
+    }
+    put_back(it, &it.orig)
+}
+
+/// Whether `p` is where a drag out of the bin carries an item: a `$R` file or folder straight in a `$Recycle.Bin\<SID>` folder. Only
+/// the names are looked at (a drag asks this at every step over a window).
+#[must_use]
+pub fn is_bin_data(p: &Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("$R"))
+        && p.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("$Recycle.Bin"))
+}
+
+/// The item whose `$R` is `data` (as a drag out of the bin carries it), if it is one that is still in the bin.
+#[must_use]
+pub fn item_of_data(data: &Path) -> Option<Item> {
+    if !is_bin_data(data) {
+        return None;
+    }
+    let rest = data.file_name()?.to_str()?.strip_prefix("$R")?;
+    item_at(&data.with_file_name(format!("$I{rest}")))
+}
+
+/// A name the bin remembers is taken for a name only when it is a plain one: not "." or "..", nor dots and spaces alone, no `:` (a stream).
+fn plain_name(n: &std::ffi::OsStr) -> bool {
+    let s = n.to_string_lossy();
+    !s.contains(':') && !s.trim_end_matches(['.', ' ']).is_empty()
+}
+
+/// The root of the volume `p` is on (`C:\`, or the folder a volume is mounted in), in lower case; None when Windows cannot say.
+fn volume_of(p: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let mut buf = [0u16; 1024];
+    // SAFETY: a NUL-terminated path that outlives the call, and a buffer of the length given.
+    if unsafe { GetVolumePathNameW(crate::longpath::wide(p).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+        return None;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).to_lowercase())
+}
+
+/// Whether two paths start on the same drive letter (a look at the names only, for a drag on its way over a window: the drop checks
+/// the real place, [`restore_into`]).
+#[must_use]
+pub fn same_drive(a: &Path, b: &Path) -> bool {
+    let letter = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(x)) => match x.kind() {
+            Prefix::Disk(c) | Prefix::VerbatimDisk(c) => Some(c.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    };
+    letter(a).is_some() && letter(a) == letter(b)
+}
+
+/// The folder `dir` as it really is (links, junctions and short names followed, no `\\?\`), when an item whose `$R` is `data` may go
+/// into it: it is a folder, in no bin, on the volume of `data` (a rename never leaves its volume: the other volume is Restore's).
+fn target_dir(data: &Path, dir: &Path, vol: &dyn Fn(&Path) -> Option<String>) -> io::Result<PathBuf> {
+    let bad = |m| io::Error::new(io::ErrorKind::InvalidInput, m);
+    let real = fs::canonicalize(dir)?;
+    let real = match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(r) if r.as_bytes().get(1) == Some(&b':') => PathBuf::from(r),
+        _ => real,
+    };
+    let in_bin = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"));
+    if !real.is_dir() || in_bin(dir) || in_bin(&real) {
+        return Err(bad(winrust_common::t!("сюда восстановить нельзя", "it cannot be put back here", ja: "ここには戻せません", pt: "não pode ser restaurado aqui", zh: "无法还原到此处")));
+    }
+    match (vol(&real), vol(data)) {
+        (Some(a), Some(b)) if a == b => Ok(real),
+        _ => Err(bad(winrust_common::t!("это другой диск: используйте «Восстановить»", "that is another drive: use Restore", ja: "別のドライブです。「元に戻す」を使ってください", pt: "essa é outra unidade: use Restaurar", zh: "这是另一个驱动器：请使用“还原”"))),
+    }
+}
+
+/// Puts an item into the folder `dir` under the name it had (the next "(n)" name when that is taken): a rename on the volume of its
+/// `$R`, which the bin drag-out does.
+///
+/// # Errors
+/// That the folder is no folder, is in a bin or on another volume, the name is no plain name, or what the move said; the item stays in
+/// the bin then.
+pub fn restore_into(it: &Item, dir: &Path) -> io::Result<PathBuf> {
+    restore_into_with(it, dir, &volume_of)
+}
+
+fn restore_into_with(it: &Item, dir: &Path, vol: &dyn Fn(&Path) -> Option<String>) -> io::Result<PathBuf> {
+    let name = it.orig.file_name().filter(|n| plain_name(n)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, winrust_common::t!("у элемента нет обычного имени", "the item has no plain name", ja: "項目に通常の名前がありません", pt: "o item não tem um nome simples", zh: "该项目没有普通名称")))?;
+    put_back(it, &target_dir(&it.data, dir, vol)?.join(name))
 }
 
 /// Deletes an item for good.
@@ -313,13 +403,16 @@ fn gone(it: &Item, e: &io::Error) -> bool {
 /// Does `op` to `items` one by one. An item that is gone already counts as neither done nor failed.
 #[must_use]
 pub fn apply(op: BinOp, items: &[Item]) -> BinDone {
+    apply_with(op, items, |it| match op {
+        BinOp::Restore => restore(it).map(|_| ()),
+        BinOp::Purge | BinOp::Empty => purge(it),
+    })
+}
+
+fn apply_with(op: BinOp, items: &[Item], f: impl Fn(&Item) -> io::Result<()>) -> BinDone {
     let mut r = BinDone { op, ..BinDone::default() };
     for it in items {
-        let res = match op {
-            BinOp::Restore => restore(it).map(|_| ()),
-            BinOp::Purge | BinOp::Empty => purge(it),
-        };
-        match res {
+        match f(it) {
             Ok(()) => {
                 if r.done == 0 {
                     r.first = it.name();
@@ -342,6 +435,14 @@ pub fn run(op: BinOp, ids: &[PathBuf]) -> BinDone {
     apply(op, &items)
 }
 
+/// What a drag out of the bin does on its drop: the items called `ids` go into the folder `dir` under their old names, each on its own
+/// (a folder on the volume of the bin they are in). Runs on a worker.
+#[must_use]
+pub fn run_into(ids: &[PathBuf], dir: &Path) -> BinDone {
+    let items: Vec<Item> = ids.iter().filter_map(|i| item_at(i)).collect();
+    apply_with(BinOp::Restore, &items, |it| restore_into(it, dir).map(|_| ()))
+}
+
 /// The search of the bin: every word of `q` somewhere in the item's original path, case ignored.
 #[must_use]
 pub fn matches(it: &Item, q: &str) -> bool {
@@ -350,7 +451,7 @@ pub fn matches(it: &Item, q: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::os::windows::ffi::OsStrExt;
 
     use super::*;
@@ -368,7 +469,7 @@ mod tests {
     }
 
     /// A bin folder in the temp folder with `$I` and `$R` pairs: (id, original path, bytes, is a folder).
-    fn bin(tag: &str, items: &[(&str, &str, u64, bool)]) -> PathBuf {
+    pub(crate) fn bin(tag: &str, items: &[(&str, &str, u64, bool)]) -> PathBuf {
         let d = std::env::temp_dir().join(format!("wr-bin-test-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
@@ -566,6 +667,116 @@ mod tests {
         assert!(matches(&it, "FRAME desktop"));
         assert!(matches(&it, "  desktop  "));
         assert!(!matches(&it, "frame jpg"));
+    }
+
+    /// A bin made like the real one (`<temp>\$Recycle.Bin\<SID>`, so that its `$R` files are told as the bin's), and the folder it is in.
+    pub(crate) fn sid_bin(tag: &str, items: &[(&str, &str, u64, bool)]) -> (PathBuf, PathBuf) {
+        let d = bin(&format!(r"{tag}\$Recycle.Bin\S-1-5-21-1-2-3-1001"), items);
+        let root = d.parent().unwrap().parent().unwrap().to_path_buf();
+        (root, d)
+    }
+
+    #[test]
+    fn a_drag_out_of_the_bin_carries_r_files_straight_in_a_bin_folder_and_nothing_else() {
+        for yes in [r"C:\$Recycle.Bin\S-1-5-21-1\$RAB12.txt", r"d:\$recycle.bin\S-1\$Rab", r"C:\$Recycle.Bin\S-1\$R3F9A2B"] {
+            assert!(is_bin_data(Path::new(yes)), "{yes}");
+        }
+        for no in [r"C:\x\$RAB12.txt", r"C:\$Recycle.Bin\S-1\$IAB12.txt", r"C:\$Recycle.Bin\S-1\sub\$RAB", r"C:\$Recycle.Bin\$RAB", r"C:\$Recycle.Bin\S-1\RAB", r"C:\a.txt", ""] {
+            assert!(!is_bin_data(Path::new(no)), "{no}");
+        }
+        // an item is found by its `$R` only when its `$I` is there to read
+        let (root, d) = sid_bin("find", &[("AAA.txt", r"C:\Users\x\note.txt", 5, false)]);
+        let it = item_of_data(&d.join("$RAAA.txt")).unwrap();
+        assert_eq!((it.name().as_str(), it.info.clone()), ("note.txt", d.join("$IAAA.txt")));
+        fs::remove_file(d.join("$IAAA.txt")).unwrap();
+        assert!(item_of_data(&d.join("$RAAA.txt")).is_none(), "no record: not an item");
+        assert!(item_of_data(&root.join("$RAAA.txt")).is_none(), "outside a bin folder");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dropping_items_into_a_folder_puts_them_there_under_their_old_names_and_never_over_anything() {
+        let (root, d) = sid_bin("into", &[("AAA.txt", r"C:\old\note.txt", 5, false), ("BBB", r"C:\old\fold", 7, true), ("CCC.txt", r"D:\else\note.txt", 3, false)]);
+        let to = root.join("target");
+        fs::create_dir_all(&to).unwrap();
+        fs::write(to.join("fold"), b"a file called like the folder").unwrap();
+        let ids: Vec<PathBuf> = ["AAA.txt", "BBB", "CCC.txt"].iter().map(|i| d.join(format!("$I{i}"))).collect();
+        let r = run_into(&ids, &to);
+        assert_eq!((r.done, r.failed.len()), (3, 0), "{r:?}");
+        assert_eq!(fs::read(to.join("note.txt")).unwrap(), b"aaaaa", "the old name");
+        assert_eq!(fs::read(to.join("note (2).txt")).unwrap(), b"aaa", "the name was taken by the first: the next one");
+        assert!(to.join("fold (2)").join("inner").join("x.txt").is_file(), "a folder item, whole, under the next free name");
+        assert_eq!(fs::read(to.join("fold")).unwrap(), b"a file called like the folder", "what was there is untouched");
+        assert!(list_in(&d).is_empty(), "every `$R` and `$I` is gone from the bin");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 4, "nothing else is left in the folder");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn putting_items_into_a_place_that_is_no_folder_or_is_a_bin_fails_and_leaves_them_in_the_bin() {
+        let (root, d) = sid_bin("into-bad", &[("AAA.txt", r"C:\old\a.txt", 5, false), ("BBB.txt", r"C:\old\a:b", 5, false), ("CCC.txt", r"C:\old\...", 5, false)]);
+        let all: Vec<PathBuf> = ["AAA.txt", "BBB.txt", "CCC.txt"].iter().map(|i| d.join(format!("$I{i}"))).collect();
+        let r = run_into(&all[..1], &root.join("no-such-folder"));
+        assert_eq!((r.done, r.failed.len()), (0, 1), "a folder that is not there: {r:?}");
+        fs::write(root.join("file"), b"x").unwrap();
+        assert_eq!(run_into(&all[..1], &root.join("file")).failed.len(), 1, "a file is no folder");
+        assert_eq!(run_into(&all[..1], &d).failed.len(), 1, "not into a bin (the bin is the place it is taken from)");
+        assert_eq!(run_into(&all[..1], &root.join("$Recycle.Bin")).failed.len(), 1);
+        // a name from the record that is not a plain name is not made
+        let r = run_into(&all[1..], &root);
+        assert_eq!((r.done, r.failed.len()), (0, 2), "{r:?}");
+        assert_eq!(list_in(&d).len(), 3, "all three are still in the bin");
+        assert_eq!(fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name() != "$Recycle.Bin" && e.file_name() != "file").count(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn another_volume_is_refused_and_the_item_stays_in_the_bin() {
+        let (root, d) = sid_bin("volume", &[("AAA.txt", r"C:\old\a.txt", 5, false), ("BBB", r"C:\old\fold", 7, true)]);
+        let to = root.join("target");
+        fs::create_dir_all(&to).unwrap();
+        // the volume of the folder is not the volume of the bin
+        let elsewhere = |p: &Path| Some(if p.to_string_lossy().contains("$Recycle.Bin") { r"c:\" } else { r"e:\" }.to_string());
+        let items = list_in(&d);
+        let r = apply_with(BinOp::Restore, &items, |it| restore_into_with(it, &to, &elsewhere).map(|_| ()));
+        assert_eq!((r.done, r.failed.len()), (0, 2), "{r:?}");
+        assert!(r.failed[0].1.contains("Восстановить"), "it says what to do: {r:?}");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0, "nothing is made there");
+        assert_eq!(list_in(&d).len(), 2, "both are still in the bin, whole");
+        assert!(d.join("$RBBB").join("inner").join("x.txt").is_file() && d.join("$RAAA.txt").is_file());
+        // a volume Windows cannot name is no guess either
+        assert!(restore_into_with(&items[0], &to, &|_| None).is_err());
+        // and the real volumes of one temp folder are the same one
+        assert_eq!(volume_of(&to), volume_of(&d));
+        assert!(volume_of(&to).is_some());
+        let r = apply_with(BinOp::Restore, &items, |it| restore_into_with(it, &to, &volume_of).map(|_| ()));
+        assert_eq!((r.done, r.failed.len()), (2, 0), "{r:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_junction_into_a_bin_is_a_bin_whatever_it_is_called() {
+        let (root, d) = sid_bin("junction", &[("AAA.txt", r"C:\old\a.txt", 5, false)]);
+        let jn = root.join("innocent");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&jn).arg(&d).output().map(|o| o.status.success()).unwrap_or(false);
+        if made {
+            assert!(target_dir(&d.join("$RAAA.txt"), &jn, &volume_of).is_err(), "the real place is in a bin");
+            assert_eq!(run_into(&[d.join("$IAAA.txt")], &jn).failed.len(), 1);
+            assert_eq!(list_in(&d).len(), 1);
+            let _ = fs::remove_dir(&jn);
+        }
+        // a plain folder is given by its real name, without the `\\?\`
+        let real = target_dir(&d.join("$RAAA.txt"), &root, &volume_of).unwrap();
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"), "{real:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_look_at_the_names_tells_the_same_drive_for_a_drag_on_its_way() {
+        let p = Path::new;
+        assert!(same_drive(p(r"C:\$Recycle.Bin\S-1\$RAB"), p(r"c:\Users\x")));
+        assert!(!same_drive(p(r"C:\$Recycle.Bin\S-1\$RAB"), p(r"D:\x")));
+        assert!(!same_drive(p(r"C:\a"), p(r"\\server\share\x")) && !same_drive(p(r"\\a\b\c"), p(r"\\a\b\c")) && !same_drive(p(r"C:\a"), p("::bin")));
     }
 
     /// Only lists: the real bin of whoever runs this is read and never changed (`cargo test -- --ignored`).

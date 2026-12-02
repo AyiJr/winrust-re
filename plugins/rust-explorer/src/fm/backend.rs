@@ -146,6 +146,9 @@ pub enum Do {
     /// The Recycle Bin: deletes these for good: everything it held when the question "Empty the Recycle Bin?" was put up, and nothing
     /// that came into it since.
     BinEmpty(Vec<PathBuf>),
+    /// The Recycle Bin: its items (their `$I` files) were dropped on the folder `to`: they go in under their old names, from this drive
+    /// or another (a copy, then the original goes). The same worker and answer as `BinRestore`.
+    BinTake { ids: Vec<PathBuf>, to: PathBuf },
 }
 
 pub trait Backend: Send + Sync {

@@ -6,7 +6,31 @@ use windows::{core::*, Win32::{Foundation::*, System::{Com::IDataObject, Ole::*,
 use crate::sh::{Op, fileop, hdrop_paths};
 
 #[implement(IDropTarget)]
-struct DropT { main: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize> }
+struct DropT { main: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize>, from_bin: std::cell::Cell<bool> }
+
+/// Whether what is dragged is items of the Recycle Bin (their `$R` files, see `sh::drag`): they go into a folder as a move, under their
+/// old names, and onto the bin itself (or anywhere that is no folder) nothing happens.
+fn from_bin(paths: &[PathBuf]) -> bool {
+    !paths.is_empty() && paths.iter().all(|p| crate::recycle::is_bin_data(p))
+}
+
+/// The effect of dropping items of the bin (`data`, their `$R` files) on `to`: a move into a folder of the drive they are on; anything
+/// else (the bin itself, an archive, another drive: that is Restore's) is no drop.
+fn bin_effect(data: &[PathBuf], to: Option<&std::path::Path>) -> DROPEFFECT {
+    if to.is_some_and(|t| !crate::recycle::is_bin(t) && data.iter().all(|d| crate::recycle::same_drive(d, t))) { DROPEFFECT_MOVE } else { DROPEFFECT_NONE }
+}
+
+/// Puts items of the bin into `to` on a worker (across drives it is a copy of whatever they hold) and has the desktop listed again; what
+/// failed is said the way the file manager says it.
+fn take_from_bin(main: isize, ids: Vec<PathBuf>, to: PathBuf) {
+    std::thread::spawn(move || {
+        let done = crate::recycle::run_into(&ids, &to);
+        if !done.failed.is_empty() {
+            crate::warn(main as *mut c_void, &crate::fm::bin::done_text(&done));
+        }
+        unsafe { let _ = PostMessageW(Some(HWND(main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
+    });
+}
 
 /// Same drive moves, another drive copies, Ctrl forces a copy, like Explorer.
 fn copies(k: MODIFIERKEYS_FLAGS, from: Option<&PathBuf>, to: &std::path::Path) -> bool {
@@ -59,6 +83,10 @@ impl DropT {
 
     unsafe fn offer(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) {
         let to = self.target(pt);
+        if self.from_bin.get() {
+            unsafe { *e = bin_effect(&self.dragged.borrow(), to.as_deref()) };
+            return;
+        }
         unsafe {
             *e = match to {
                 None => DROPEFFECT_NONE,
@@ -73,6 +101,7 @@ impl DropT {
 impl IDropTarget_Impl for DropT_Impl {
     fn DragEnter(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
         *self.dragged.borrow_mut() = o.ok().and_then(hdrop_paths).unwrap_or_default();
+        self.from_bin.set(from_bin(&self.dragged.borrow()));
         unsafe { self.offer(k, pt, e) };
         Ok(())
     }
@@ -98,6 +127,16 @@ impl IDropTarget_Impl for DropT_Impl {
             return Ok(());
         };
         let paths = hdrop_paths(o.ok()?)?;
+        if from_bin(&paths) {
+            // done here by a worker: the source is told nothing was moved, and takes nothing away (the `$R` files go as they are put back)
+            unsafe { *e = DROPEFFECT_NONE };
+            let ids: Vec<PathBuf> = paths.iter().filter_map(|p| crate::recycle::item_of_data(p)).map(|i| i.info).collect();
+            if bin_effect(&paths, Some(&to)) == DROPEFFECT_MOVE && !ids.is_empty() {
+                if super::desk() { super::desk::want_near((pt.x, pt.y)); } // the icons appear at the drop point
+                take_from_bin(self.main, ids, to);
+            }
+            return Ok(());
+        }
         if crate::recycle::is_bin(&to) {
             // the shell's own confirmation and undo; the source is told it was a move only when the files did go to the bin (it
             // removes its originals on a move: a cancelled or failed delete must not cost it them)
@@ -121,7 +160,7 @@ impl IDropTarget_Impl for DropT_Impl {
 }
 
 pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
-    let t: IDropTarget = DropT { main, dragged: Default::default(), lit: std::cell::Cell::new(-1) }.into();
+    let t: IDropTarget = DropT { main, dragged: Default::default(), lit: std::cell::Cell::new(-1), from_bin: std::cell::Cell::new(false) }.into();
     unsafe { RegisterDragDrop(HWND(list), &t) }
 }
 
@@ -133,6 +172,19 @@ mod drop_tests {
     fn a_drop_on_the_bin_is_a_move_only_when_the_delete_went_through() {
         assert_eq!(super::bin_drop_effect(true), super::DROPEFFECT_MOVE);
         assert_eq!(super::bin_drop_effect(false), super::DROPEFFECT_NONE, "cancelled or failed: the source keeps its originals");
+    }
+
+    #[test]
+    fn items_of_the_bin_are_a_move_into_a_folder_and_nothing_on_the_bin_or_off_the_desktop() {
+        let p = |s: &str| PathBuf::from(s);
+        let data = [p(r"C:\$Recycle.Bin\S-1-5-21-1\$RAB12.txt")];
+        assert!(super::from_bin(&data));
+        assert!(!super::from_bin(&[]) && !super::from_bin(&[p(r"C:\Users\x\Desktop\a.txt")]) && !super::from_bin(&[data[0].clone(), p(r"C:\x\b.txt")]));
+        assert_eq!(super::bin_effect(&data, Some(&p(r"C:\Users\x\Desktop"))), super::DROPEFFECT_MOVE, "no copy, whatever Ctrl says");
+        assert_eq!(super::bin_effect(&data, Some(&p(r"D:\Stuff"))), super::DROPEFFECT_NONE, "another drive is Restore's");
+        assert_eq!(super::bin_effect(&data, Some(&p(crate::recycle::NAME))), super::DROPEFFECT_NONE, "onto the bin itself nothing happens");
+        assert_eq!(super::bin_effect(&data, Some(&p(&format!(r"C:\Users\x\Desktop\{}", crate::recycle::NAME)))), super::DROPEFFECT_NONE);
+        assert_eq!(super::bin_effect(&data, None), super::DROPEFFECT_NONE, "inside an archive");
     }
 
     #[test]

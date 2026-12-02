@@ -1474,14 +1474,17 @@ fn what_belongs_to_files_does_nothing_in_the_bin() {
     t.press(VK_BACK);
     assert!(t.fm.ren.is_none() && t.fm.at_bin());
     assert!(t.calls().is_empty(), "no copy, paste, new, rename, open, quick look or properties: {:?}", t.fake.take_calls());
-    // dragging the rows out starts nothing, and is no drag that waits for an end
+    // dragging the row out is a drag of its `$R` file (the folder it is dropped on puts it back), which waits for its end like any
     let i = t.fm.one().unwrap();
     let id = row_id(ID_LIST, i);
     let mut cx = Cx::default();
     t.fm.down(id, Button::Left, 300.0, 300.0, &mut cx);
     t.fm.drag(id, 340.0, 305.0, &mut cx);
-    assert!(t.calls().is_empty() && !t.fm.dragging);
+    assert_eq!(t.calls(), [format!("Drag([{:?}])", PathBuf::from(BIN_SID.to_string() + r"\$RD9150A.log"))]);
+    assert!(t.fm.dragging);
     t.fm.release(id, &mut cx);
+    t.fm.message(MSG_DRAG_DONE, 0, 0, &mut cx);
+    assert!(!t.fm.dragging);
     // a double click does not open it, and nothing can be dropped here
     t.fm.double(id, &mut cx);
     assert!(t.calls().is_empty());
@@ -1639,4 +1642,95 @@ fn a_start_the_shell_refused_says_so_but_a_no_to_its_question_does_not() {
     t.press(VK_RETURN);
     opened(&mut t, r"C:\install.log", 5); // "No" to the security warning or the UAC prompt
     assert_eq!(t.toasts.len(), 1, "the user said so themselves");
+}
+
+const BIN_SID: &str = r"C:\$Recycle.Bin\S-1-5-21-1004336348-1177238915-682003330-1001";
+
+#[test]
+fn the_rows_of_the_bin_are_dragged_as_their_r_files_of_the_drive_pressed() {
+    let mut t = T::new("recycle-bin");
+    t.pick(&["install.log", "setup-logs.zip", "design-v1.fig"]);
+    // the third one was deleted from another drive: its bin is another folder, and the shell takes one folder to a drag
+    let other = t.fm.bin.iter().position(|i| i.name() == "design-v1.fig").unwrap();
+    t.fm.bin[other].data = PathBuf::from(r"D:\$Recycle.Bin\S-1-5-21-1004336348-1177238915-682003330-1001\$RE44B17.fig");
+    let i = t.fm.bin.iter().position(|i| i.name() == "install.log").unwrap();
+    let mut got = t.fm.bin_drag_paths(i);
+    got.sort();
+    assert_eq!(got, [r"\$R3F9A2B.zip", r"\$RD9150A.log"].map(|n| PathBuf::from(BIN_SID.to_string() + n)), "the two on this drive, not the one on D:");
+    let id = row_id(ID_LIST, i);
+    let mut cx = Cx::default();
+    t.fm.down(id, Button::Left, 300.0, 300.0, &mut cx);
+    t.fm.drag(id, 340.0, 305.0, &mut cx);
+    let calls = t.calls();
+    assert!(calls.len() == 1 && calls[0].starts_with("Drag([") && calls[0].contains(r"$RD9150A.log") && calls[0].contains(r"$R3F9A2B.zip") && !calls[0].contains("E44B17") && !calls[0].contains("$I"), "{calls:?}");
+    assert!(t.fm.dragging);
+    t.fm.message(MSG_DRAG_DONE, 0, 0, &mut cx);
+    assert!(!t.fm.dragging);
+}
+
+#[test]
+fn items_of_the_bin_dropped_on_a_folder_are_put_back_there_as_a_move_and_nowhere_else() {
+    let (root, d) = crate::recycle::tests::sid_bin("fm-drop", &[("AAA.txt", r"C:\old\note.txt", 5, false), ("BBB", r"C:\old\fold", 7, true)]);
+    let data: Vec<String> = ["AAA.txt", "BBB"].iter().map(|i| d.join(format!("$R{i}")).to_string_lossy().into_owned()).collect();
+    let infos: Vec<String> = ["AAA.txt", "BBB"].iter().map(|i| d.join(format!("$I{i}")).to_string_lossy().into_owned()).collect();
+    let mut t = T::new("folder");
+    t.fm.geo.content = Rect::new(216.0, 98.0, 700.0, 600.0);
+    t.fm.geo.places = vec![
+        (Rect::new(8.0, 200.0, 200.0, 32.0), PathBuf::from(r"C:\Users\Alex\Documents")),
+        (Rect::new(8.0, 240.0, 200.0, 32.0), bin_dir()),
+        (Rect::new(8.0, 280.0, 200.0, 32.0), pc_dir()),
+        (Rect::new(8.0, 320.0, 200.0, 32.0), PathBuf::from(r"D:\")),
+    ];
+    let mut cx = Cx::default();
+    // a folder of a place on the drive of the bin: a move, whatever Ctrl says; and the drop tells the source nothing was moved (a worker does
+    // it later), so that it takes nothing away
+    assert!(t.fm.drag_over(&data, 20.0, 210.0));
+    assert_eq!(t.fm.drag_effect(&data, false), DropFx::Move);
+    assert_eq!(t.fm.drag_effect(&data, true), DropFx::Move, "no copy out of the bin");
+    assert_eq!(t.fm.drop_effect(&data, false), DropFx::Handled);
+    assert_eq!(t.fm.drop_effect(&[r"C:\x.txt".to_string()], false), DropFx::Move, "files of the disk are answered as ever");
+    t.fm.drop(data.clone(), 20.0, 210.0, &mut cx);
+    let calls = t.calls();
+    assert_eq!(calls, [format!("BinTake {{ ids: {:?}, to: {:?} }}", infos.iter().map(PathBuf::from).collect::<Vec<_>>(), r"C:\Users\Alex\Documents")], "the `$I` files are named: that is what the bin knows items by");
+    // another drive is Restore's: no drop cursor, nothing done
+    assert!(!t.fm.drag_over(&data, 20.0, 330.0));
+    t.fm.drop(data.clone(), 20.0, 330.0, &mut cx);
+    assert!(t.calls().is_empty());
+    // the list of the folder shown takes them too
+    assert!(t.fm.drag_over(&data, 500.0, 300.0));
+    t.fm.drop(data.clone(), 500.0, 300.0, &mut cx);
+    assert!(t.calls()[0].ends_with(r#"to: "C:\\" }"#));
+    // the bin itself and This PC are no place to drop them on: nothing is offered and nothing is done
+    for y in [250.0, 290.0] {
+        assert!(!t.fm.drag_over(&data, 20.0, y), "{y}");
+        t.fm.drop(data.clone(), 20.0, y, &mut cx);
+    }
+    // a record gone (emptied by someone else): nothing to do
+    std::fs::remove_file(&infos[0]).unwrap();
+    std::fs::remove_file(&infos[1]).unwrap();
+    t.fm.drop(data, 20.0, 210.0, &mut cx);
+    assert!(t.calls().is_empty(), "{:?}", t.fake.take_calls());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dropping_things_on_the_bins_own_list_does_nothing_and_a_deleted_folder_row_is_no_folder() {
+    let mut t = T::new("recycle-bin");
+    t.fm.geo.content = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let folder = t.fm.bin.iter().position(|i| i.dir).unwrap();
+    t.fm.geo.rows = vec![(Rect::new(10.0, 100.0, 700.0, 36.0), folder)];
+    t.fm.geo.places = vec![(Rect::new(8.0, 200.0, 200.0, 32.0), PathBuf::from(r"C:\Users\Alex\Documents"))];
+    let mut cx = Cx::default();
+    // its own items over its own list or over a row of it
+    let own = vec![BIN_SID.to_string() + r"\$RD9150A.log"];
+    assert!(!t.fm.drag_over(&own, 400.0, 300.0));
+    assert!(!t.fm.drag_over(&own, 400.0, 110.0), "a row of the bin is no folder to put things in");
+    t.fm.drop(own.clone(), 400.0, 110.0, &mut cx);
+    t.fm.drop(own.clone(), 400.0, 300.0, &mut cx);
+    // files of the disk over a deleted folder: not a folder to move them into
+    assert!(!t.fm.drag_over(&[r"C:\x\a.txt".to_string()], 400.0, 110.0));
+    t.fm.drop(vec![r"C:\x\a.txt".to_string()], 400.0, 110.0, &mut cx);
+    assert!(t.calls().is_empty(), "{:?}", t.fake.take_calls());
+    // a place of the sidebar is a place for them (the record is not there in this made-up bin: nothing is asked)
+    assert!(t.fm.drag_over(&own, 20.0, 210.0));
 }

@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, ClientToScreen, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::{ChangeWindowMessageFilterEx, IsIconic, KillTimer, MSGFLT_ALLOW, PostMessageW, SW_RESTORE, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, WM_APP, WM_APPCOMMAND, WM_COPYDATA, WM_DEVICECHANGE, WM_LBUTTONUP, WM_NCDESTROY, WM_TIMER},
+        WindowsAndMessaging::{ChangeWindowMessageFilterEx, IsIconic, IsWindow, KillTimer, MSGFLT_ALLOW, PostMessageW, SW_RESTORE, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, WM_APP, WM_APPCOMMAND, WM_COPYDATA, WM_DEVICECHANGE, WM_LBUTTONUP, WM_NCDESTROY, WM_TIMER},
     },
 };
 use winrust_common::{deskmenu, filemenu, t, tf};
@@ -283,9 +283,10 @@ pub fn run(owner: isize, d: Do) {
             }
         }),
         Do::Drag(paths) => defer(move || {
+            let mut dropped = false;
             match crate::real_paths(&paths) {
                 Ok(real) if !real.is_empty() => {
-                    let _ = crate::sh::drag(hw(owner), &real);
+                    dropped = crate::sh::drag(hw(owner), &real).unwrap_or(false);
                 }
                 Ok(_) => {}
                 Err(e) => crate::warn(hw(owner), &e),
@@ -295,6 +296,9 @@ pub fn run(owner: isize, d: Do) {
             unsafe { SendMessageW(hw(owner), WM_LBUTTONUP, 0, -1 as LPARAM) };
             post(owner, MSG_DRAG_DONE);
             post(owner, MSG_RELOAD);
+            if dropped {
+                bin_left(owner, paths);
+            }
         }),
         Do::DropOn { paths, to, copy } => defer(move || {
             let _ = crate::sh::fileop(hw(owner), if copy { crate::sh::Op::Copy } else { crate::sh::Op::Move }, &paths, &to);
@@ -354,7 +358,58 @@ pub fn run(owner: isize, d: Do) {
         Do::BinRestore(ids) => bin_work(owner, BinOp::Restore, ids),
         Do::BinPurge(ids) => bin_work(owner, BinOp::Purge, ids),
         Do::BinEmpty(ids) => bin_work(owner, BinOp::Empty, ids),
+        Do::BinTake { ids, to } => {
+            std::thread::spawn(move || {
+                let done = crate::recycle::run_into(&ids, &to);
+                post_boxed(owner, MSG_BIN_DONE, done);
+            });
+        }
     }
+}
+
+/// What is still to be seen gone for a window that had items of the bin dropped on a window of ours: (window, their `$R` files, until when).
+static LEFT: std::sync::Mutex<Vec<(isize, Vec<PathBuf>, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// Items of the bin were dropped on a window of ours, which may be another process's (the desktop): that one puts them back on a worker
+/// of its own. The window they came from lists the bin again as their `$R` files go. One watcher per window, for 30 seconds at most:
+/// another drop in the meantime adds its files and the time to it, and a window that is gone ends it.
+fn bin_left(owner: isize, data: Vec<PathBuf>) {
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + Duration::from_secs(30);
+    {
+        let mut w = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(e) = w.iter_mut().find(|e| e.0 == owner) {
+            e.1.extend(data);
+            e.2 = until;
+            return;
+        }
+        w.push((owner, data, until));
+    }
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let mut w = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(i) = w.iter().position(|e| e.0 == owner) else { return };
+            // SAFETY: a plain question about a window handle.
+            if unsafe { IsWindow(hw(owner)) } == 0 || Instant::now() > w[i].2 {
+                w.remove(i);
+                return;
+            }
+            let before = w[i].1.len();
+            w[i].1.retain(|p| std::fs::symlink_metadata(p).is_ok());
+            let (changed, done) = (w[i].1.len() != before, w[i].1.is_empty());
+            if done {
+                w.remove(i);
+            }
+            drop(w);
+            if changed {
+                post(owner, MSG_RELOAD);
+            }
+            if done {
+                return;
+            }
+        }
+    });
 }
 
 /// The Recycle Bin's work (restoring, deleting for good) on a worker: a bin of thousands of files takes seconds, and the window keeps

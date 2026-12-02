@@ -39,6 +39,30 @@ pub fn sort_bin(v: &mut [BinItem], (col, asc): (usize, bool)) {
     });
 }
 
+/// What the toast says of a batch: the first failure (and how many more), or what was done.
+#[must_use]
+pub fn done_text(d: &BinDone) -> String {
+    if let Some((name, why)) = d.failed.first() {
+        let more = d.failed.len() - 1;
+        let tail = if more > 0 { tf!(" (и ещё {})", " (and {} more)", ja: " (他 {} 件)", pt: " (e mais {})", zh: "（还有 {} 项）", more) } else { String::new() };
+        let head = if d.op == BinOp::Restore {
+            tf!("Не удалось восстановить «{}»: {}", "Couldn\u{2019}t restore \u{201C}{}\u{201D}: {}", ja: "「{}」を元に戻せません: {}", pt: "Não foi possível restaurar \u{201C}{}\u{201D}: {}", zh: "无法还原「{}」：{}", name, why)
+        } else {
+            tf!("Не удалось удалить «{}»: {}", "Couldn\u{2019}t delete \u{201C}{}\u{201D}: {}", ja: "「{}」を削除できません: {}", pt: "Não foi possível excluir \u{201C}{}\u{201D}: {}", zh: "无法删除「{}」：{}", name, why)
+        };
+        format!("{head}{tail}")
+    } else {
+        match (d.op, d.done) {
+            (_, 0) => t!("Корзина уже пуста", "Nothing left to do", ja: "対象の項目はありません", pt: "Nada a fazer", zh: "没有可处理的项目").to_string(),
+            (BinOp::Restore, 1) => tf!("Восстановлено: «{}»", "Restored \u{201C}{}\u{201D}", ja: "「{}」を元に戻しました", pt: "\u{201C}{}\u{201D} restaurado", zh: "已还原「{}」", d.first),
+            (BinOp::Restore, n) => tf!("Восстановлено: {}", "{} restored", ja: "{} を元に戻しました", pt: "{} restaurados", zh: "已还原 {}", text::items(n)),
+            (BinOp::Purge, 1) => tf!("«{}» удалён навсегда", "\u{201C}{}\u{201D} deleted permanently", ja: "「{}」を完全に削除しました", pt: "\u{201C}{}\u{201D} excluído permanentemente", zh: "已永久删除「{}」", d.first),
+            (BinOp::Purge, n) => tf!("Удалено навсегда: {}", "{} deleted permanently", ja: "{} を完全に削除しました", pt: "{} excluídos permanentemente", zh: "已永久删除 {}", text::items(n)),
+            (BinOp::Empty, _) => tf!("Корзина очищена · освобождено {}", "Recycle Bin emptied \u{00B7} {} freed", ja: "ごみ箱を空にしました · {} 解放", pt: "Lixeira esvaziada \u{00B7} {} liberados", zh: "回收站已清空 · 释放 {}", crate::size_text(d.bytes)),
+        }
+    }
+}
+
 impl Fm {
     /// The rows of the bin: what the filter leaves of everything in it, in the order of the header (`bin` is made beside them: one
     /// item to a row). A row is called by the item's `$I` file, which is what names the item to the machine.
@@ -94,6 +118,16 @@ impl Fm {
         let mut idx: Vec<usize> = self.list.sel.iter().copied().filter(|&i| i < self.bin.len()).collect();
         idx.sort_unstable();
         idx.into_iter().map(|i| self.bin[i].info.clone()).collect()
+    }
+
+    /// What a drag of the picked rows carries: their `$R` files, those of the drive of the row pressed (the shell makes one drag of the
+    /// items of one folder, and the bin of each drive is one).
+    #[must_use]
+    pub fn bin_drag_paths(&self, pressed: usize) -> Vec<PathBuf> {
+        let Some(from) = self.bin.get(pressed).and_then(|i| i.data.parent()) else { return Vec::new() };
+        let mut idx: Vec<usize> = self.list.sel.iter().copied().filter(|&i| i < self.bin.len()).collect();
+        idx.sort_unstable();
+        idx.into_iter().map(|i| &self.bin[i].data).filter(|d| d.parent() == Some(from)).cloned().collect()
     }
 
     /// The row an item is shown in the preview as: its name, with where it was and when it went.
@@ -160,25 +194,7 @@ impl Fm {
 
     /// The worker is done: the toast says how it went, and the bin is listed again.
     pub fn bin_done(&mut self, d: &BinDone, cx: &mut Cx) {
-        let msg = if let Some((name, why)) = d.failed.first() {
-            let more = d.failed.len() - 1;
-            let tail = if more > 0 { tf!(" (и ещё {})", " (and {} more)", ja: " (他 {} 件)", pt: " (e mais {})", zh: "（还有 {} 项）", more) } else { String::new() };
-            let head = if d.op == BinOp::Restore {
-                tf!("Не удалось восстановить «{}»: {}", "Couldn\u{2019}t restore \u{201C}{}\u{201D}: {}", ja: "「{}」を元に戻せません: {}", pt: "Não foi possível restaurar \u{201C}{}\u{201D}: {}", zh: "无法还原「{}」：{}", name, why)
-            } else {
-                tf!("Не удалось удалить «{}»: {}", "Couldn\u{2019}t delete \u{201C}{}\u{201D}: {}", ja: "「{}」を削除できません: {}", pt: "Não foi possível excluir \u{201C}{}\u{201D}: {}", zh: "无法删除「{}」：{}", name, why)
-            };
-            format!("{head}{tail}")
-        } else {
-            match (d.op, d.done) {
-                (_, 0) => t!("Корзина уже пуста", "Nothing left to do", ja: "対象の項目はありません", pt: "Nada a fazer", zh: "没有可处理的项目").to_string(),
-                (BinOp::Restore, 1) => tf!("Восстановлено: «{}»", "Restored \u{201C}{}\u{201D}", ja: "「{}」を元に戻しました", pt: "\u{201C}{}\u{201D} restaurado", zh: "已还原「{}」", d.first),
-                (BinOp::Restore, n) => tf!("Восстановлено: {}", "{} restored", ja: "{} を元に戻しました", pt: "{} restaurados", zh: "已还原 {}", text::items(n)),
-                (BinOp::Purge, 1) => tf!("«{}» удалён навсегда", "\u{201C}{}\u{201D} deleted permanently", ja: "「{}」を完全に削除しました", pt: "\u{201C}{}\u{201D} excluído permanentemente", zh: "已永久删除「{}」", d.first),
-                (BinOp::Purge, n) => tf!("Удалено навсегда: {}", "{} deleted permanently", ja: "{} を完全に削除しました", pt: "{} excluídos permanentemente", zh: "已永久删除 {}", text::items(n)),
-                (BinOp::Empty, _) => tf!("Корзина очищена · освобождено {}", "Recycle Bin emptied \u{00B7} {} freed", ja: "ごみ箱を空にしました · {} 解放", pt: "Lixeira esvaziada \u{00B7} {} liberados", zh: "回收站已清空 · 释放 {}", crate::size_text(d.bytes)),
-            }
-        };
+        let msg = done_text(d);
         cx.toast(msg, None);
         self.reload(cx);
     }

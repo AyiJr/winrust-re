@@ -516,6 +516,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     NM_RCLICK if nm.hwndFrom == list => {
                         let (_, dir, paths) = selected();
                         if !paths.is_empty() { item_menu(h, &dir, &paths, false); } else { bg_menu(h); }
+                        return 1; // handled: else the list sends WM_CONTEXTMENU as well and the menu comes up twice (#262)
                     }
                     LVN_BEGINDRAG => {
                         let (_, _, picked) = selected();
