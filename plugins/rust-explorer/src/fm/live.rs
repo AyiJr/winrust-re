@@ -283,9 +283,10 @@ pub fn run(owner: isize, d: Do) {
             }
         }),
         Do::Drag(paths) => defer(move || {
+            let mut dropped = false;
             match crate::real_paths(&paths) {
                 Ok(real) if !real.is_empty() => {
-                    let _ = crate::sh::drag(hw(owner), &real);
+                    dropped = crate::sh::drag(hw(owner), &real).unwrap_or(false);
                 }
                 Ok(_) => {}
                 Err(e) => crate::warn(hw(owner), &e),
@@ -295,6 +296,9 @@ pub fn run(owner: isize, d: Do) {
             unsafe { SendMessageW(hw(owner), WM_LBUTTONUP, 0, -1 as LPARAM) };
             post(owner, MSG_DRAG_DONE);
             post(owner, MSG_RELOAD);
+            if dropped {
+                bin_left(owner, paths);
+            }
         }),
         Do::DropOn { paths, to, copy } => defer(move || {
             let _ = crate::sh::fileop(hw(owner), if copy { crate::sh::Op::Copy } else { crate::sh::Op::Move }, &paths, &to);
@@ -354,7 +358,33 @@ pub fn run(owner: isize, d: Do) {
         Do::BinRestore(ids) => bin_work(owner, BinOp::Restore, ids),
         Do::BinPurge(ids) => bin_work(owner, BinOp::Purge, ids),
         Do::BinEmpty(ids) => bin_work(owner, BinOp::Empty, ids),
+        Do::BinTake { ids, to } => {
+            std::thread::spawn(move || {
+                let done = crate::recycle::run_into(&ids, &to);
+                post_boxed(owner, MSG_BIN_DONE, done);
+            });
+        }
     }
+}
+
+/// Items of the bin were dropped on a window of ours, which may be another process's: it puts them back on a worker of its own, which can
+/// take a while across drives. The window they came from lists the bin again as their `$R` files go (for ten minutes at most).
+fn bin_left(owner: isize, data: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        let left = || data.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).count();
+        let mut seen = left();
+        for _ in 0..3000 {
+            if seen == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let now = left();
+            if now != seen {
+                seen = now;
+                post(owner, MSG_RELOAD);
+            }
+        }
+    });
 }
 
 /// The Recycle Bin's work (restoring, deleting for good) on a worker: a bin of thousands of files takes seconds, and the window keeps

@@ -371,7 +371,7 @@ impl Backend for Fake {
     fn run(&self, _owner: isize, d: Do) {
         self.note(format!("{d:?}"));
         match &d {
-            Do::BinRestore(ids) | Do::BinPurge(ids) | Do::BinEmpty(ids) => self.bin.lock().unwrap().retain(|i| !ids.contains(&i.info)),
+            Do::BinRestore(ids) | Do::BinPurge(ids) | Do::BinEmpty(ids) | Do::BinTake { ids, .. } => self.bin.lock().unwrap().retain(|i| !ids.contains(&i.info)),
             _ => {}
         }
     }

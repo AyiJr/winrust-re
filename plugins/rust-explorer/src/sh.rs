@@ -169,13 +169,107 @@ pub fn own_menu(h: *mut c_void, extra: &[(u32, &str)]) -> Option<u32> {
     }
 }
 
-/// Starts an OLE drag of `paths` (blocks until dropped).
-pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<()> {
+/// Starts an OLE drag of `paths` (blocks until dropped). True when it ended in a drop on something the drag source may drop on: always
+/// false for ordinary files (nobody asks); for items out of the Recycle Bin, whether the drop went to a window of ours (see [`BinSource`]).
+pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<bool> {
     unsafe {
         let hwnd = HWND(h);
         let data: IDataObject = ui(hwnd, paths)?;
+        if !paths.is_empty() && paths.iter().all(|p| crate::recycle::is_bin_data(p)) {
+            let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+            let src: IDropSource = BinSource { dropped: dropped.clone() }.into();
+            // no link: a shortcut to a `$R` file is not what anyone means
+            SHDoDragDrop(Some(hwnd), &data, &src, DROPEFFECT_COPY | DROPEFFECT_MOVE)?;
+            return Ok(dropped.get());
+        }
         SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
-        Ok(())
+        Ok(false)
+    }
+}
+
+/// The drag source of items out of the Recycle Bin. What they carry are the bin's own `$R` files, which only our windows know how to put
+/// back (under the old name, with their `$I` taken away): anything else would take a file called `$R3F9A2B.zip` and leave the bin's
+/// record of it behind. So the drag may end only on a window of ours: over any other the cursor says "no" and letting go cancels.
+#[implement(IDropSource)]
+struct BinSource {
+    dropped: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl IDropSource_Impl for BinSource_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() || keys.0 & 2 != 0 { // 2 = MK_RBUTTON
+            return DRAGDROP_S_CANCEL;
+        }
+        if keys.0 & 1 != 0 { // 1 = MK_LBUTTON: still held
+            return S_OK;
+        }
+        if ours_at_pointer() {
+            self.dropped.set(true);
+            DRAGDROP_S_DROP
+        } else {
+            DRAGDROP_S_CANCEL
+        }
+    }
+
+    fn GiveFeedback(&self, _effect: DROPEFFECT) -> HRESULT {
+        if ours_at_pointer() {
+            return DRAGDROP_S_USEDEFAULTCURSORS;
+        }
+        // SAFETY: a stock cursor, set for the drag.
+        unsafe { SetCursor(LoadCursorW(None, IDC_NO).ok()) };
+        S_OK
+    }
+}
+
+/// Whether an executable's path is a program of ours: the file manager windows and the desktop are each a process of the same exe.
+fn is_our_exe(other: &std::path::Path) -> bool {
+    let me = std::env::current_exe().ok();
+    match (other.file_name(), me.as_deref().and_then(std::path::Path::file_name)) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
+}
+
+/// Whether the window under the pointer is one of a program of ours. Anything not known (no window, a process that cannot be asked
+/// about) is not.
+fn ours_at_pointer() -> bool {
+    use windows::Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW}};
+    // SAFETY: plain queries about the window under the pointer; the process handle is closed.
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        let is_image = |w: HWND| {
+            let mut name = [0u16; 32];
+            let n = GetClassNameW(w, &mut name) as usize;
+            String::from_utf16_lossy(&name[..n]) == "SysDragImage"
+        };
+        let mut w = WindowFromPoint(pt);
+        // the drag image is a window of ours that follows the pointer: what is under it is what counts
+        if is_image(w) {
+            for _ in 0..512 {
+                w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+                let mut r = RECT::default();
+                if w.0.is_null() || (IsWindowVisible(w).as_bool() && GetWindowRect(w, &mut r).is_ok() && (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y) && !is_image(w)) {
+                    break;
+                }
+            }
+        }
+        if w.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == std::process::id() {
+            return true;
+        }
+        let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(proc);
+        ok && is_our_exe(std::path::Path::new(&String::from_utf16_lossy(&buf[..len as usize])))
     }
 }
 
@@ -198,6 +292,18 @@ pub(crate) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only windows of our own program take items out of the bin: the other windows of the file manager and the desktop are processes
+    /// of the same exe, wherever it is run from; any other program is not.
+    #[test]
+    fn a_drag_out_of_the_bin_ends_only_on_a_program_of_ours() {
+        let me = std::env::current_exe().unwrap();
+        assert!(is_our_exe(&me));
+        assert!(is_our_exe(&std::path::Path::new(r"C:\Program Files\WinRust\plugins").join(me.file_name().unwrap().to_ascii_uppercase())), "another copy, any case");
+        for other in [r"C:\Windows\explorer.exe", r"C:\Program Files\Telegram Desktop\Telegram.exe", r"C:\Program Files\WinRust\topbar.exe", "", r"C:\"] {
+            assert!(!is_our_exe(std::path::Path::new(other)), "{other}");
+        }
+    }
 
     /// The Recycle Bin on the desktop is dragged like any icon: the shell makes a data object for its address, which is what
     /// `drag` hands to the drag loop (nothing is dragged here).
