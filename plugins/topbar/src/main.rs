@@ -54,6 +54,8 @@ mod desks_probe;
 mod desks_probe_games;
 #[cfg(test)]
 mod restore_probe;
+#[cfg(test)]
+mod workspace_probe;
 mod wins;
 mod wmi;
 mod render;
