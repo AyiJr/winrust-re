@@ -972,7 +972,7 @@ impl Fm {
         }
         let ext = look::ext_of(&r.name);
         let own = matches!(ext, "exe" | "lnk" | "ico" | "url" | "scr");
-        let pic = crate::is_pic(&p);
+        let pic = crate::is_pic(&p) || look::is_video(ext);
         if !(own || pic || self.view == View::Icons) {
             return;
         }

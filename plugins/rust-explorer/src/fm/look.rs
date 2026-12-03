@@ -116,6 +116,8 @@ fn file_glyph(ext: &str) -> &'static str {
         "lnk" | "url" => "M9.2 14.6l5.2-5.2M10.8 9.4h3.6V13",
         "dll" => "M8.5 9h2.7v1a1.1 1.1 0 1 0 2.2 0V9h2.1v6H8.5z",
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "bmp" | "ico" => "M8 15l2.8-3.5 2 2.3 1.4-1.6L16.5 15zM10 9.6a1.1 1.1 0 1 0 0 .01",
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "m4v" => "M10.4 9.3v5.4l4.3-2.7z",
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => "M11 16.5V11l4-1v5M11 16.5a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0zM15 15a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0z",
         "pdf" => "M8 15c1.5-1.8 2.8-4 3.2-6 .3-1.4-1-1.4-1 0 .2 2.4 2.6 4.8 5 5.1 1.2.2 1.2-.9 0-.9-2.1 0-5.1 1-7.2 1.8z",
         "zip" | "7z" | "rar" => "M12 3.5v1.3M12 6v1.3M12 8.5v1.3M10.7 11h2.6v3.6h-2.6z",
         "xlsx" | "csv" => "M8 9h8v6H8zM8 12h8M12 9v6",
@@ -139,6 +141,8 @@ fn file_colours(ext: &str) -> (Rgba, Rgba) {
         "dll" => (0x6b7187, 0xc9cdd8),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "bmp" | "ico" => (0x2f9a6c, 0x8fe0bd),
         "pdf" => (0xc43f45, 0xff9b9b),
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "m4v" => (0xb8366a, 0xf4a6c4),
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => (0x1d8a9a, 0x8fdbe6),
         "zip" | "7z" | "rar" => (0xa07a2a, 0xecd08a),
         "docx" | "doc" => (0x2f5fc8, 0xa8c2f7),
         "xlsx" | "csv" => (0x1f8a4c, 0x8fdcae),
@@ -190,6 +194,20 @@ fn badge(ext: &str) -> &'static str {
         "bmp" => "BMP",
         "ico" => "ICO",
         "pdf" => "PDF",
+        "mp4" => "MP4",
+        "mkv" => "MKV",
+        "webm" => "WEBM",
+        "mov" => "MOV",
+        "avi" => "AVI",
+        "wmv" => "WMV",
+        "m4v" => "M4V",
+        "mp3" => "MP3",
+        "flac" => "FLAC",
+        "wav" => "WAV",
+        "ogg" => "OGG",
+        "m4a" => "M4A",
+        "aac" => "AAC",
+        "opus" => "OPUS",
         "zip" => "ZIP",
         "7z" => "7Z",
         "rar" => "RAR",
@@ -228,10 +246,17 @@ fn badge(ext: &str) -> &'static str {
     }
 }
 
-const KNOWN: [&str; 49] = [
+const KNOWN: [&str; 63] = [
     "exe", "lnk", "url", "dll", "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "ico", "pdf", "zip", "7z", "rar", "docx", "doc", "xlsx", "csv", "fig", "md", "toml", "json", "js", "ts", "html", "rs", "c", "cpp", "h", "py", "go",
     "css", "txt", "log", "tmp", "iso", "vhdx", "vhd", "ps1", "bat", "cmd", "sh", "ini", "cfg", "conf", "scr", "msi",
+    "mp4", "mkv", "webm", "mov", "avi", "wmv", "m4v", "mp3", "flac", "wav", "ogg", "m4a", "aac", "opus",
 ];
+
+/// A video the shell can take a frame of: its row shows that frame, like a photograph's.
+#[must_use]
+pub fn is_video(ext: &str) -> bool {
+    matches!(ext, "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "m4v")
+}
 
 /// The extension of a file name as `IconKind::File` wants it: lower case, one the design knows ("" for none, and for the rest, which
 /// share one plain document icon).
