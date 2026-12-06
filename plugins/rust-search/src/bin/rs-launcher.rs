@@ -345,12 +345,43 @@ unsafe fn open(h: HWND, reveal: bool) {
         return run_selected(h, reveal && GetKeyState(VK_SHIFT as i32) < 0); // Ctrl+Shift+Enter: as administrator
     }
     let Some(p) = st(|s| if s.rename.is_some() { None } else { s.results.get(s.sel).cloned() }) else { return };
+    AllowSetForegroundWindow(ASFW_ANY); // while we are still in front: what opens may take the foreground (#272)
     hide(h);
     if reveal {
         winrust_common::reveal(&p);
     } else {
-        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
+        open_path(p);
     }
+}
+
+/// Opens a search result off the UI thread: without Explorer as the shell the folder verb could hang for half a minute
+/// and end in "class not registered", the launcher frozen meanwhile (#255). Folders go to our file manager when it is
+/// installed; the rest (and folders without it) through the shell, on a thread of their own.
+fn open_path(p: String) {
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+    };
+    std::thread::spawn(move || unsafe {
+        if std::path::Path::new(&p).is_dir()
+            && let Some(fm) = winrust_common::installed(r"rust-explorer\rust-explorer.exe")
+            && std::process::Command::new(fm).arg(&p).spawn().is_ok()
+        {
+            return;
+        }
+        let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0; // shell handlers want an STA
+        let (verb, file) = (wide("open"), wide(&p));
+        let mut ei: SHELLEXECUTEINFOW = zeroed();
+        ei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        ei.fMask = SEE_MASK_NOASYNC; // this thread ends right after: the shell must finish before it does
+        ei.lpVerb = verb.as_ptr();
+        ei.lpFile = file.as_ptr();
+        ei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&mut ei);
+        if com {
+            CoUninitialize();
+        }
+    });
 }
 
 /// Run mode: starts the selected row (the typed text unless another row was picked), from the user's folder
@@ -359,6 +390,7 @@ unsafe fn run_selected(h: HWND, admin: bool) {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     let Some(line) = st(|s| s.results.get(s.sel).cloned()) else { return };
     let (file, args) = run::split_cmd(&run::expand(&line), |p| std::path::Path::new(p).exists());
+    AllowSetForegroundWindow(ASFW_ANY); // what starts may come to the front (#272)
     hide(h);
     let (verb, file_w, args_w, dir_w) = (wide(if admin { "runas" } else { "open" }), wide(&file), wide(&args), wide(&std::env::var("USERPROFILE").unwrap_or_default()));
     let mut ei: SHELLEXECUTEINFOW = zeroed();

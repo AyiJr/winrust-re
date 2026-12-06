@@ -124,6 +124,7 @@ pub(crate) unsafe fn run_menu(h: HWND, i: usize) {
     match i {
         0 => open(h, false),
         1 => {
+            AllowSetForegroundWindow(ASFW_ANY); // the elevated app may come to the front (#272)
             hide(h);
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
