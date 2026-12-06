@@ -272,10 +272,40 @@ pub fn night_text() -> String {
     }
 }
 
+/// The strength last switched on (kept while the filter is off, so the bar's tile can switch it back on as it was), else the
+/// middle step.
+pub fn night_strength() -> u32 {
+    sys::dword(HKEY_CURRENT_USER, NIGHT, "Strength").map(night_step).filter(|&k| k > 0).unwrap_or(NIGHT_STEPS[2])
+}
+
+/// `k` as one of the strengths on offer: 0 stays off, anything else is the nearest step.
+pub fn night_step(k: u32) -> u32 {
+    if k == 0 {
+        return 0;
+    }
+    NIGHT_STEPS[1..].iter().copied().min_by_key(|&s| s.abs_diff(k)).unwrap_or(NIGHT_STEPS[2])
+}
+
+/// `rust-settings --nightset <k|on>`: the bar's night light tile switches this filter while Explorer (and with it Windows' own
+/// night light) is not running (#225). `on` is the saved strength; a number goes to the nearest step, 0 (or nonsense) is off.
+pub fn night_arg(arg: &str) -> u32 {
+    if arg.eq_ignore_ascii_case("on") { night_strength() } else { night_step(arg.trim().parse().unwrap_or(0)) }
+}
+
+/// The process started as `rust-settings --nightset <arg>`: switches the filter and leaves (like `night_helper`, an entry of its own).
+pub fn night_cli(arg: &str) {
+    set_night(night_arg(arg));
+}
+
 /// Switches the filter: the helper starts (and starts with Windows) while it is on, and puts the colours back when it is off.
 pub fn set_night(k: u32) {
+    let was = night_kelvin();
+    if k == 0 && was > 0 {
+        sys::set_hkcu_dword(NIGHT, "Strength", was); // also when it was switched on before Strength was kept
+    }
     sys::set_hkcu_dword(NIGHT, "Kelvin", k);
     if k > 0 {
+        sys::set_hkcu_dword(NIGHT, "Strength", k);
         if let Ok(exe) = std::env::current_exe() {
             sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
             use std::os::windows::process::CommandExt;
@@ -400,6 +430,19 @@ mod tests {
 #[cfg(test)]
 mod live {
     use super::*;
+
+    #[test]
+    fn the_bars_night_light_strength_is_one_of_the_steps() {
+        assert_eq!(night_step(0), 0);
+        assert_eq!(night_step(4800), 4800);
+        assert_eq!(night_step(4700), 4800);
+        assert_eq!(night_step(1), 3600, "too strong: the strongest step");
+        assert_eq!(night_step(99_999), 5500, "too weak: the weakest step");
+        assert_eq!(night_arg("4200"), 4200);
+        assert_eq!(night_arg("0"), 0);
+        assert_eq!(night_arg("warm"), 0, "nonsense switches it off rather than on");
+        assert!(NIGHT_STEPS[1..].contains(&night_arg("on")));
+    }
 
     #[test]
     #[ignore] // prints this machine's VPNs, programs and proxy: cargo test -p rust-settings live -- --ignored --nocapture
