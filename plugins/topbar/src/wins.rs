@@ -599,6 +599,9 @@ pub(crate) unsafe fn alt_done(cancel: bool) {
         SwAction::Show(w) | SwAction::BringBack(w) => Some(w as HWND),
         SwAction::Nothing | SwAction::ShowDesktop => None,
     };
+    if action != SwAction::Nothing {
+        fullscreen::alt_tab_left(target.unwrap_or(null_mut())); // another window than the fullscreen one: no settling wait (#269)
+    }
     match action {
         SwAction::Show(w) => show(w as HWND),
         // the button's own path: a peek on its way ends first, then Win+D

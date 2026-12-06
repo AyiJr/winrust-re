@@ -249,6 +249,11 @@ unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
         if !bar.fs.get() {
             return false;
         }
+        // Alt+Tab just picked another window than the one fullscreen here: the user left it, no game is switching (#269)
+        if FS_LEFT.with_borrow(|l| left_recently(l.get(&(bar.hwnd as isize)).copied().unwrap_or(0), now)) {
+            off.remove(&(bar.hwnd as isize));
+            return false;
+        }
         // the fullscreen window is gone, or it is the foreground window again with its frame (a video left fullscreen): no game
         // is switching, the bar need not wait (after upstream #269)
         let w = fs_wnd(bar.hwnd as isize) as HWND;
@@ -264,6 +269,31 @@ unsafe fn fs_settled(bar: &bars::BarCx, now_fs: bool) -> bool {
         off.remove(&(bar.hwnd as isize));
         false
     })
+}
+
+thread_local! {
+    static FS_LEFT: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // per bar: when Alt+Tab last left its fullscreen window, ms
+}
+
+/// How long after Alt+Tab left a fullscreen window `fs_settled` gives up its wait for a switching game.
+const LEFT_MS: u64 = 1500;
+
+/// `left` (when Alt+Tab left the fullscreen window, 0 = never) is recent enough at `now` to skip the wait.
+fn left_recently(left: u64, now: u64) -> bool {
+    left != 0 && now.saturating_sub(left) < LEFT_MS
+}
+
+/// Alt+Tab switched to `target` (null: the desktop): every bar whose fullscreen window it is not was left by the user, so it comes
+/// back without the settling wait. A bar whose fullscreen window stays in front on its monitor is not affected: `fs_settled` asks
+/// whether it is still fullscreen first.
+pub(crate) unsafe fn alt_tab_left(target: HWND) {
+    let now = now_ms();
+    for bar in bars::all() {
+        let key = bar.hwnd as isize;
+        if fs_wnd(key) != target as isize {
+            FS_LEFT.with_borrow_mut(|l| l.insert(key, now));
+        }
+    }
 }
 
 fn fs_wnd(bar: isize) -> isize { FS_WND.with_borrow(|m| m.get(&bar).copied().unwrap_or(0)) }
@@ -311,6 +341,15 @@ unsafe fn dock_covered(bar: &bars::BarCx) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn alt_tab_away_from_fullscreen_skips_the_wait_for_a_moment() {
+        use super::{LEFT_MS, left_recently};
+        assert!(!left_recently(0, 500), "never left");
+        assert!(left_recently(10_000, 10_000));
+        assert!(left_recently(10_000, 10_000 + LEFT_MS - 1));
+        assert!(!left_recently(10_000, 10_000 + LEFT_MS), "over: a game switching later gets its wait again");
+    }
+
     #[test]
     fn the_wait_ends_at_once_when_fullscreen_was_really_left() {
         use super::{FsWnd, fs_gone};
