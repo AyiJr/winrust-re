@@ -13,8 +13,12 @@ unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "topbar_panel") {
+    let class = String::from_utf16_lossy(&cls[..n]);
+    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "topbar_panel") {
         return false; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
+    }
+    if snip_overlay(&class, "") {
+        return false;
     }
     // the bar's own monitor: front_on already chose a window that is there (a window spanning both monitors counts on each)
     let mut mi: MONITORINFO = zeroed();
@@ -38,10 +42,23 @@ unsafe fn fullscreen_now(bar: &bars::BarCx) -> bool {
     GetWindowRect(fg, &mut r);
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
     let fs = covers_monitor(r, mi.rcMonitor, caption, IsZoomed(fg) != 0);
+    // (the process asked only for a window that covers the monitor)
+    if fs && snip_overlay("", &exe_of(fg)) {
+        return false;
+    }
     if fs {
         fs_wnd_set(key, fg);
     }
     fs
+}
+
+/// A screen snipping overlay: it covers the monitor for a moment, and the bar sliding away under it and back flickered (#224).
+/// Ours (`topbar_snip`, its frame, pill and countdown), the clipper of upstream WinRust (`WinRustClip`), and Windows' own
+/// (Snipping Tool, and the screen clipping host behind Win+Shift+S under Explorer). `exe` is a full path, any case.
+fn snip_overlay(class: &str, exe: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or("");
+    class.starts_with("topbar_snip") || class == "WinRustClip" || name == "snippingtool.exe" || name == "screenclippinghost.exe"
 }
 
 /// The window in front on `bar`'s monitor: the foreground window if it is there, else the first window there in z-order
@@ -341,6 +358,18 @@ unsafe fn dock_covered(bar: &bars::BarCx) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_snipping_overlay_is_not_a_fullscreen_window() {
+        use super::snip_overlay;
+        assert!(snip_overlay("topbar_snip", ""));
+        assert!(snip_overlay("topbar_snip_frame", ""));
+        assert!(snip_overlay("WinRustClip", ""));
+        assert!(snip_overlay("", r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11.0_x64\SnippingTool\SnippingTool.exe"));
+        assert!(snip_overlay("", r"c:\windows\systemapps\microsoftwindows.client.cbs_cw5n1h2txyewy\screenclippinghost.exe"));
+        assert!(!snip_overlay("UnityWndClass", r"C:\Games\game.exe"));
+        assert!(!snip_overlay("", r"C:\Tools\notsnippingtool.exe"), "the whole name, not its end");
+    }
+
     #[test]
     fn alt_tab_away_from_fullscreen_skips_the_wait_for_a_moment() {
         use super::{LEFT_MS, left_recently};
