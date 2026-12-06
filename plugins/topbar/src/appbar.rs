@@ -155,7 +155,8 @@ pub(crate) unsafe fn place(hwnd: HWND) {
 /// work area of its monitor (see `bars::place_needed`): every `ABM_SETPOS` tells the other appbars, and the main bar used to place
 /// itself on every notice, so that Explorer's taskbar showing and hiding on the same monitor (it does for some seconds at
 /// sign-in) made each bar set the work area, repaint and tell Explorer again, over and over. What is still due after a burst of
-/// `bars::PLACE_BURST` placings in a second waits for timer 13.
+/// `bars::PLACE_BURST` placings in a second, or `bars::DRIFT_MAX` in a minute, waits for timer 13. Monitor changes place the bars
+/// through `bars::sync`, outside these limits.
 pub(crate) unsafe fn place_if_moved(hwnd: HWND) {
     let Some(bar) = bars::of(hwnd) else { return };
     let mon = bar.mon.get();
@@ -169,13 +170,22 @@ pub(crate) unsafe fn place_if_moved(hwnd: HWND) {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return;
     }
-    let (span, ok) = bars::place_budget(bar.placed.get(), now_ms());
-    if ok {
-        bar.placed.set(span);
-        place(hwnd);
-    } else {
+    let t = now_ms();
+    let (span, ok) = bars::place_budget(bar.placed.get(), t);
+    if !ok {
         SetTimer(hwnd, 13, bars::PLACE_SPAN_MS as u32, None);
+        return;
     }
+    // and three corrections a minute: Explorer insisting on its own work area answered each one with another change, and
+    // maximized windows resized without end (#312); its answer stays until the minute is over, then timer 13 looks again
+    let (gate, ok) = bars::drift_gate(bar.drift.get(), t);
+    bar.drift.set(gate);
+    if !ok {
+        SetTimer(hwnd, 13, bars::drift_wait(gate, t) as u32, None);
+        return;
+    }
+    bar.placed.set(span);
+    place(hwnd);
 }
 
 /// What `ABM_QUERYPOS` leaves of the strip the bar asks for on its monitor: the request, ready for `ABM_SETPOS`, and the strip.

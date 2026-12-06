@@ -172,6 +172,30 @@ pub(crate) fn place_budget(span: (u64, u32), now: u64) -> ((u64, u32), bool) {
     }
 }
 
+/// How many corrections of a moved strip or work area a bar may make within `DRIFT_SPAN_MS`, over the burst limit above. Explorer
+/// can insist on its own work area and answer every correction with another change: three a second still kept maximized windows
+/// resizing without end (#312). Past these, Explorer's answer stays until the minute is over.
+pub(crate) const DRIFT_MAX: u32 = 3;
+pub(crate) const DRIFT_SPAN_MS: u64 = 60_000;
+
+/// One more correction at `now` against the minute `gate` (when it opened, how many corrections it holds): the new gate, and whether
+/// the correction may go ahead.
+pub(crate) fn drift_gate(gate: (u64, u32), now: u64) -> ((u64, u32), bool) {
+    let (start, n) = gate;
+    if n == 0 || now.saturating_sub(start) >= DRIFT_SPAN_MS {
+        ((now, 1), true)
+    } else if n < DRIFT_MAX {
+        ((start, n + 1), true)
+    } else {
+        (gate, false)
+    }
+}
+
+/// How long until the minute `gate` opened is over (at least 1 ms): when a held-back correction is looked at again.
+pub(crate) fn drift_wait(gate: (u64, u32), now: u64) -> u64 {
+    (gate.0 + DRIFT_SPAN_MS).saturating_sub(now).max(1)
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // the bars
 
@@ -207,6 +231,8 @@ pub(crate) struct BarCx {
     pub strip: Cell<R4>,
     /// The budget of placings this bar may still make in answer to `ABN_POSCHANGED` (see [`place_budget`]).
     pub placed: Cell<(u64, u32)>,
+    /// The minute's corrections this bar has made in answer to `ABN_POSCHANGED` (see [`drift_gate`]).
+    pub drift: Cell<(u64, u32)>,
 }
 
 impl BarCx {
@@ -387,6 +413,7 @@ unsafe fn create(mon: Mon, main: bool) -> Option<Rc<BarCx>> {
         appbar: Cell::new(false),
         strip: Cell::new((0, 0, 0, 0)),
         placed: Cell::new((0, 0)),
+        drift: Cell::new((0, 0)),
     });
     BARS.with_borrow_mut(|v| if main { v.insert(0, b.clone()) } else { v.push(b.clone()) });
     Some(b)
@@ -503,6 +530,7 @@ pub(crate) unsafe fn sync() {
     }
     rebuild_buttons();
     for b in all() {
+        b.drift.set((0, 0)); // other monitors are a new start: Explorer's answers to them may be corrected again
         place(b.hwnd);
     }
 }
@@ -706,6 +734,25 @@ mod tests {
         let (s, ok) = place_budget(span, 10_000 + PLACE_SPAN_MS);
         assert!(ok && s == (10_000 + PLACE_SPAN_MS, 1));
         assert!(place_budget((0, 0), 0).1, "the very first one always goes");
+    }
+
+    #[test]
+    fn a_work_area_fight_with_explorer_ends_after_three_corrections_a_minute() {
+        let mut gate = (0u64, 0u32);
+        // one correction a second, as the burst limit lets through: the fourth and on wait for the minute
+        let ok: Vec<bool> = (0..6u64).map(|i| {
+            let (g, ok) = drift_gate(gate, 5_000 + i * 1_000);
+            gate = g;
+            ok
+        }).collect();
+        assert_eq!(ok, [true, true, true, false, false, false]);
+        assert_eq!(gate, (5_000, DRIFT_MAX), "a refused one neither counts nor moves the minute");
+        assert_eq!(drift_wait(gate, 11_000), 54_000);
+        assert_eq!(drift_wait(gate, 70_000), 1, "already over: looked at again at once");
+        // the minute is over: a new one opens
+        let (g, ok) = drift_gate(gate, 5_000 + DRIFT_SPAN_MS);
+        assert!(ok && g == (5_000 + DRIFT_SPAN_MS, 1));
+        assert!(drift_gate((0, 0), 0).1, "the very first one always goes");
     }
 
     #[test]
