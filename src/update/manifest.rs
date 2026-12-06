@@ -24,6 +24,12 @@ pub(crate) fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
+/// This build's own version (`v0.8.0`): what the installer window shows, whatever version.txt says. Reading the installed one
+/// instead made an old WinRust.exe call itself new and hide the update it should offer (#311).
+pub(crate) const fn own_version() -> &'static str {
+    concat!("v", env!("CARGO_PKG_VERSION"))
+}
+
 /// `v0.5.4` -> [0, 5, 4]; compared lexicographically.
 pub(crate) fn ver(s: &str) -> Option<Vec<u64>> {
     s.strip_prefix('v')?.split('.').map(|p| p.parse().ok()).collect()
@@ -83,6 +89,15 @@ mod tests {
     const GOOD: &str = "winrust-manifest 1\nversion v0.5.4\n\
         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 topbar.exe\n\
         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 Task manager.exe\n";
+
+    #[test]
+    fn own_version_is_this_build_in_release_form() {
+        assert_eq!(own_version(), format!("v{}", env!("CARGO_PKG_VERSION")));
+        let v = ver(own_version()).expect("the build version reads like v1.2.3");
+        assert_eq!(v.len(), 3);
+        // an old copy compares a release against its own number: a newer release shows as newer
+        assert!(ver("v999.0.0") > Some(v));
+    }
 
     #[test]
     fn signed_manifest_is_read() {

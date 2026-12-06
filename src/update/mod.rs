@@ -8,7 +8,7 @@
 use crate::*;
 mod manifest;
 mod swap;
-use manifest::{is_not_found, sha256_hex, verify, ver};
+use manifest::{is_not_found, own_version, sha256_hex, verify, ver};
 pub(crate) use swap::swap_all; // also the installer's update of the terminal, which must not end the open windows
 
 /// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
@@ -145,7 +145,7 @@ pub(crate) fn autoupdate() -> Result<String, String> {
 /// (version.txt is this copy's own version), this copy replaces installed plugins that differ from the ones it carries,
 /// once per version (plugins.txt). A plugin updated by hand afterwards (`update`, a dev build) is left alone.
 fn from_self(work: &Path) -> Result<String, String> {
-    let own = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let own = own_version();
     let read = |f: &str| fs::read_to_string(home().join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
     let me = env::current_exe().ok().and_then(|p| p.canonicalize().ok());
     if read("version.txt") != own || read("plugins.txt") == own || me != self_exe().canonicalize().ok() {
@@ -191,7 +191,7 @@ fn from_self(work: &Path) -> Result<String, String> {
     }
     let msg = if done.is_empty() { String::new() } else { tf!("{own}: обновлено {}", "{own}: updated {}", ja: "{own}: {} を更新しました", pt: "{own}: atualizado {}", zh: "{own}：已更新 {}", done.join(", ")) };
     if errs.is_empty() {
-        let _ = fs::write(home().join("plugins.txt"), &own); // failed files are retried on the next run
+        let _ = fs::write(home().join("plugins.txt"), own); // failed files are retried on the next run
         Ok(msg)
     } else { Err(format!("{msg}; {}", errs.join("; "))) }
 }
@@ -199,16 +199,10 @@ fn from_self(work: &Path) -> Result<String, String> {
 /// A newer signed release than this one, found by the installer window (None until found, or when up to date).
 pub(crate) static NEWER: Mutex<Option<String>> = Mutex::new(None);
 
-/// This build's version, or the installed one when the auto-updater has put a newer one in (`v0.5.0`).
+/// This build's version (`v0.8.0`), not the installed one: see [`own_version`]. The updater itself still goes by version.txt
+/// (`check`), so an old copy offered the newer release that is already installed reports it up to date.
 pub(crate) fn current() -> &'static str {
-    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    V.get_or_init(|| {
-        let own = format!("v{}", env!("CARGO_PKG_VERSION"));
-        match fs::read_to_string(home().join("version.txt")).map(|s| s.trim().to_string()) {
-            Ok(inst) if ver(&inst) > ver(&own) => inst,
-            _ => own,
-        }
-    })
+    own_version()
 }
 
 /// Asks GitHub for the latest signed manifest (only to compare versions, nothing is installed); remembers a newer one in `NEWER`.
@@ -245,7 +239,7 @@ fn check(work: &Path) -> Result<String, String> {
     let recorded = fs::read_to_string(&vfile).ok().and_then(|s| ver(s.trim()));
     // The running build counts too: before the first update there is no version.txt, and an older signed release must not
     // replace a newer fresh install.
-    if let Some(floor) = recorded.clone().max(ver(&format!("v{}", env!("CARGO_PKG_VERSION"))))
+    if let Some(floor) = recorded.clone().max(ver(own_version()))
         && new_v < floor
     {
         return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", m.version));

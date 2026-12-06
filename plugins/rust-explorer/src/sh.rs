@@ -82,6 +82,24 @@ pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
     }
 }
 
+/// Pastes shell items that have no file paths into `to`: files copied in Explorer from inside a .zip or from a phone put only the
+/// shell's item list on the clipboard, no file names (#160). They are copied by the shell straight from the clipboard's data object;
+/// a "cut" of them pastes as a copy, as in Explorer. Ok(false) = no shell items there (plain text, nothing): nothing is done.
+pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<bool> {
+    unsafe {
+        let o = OleGetClipboard()?;
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Shell IDList Array")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        if o.QueryGetData(&fmt) != S_OK { return Ok(false); }
+        let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        fo.SetOwnerWindow(HWND(h))?;
+        fo.SetOperationFlags(FOF_RENAMEONCOLLISION)?;
+        let dest: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(to).as_ptr()), None)?;
+        fo.CopyItems(&o, &dest)?;
+        fo.PerformOperations()?;
+        Ok(true)
+    }
+}
+
 pub fn clip_clear() { unsafe { let _ = OleSetClipboard(None); } }
 
 struct Pidls(Vec<*mut ITEMIDLIST>);

@@ -144,7 +144,7 @@ pub fn append(path: &Path, text: &str, max: u64) {
 }
 
 /// Local time as `2026-11-28 15:03:22`.
-fn local_stamp() -> String {
+pub(crate) fn local_stamp() -> String {
     use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
     let mut t = SYSTEMTIME { wYear: 0, wMonth: 0, wDayOfWeek: 0, wDay: 0, wHour: 0, wMinute: 0, wSecond: 0, wMilliseconds: 0 };
     // SAFETY: fills the struct it is given.

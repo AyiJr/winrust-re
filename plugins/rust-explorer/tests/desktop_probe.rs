@@ -579,3 +579,59 @@ fn places_off_every_monitor_or_on_one_cell_or_garbled_are_homed_on_free_cells() 
 }
 
 fn cell_of(areas: &[R4], m: usize, c: i32, r: i32, cx: i32, cy: i32) -> (i32, i32) { (areas[m].0 + c * cx, areas[m].1 + r * cy) }
+
+// ---------- hiding the icons from the desktop's own menu ----------
+
+/// Picks the row `id` of the desktop's own menu (a right click with no bar): opens it, finds the row and clicks it as the menu's own
+/// messages do (MN_BUTTONDOWN / MN_BUTTONUP take the row's position).
+fn pick_own_menu(c: &Ctx, id: u32) {
+    unsafe {
+        PostMessageW(c.d, WM_CONTEXTMENU, c.d as usize, -1);
+        let mut menu: HWND = null_mut();
+        assert!(wait_for(Duration::from_secs(5), || { menu = FindWindowW(wide("#32768").as_ptr(), null()); !menu.is_null() && IsWindowVisible(menu) != 0 }), "the desktop's menu did not open");
+        let m = SendMessageW(menu, 0x01E1, 0, 0) as HMENU; // MN_GETHMENU
+        let pos = (0..GetMenuItemCount(m)).find(|&i| GetMenuItemID(m, i) == id).unwrap_or_else(|| panic!("the desktop's menu has no row {id}"));
+        PostMessageW(menu, 0x01ED, pos as usize, 0); // MN_BUTTONDOWN
+        PostMessageW(menu, 0x01EF, pos as usize, 0); // MN_BUTTONUP
+        assert!(wait_for(Duration::from_secs(3), || IsWindowVisible(menu) == 0), "the menu stayed open");
+    }
+}
+
+/// A mark on row `i` that the desktop never sets itself (LVIS_CUT): a reload builds the rows anew and drops it.
+fn mark(c: &Ctx, i: usize) {
+    let mut it = [0u32; 22]; // LVITEMW
+    (it[3], it[4]) = (4, 4); // state, stateMask
+    let _: [u32; 22] = c.ask(0x102B, i, Some(it)); // LVM_SETITEMSTATE
+}
+
+fn marked(c: &Ctx, i: usize) -> bool { (unsafe { SendMessageW(c.list, 0x102C, i, 4) } & 4) != 0 } // LVM_GETITEMSTATE
+
+#[test]
+#[ignore]
+fn hiding_and_showing_the_icons_from_the_own_menu_keeps_the_list_as_it_is() {
+    let s = scratch_of("hide");
+    let desk = s.join("Desk");
+    files_in(&desk, 4);
+    let (exe, sc2) = (probe_exe(), s.clone());
+    session(&exe, "hide", &s, &desk, move |c| {
+        let n = 5; // and the Recycle Bin
+        c.settled(n);
+        let hidden_file = sc2.join(r"Roaming\WinRust\desktop-icons-hidden.txt");
+        assert!(unsafe { IsWindowVisible(c.list) } != 0, "the icons start shown");
+        mark(c, 2);
+        assert!(marked(c, 2), "the probe's mark did not take");
+        pick_own_menu(c, 7); // Hide desktop icons
+        assert!(wait_for(Duration::from_secs(3), || unsafe { IsWindowVisible(c.list) } == 0), "the icons were not hidden");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(hidden_file.is_file(), "hiding is not remembered");
+        assert_eq!(c.count(), n);
+        assert!(marked(c, 2), "hiding the icons listed the folder again (#267)");
+        pick_own_menu(c, 7); // Show desktop icons
+        assert!(wait_for(Duration::from_secs(3), || unsafe { IsWindowVisible(c.list) } != 0), "the icons did not come back");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!hidden_file.exists(), "showing is not remembered");
+        assert_eq!(c.count(), n);
+        assert!(marked(c, 2), "showing the icons listed the folder again, they came back only after it (#267)");
+    });
+    let _ = std::fs::remove_dir_all(&s);
+}
