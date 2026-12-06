@@ -353,6 +353,20 @@ impl StartPanel {
             let sub = folders.get(&key_of(a).to_lowercase()).map_or_else(|| kind.to_string(), |f| tf!("В папке «{}»", "In {}", ja: "{} 内", pt: "Em {}", zh: "在 {} 中", f));
             v.push(cand(Kind::App, &a.name, String::new(), 0, Thing::new(sub, Do::App(a.clone()))));
         }
+        // the classic panels Windows' own search finds (#307), by their names in every language and their file; one the list has
+        // already (pinned, or a shortcut of the same name) is not there twice. The made-up machine has none.
+        if !self.fixed {
+            let panel = t!("Панель управления", "Control Panel", ja: "コントロール パネル", pt: "Painel de Controle", zh: "控制面板");
+            for a in apps::panels() {
+                if self.base.iter().any(|b| b.path == a.path || b.name.eq_ignore_ascii_case(&a.name)) {
+                    continue;
+                }
+                let path = String::from_utf16_lossy(&a.path[..a.path.iter().position(|&c| c == 0).unwrap_or(a.path.len())]).to_lowercase();
+                let kw = apps::CLASSIC.iter().find(|c| path.ends_with(&format!(r"\{}", c.5))).map_or_else(String::new, |c| format!("{} {} {} {} {} {}", c.0, c.1, c.2, c.3, c.4, c.5));
+                let name = a.name.clone();
+                v.push(cand(Kind::App, &name, kw, 0, Thing::new(panel, Do::App(a))));
+            }
+        }
         // the files opened last, then what the search service has answered for this very query
         let mut seen = std::collections::HashSet::new();
         for r in &self.recent {
