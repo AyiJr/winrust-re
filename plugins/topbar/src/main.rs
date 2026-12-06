@@ -844,6 +844,9 @@ fn run() {
             windows_sys::Win32::UI::Accessibility::SetWinEventHook(a, b, null_mut(), Some(win_event), 0, 0, 2);
         }
         thread::spawn(|| {
+            // every key in the system waits for this thread: a game using all cores must not delay it (#308)
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
             let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
             // Windows silently drops a low-level hook that once answers too slowly (busy boot), leaving Win+R, Start and
             // Alt+Tab dead with no explorer to fall back on: set it again now and then. Callbacks run only inside
