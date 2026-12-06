@@ -231,8 +231,13 @@ fn run(uri: &str) {
         }
         st.1 != 0 // the Explorer of this process's launches (this one's or an earlier one's): it ends with the last
     };
-    // through explorer.exe: the page opens with the user's normal token even when this process is elevated
-    for _ in 0..2 {
+    // through explorer.exe: the page opens with the user's normal token even when this process is elevated. An Explorer that never
+    // became the shell takes the address for a folder and shows a stray file window (#328): then nothing is run, and the log says why
+    let shell = explorer_shell();
+    if !shell {
+        note(&format!("{uri}: Explorer did not become the shell, Windows Settings cannot open this page now"));
+    }
+    for _ in 0..if shell { 2 } else { 0 } {
         let _ = Command::new(proc::system_explorer()).arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
         sleep(Duration::from_secs(1));
@@ -285,6 +290,11 @@ fn run(uri: &str) {
         unsafe { windows_sys::Win32::Foundation::CloseHandle(st.1 as _) };
         st.1 = 0;
     }
+}
+
+/// A line in `%LOCALAPPDATA%\WinRust\settings.log`: why a Windows Settings page did not open.
+fn note(text: &str) {
+    crate::crash::append(&crate::local_file("settings.log"), &format!("[{}] {text}\r\n", crate::crash::local_stamp()), crate::crash::MAX_BYTES);
 }
 
 /// The rust-settings page that stands for an exact `ms-settings:` address (a bare `ms-settings:` is Win+I: the first page).
