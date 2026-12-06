@@ -191,9 +191,15 @@ pub(crate) fn db_uninstall() -> Result<(), String> {
 
 /// Installing = removing: purge.exe --apply deletes the bundled apps and telemetry tasks FOR GOOD. Uninstalling only deletes
 /// purge.exe itself; there is nothing to put back. OneDrive and Edge are not part of it (`purge.exe --apply --onedrive --edge`).
+/// Windows refuses to remove some apps on some builds (#296): that is a warning, not a failed install. What went is gone either way, a
+/// rollback would only take purge.exe away again, and purge.exe stays to be run once more.
 pub(crate) fn pu_install() -> Result<(), String> {
     tool_install("purge.exe", &pu_dir(), None)?;
-    out(&pu_dir().join("purge.exe").display().to_string(), &["--apply"]).map(|_| ())
+    soft(
+        t!("не все приложения удалось удалить, часть осталась", "some apps could not be removed and stayed", ja: "一部のアプリを削除できず、残っています", pt: "alguns apps não puderam ser removidos e permaneceram", zh: "部分应用未能移除，仍保留在系统中"),
+        out(&pu_dir().join("purge.exe").display().to_string(), &["--apply"]).map(|_| ()),
+    );
+    Ok(())
 }
 
 pub(crate) fn pu_uninstall() -> Result<(), String> {
