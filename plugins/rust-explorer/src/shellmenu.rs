@@ -726,8 +726,8 @@ pub(crate) fn copy_paths_text(h: *mut c_void, paths: &[PathBuf]) {
 /// desktop do.
 pub(crate) fn terminal(dir: &Path) {
     use std::{os::windows::process::CommandExt, process::Command};
-    if let Some(exe) = crate::tool("rs-term")
-        && Command::new(exe).arg("-d").arg(dir).spawn().is_ok()
+    if let Some(exe) = winrust_common::terminal::exe()
+        && Command::new(&exe).args(winrust_common::terminal::args(&exe, Some(dir))).spawn().is_ok()
     {
         return;
     }

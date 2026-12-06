@@ -286,9 +286,9 @@ pub(crate) unsafe fn open_purge() {
     }
 }
 
-/// WinRust's terminal, once the installer has put it in Program Files: the menus offer it only then.
+/// WinRust's terminal, once the installer has put it in Program Files: the menus offer it only then (`winrust_common::terminal`).
 pub(crate) fn terminal_exe() -> Option<PathBuf> {
-    winrust_common::installed(r"rs-term\rs-term.exe")
+    winrust_common::terminal::exe()
 }
 
 /// WinRust Disk, or the copy still installed under its old name until the next update moves it (`winrust_common::disk`).
@@ -300,7 +300,7 @@ pub(crate) fn disk_exe() -> Option<PathBuf> {
 /// nothing is started rather than a terminal with the bar's admin rights.
 pub(crate) fn open_terminal(dir: Option<&std::path::Path>) {
     let Some(exe) = terminal_exe() else { return };
-    let args = dir.map(|d| vec!["-d".to_string(), d.display().to_string()]).unwrap_or_default();
+    let args = winrust_common::terminal::args(&exe, dir);
     let _ = winrust_common::proc::spawn_as_user(&exe, &args);
 }
 

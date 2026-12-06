@@ -7,9 +7,10 @@ mod journal;
 mod search;
 mod session;
 mod taskmgr;
+mod terminal;
 mod tools;
 mod topbar;
-pub(crate) use {disk_move::*, explorer::*, journal::*, search::*, session::*, taskmgr::*, tools::*, topbar::*};
+pub(crate) use {disk_move::*, explorer::*, journal::*, search::*, session::*, taskmgr::*, terminal::*, tools::*, topbar::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)

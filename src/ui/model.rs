@@ -366,7 +366,7 @@ mod tests {
         let m = Model::new(mods(&[]));
         let (n, mb) = m.selected();
         assert_eq!(n, 7, "topbar, search, taskmgr, winrust-disk, photoview, settings, the terminal: the shell and the hotkeys ride on others");
-        assert!((mb - (2.4 + 1.8 + 2.6 + 1.6 + 1.1 + 2.9 + 1.3)).abs() < 0.01, "{mb}");
+        assert!((mb - (2.4 + 1.8 + 2.6 + 1.6 + 1.1 + 2.9 + 362.0)).abs() < 0.01, "{mb}");
     }
 
     #[test]

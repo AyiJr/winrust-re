@@ -219,7 +219,7 @@ pub fn launcher_all() -> Vec<App> {
     launcher_order(all(), |a| ranks.as_ref().and_then(|m| m.get(&a.path)).copied().unwrap_or(REST))
 }
 
-const OURS: [&str; 6] = ["rust-explorer.exe", "rtaskmgr-win32.exe", "rust-settings.exe", "rs-term.exe", "photoview.exe", "winrust-disk.exe"]; // by exe, the order they are listed in
+const OURS: [&str; 7] = ["rust-explorer.exe", "rtaskmgr-win32.exe", "rust-settings.exe", "warp-oss.exe", "rs-term.exe", "photoview.exe", "winrust-disk.exe"]; // by exe, the order they are listed in
 const BROWSER_RANK: u8 = 10;
 const GLYPH_RANK: u8 = 20;
 const REST: u8 = 30;
@@ -236,7 +236,7 @@ fn launcher_order(mut list: Vec<App>, rank: impl Fn(&App) -> u8) -> Vec<App> {
     list
 }
 
-/// 0..=5 one of ours (in the order of [`OURS`]), 20 a built-in app with a design glyph, 30 any other. A shortcut that only runs a
+/// 0..=6 one of ours (in the order of [`OURS`]), 20 a built-in app with a design glyph, 30 any other. A shortcut that only runs a
 /// shell (the Visual Studio and Node.js prompts all target cmd.exe or PowerShell) wears the terminal glyph but is not a built-in app.
 fn rank_of(exe: &str, glyph: bool) -> u8 {
     const SHELLS: [&str; 3] = ["cmd.exe", "powershell.exe", "pwsh.exe"];
@@ -1132,7 +1132,8 @@ const G_GEAR: &str = ui::icons::GEAR;
 const BUILTIN: &[(&str, &str)] = &[
     // ours
     ("rust-settings.exe", G_GEAR),
-    ("rs-term.exe", G_TERMINAL), // the terminal's exe; its crate is rust-term
+    ("warp-oss.exe", G_TERMINAL), // WinRust Terminal, the Warp-based one the installer downloads
+    ("rs-term.exe", G_TERMINAL), // the old built-in terminal's exe; its crate is rust-term
     ("photoview.exe", G_PHOTOS),
     ("winrust-disk.exe", G_DISK),
     ("wiztree.exe", G_DISK), // the name before v0.5.10: shortcuts and pins made then still point at it
@@ -1276,7 +1277,7 @@ mod tests {
         assert_eq!(some.len(), CLASSIC.len() - 1);
         // an app of the same name (a shortcut in the Start menu) is not listed twice, whatever its case
         let named = all[0].0.to_uppercase();
-        assert!(!classic_panels(&[named.clone()], sys, |_| true).iter().any(|(n, _)| n.eq_ignore_ascii_case(&named)));
+        assert!(!classic_panels(std::slice::from_ref(&named), sys, |_| true).iter().any(|(n, _)| n.eq_ignore_ascii_case(&named)));
         // every name is there in every language
         assert!(CLASSIC.iter().all(|c| [c.0, c.1, c.2, c.3, c.4].iter().all(|n| !n.is_empty())));
     }
@@ -1586,7 +1587,8 @@ mod tests {
         assert_eq!(pick_browser(None, &e(&["firefox.exe", "msedge.exe"])), Some(1), "Edge comes before Firefox in the list");
         assert_eq!(pick_browser(Some(""), &e(&["notepad.exe", "7zfm.exe"])), None, "none installed: nothing goes up");
         assert_eq!(rank_of("rust-settings.exe", true), 2);
-        assert_eq!(rank_of("winrust-disk.exe", true), 5);
+        assert_eq!(rank_of("warp-oss.exe", true), 3, "WinRust Terminal, where the old terminal was");
+        assert_eq!(rank_of("winrust-disk.exe", true), 6);
         assert_eq!(rank_of("x.exe", true), GLYPH_RANK);
         assert_eq!(rank_of("powershell.exe", true), REST, "a prompt shortcut is not a built-in app");
         assert_eq!(rank_of("wt.exe", true), GLYPH_RANK);

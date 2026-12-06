@@ -351,7 +351,8 @@ impl Content for StartPanel {
             n if (R_TERM..KID).contains(&n) => {
                 if let (Some(term), Some(dir)) = (self.term.clone(), self.recent.get((n - R_TERM) as usize).map(|r| r.path.clone())) {
                     cx.close_then(move || {
-                        let _ = std::process::Command::new(term).arg("-d").arg(dir).spawn();
+                        let args = winrust_common::terminal::args(&term, Some(std::path::Path::new(&dir)));
+                        let _ = std::process::Command::new(term).args(args).spawn();
                     });
                 }
             }

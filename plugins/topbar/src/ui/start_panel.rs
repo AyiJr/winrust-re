@@ -315,7 +315,7 @@ pub struct StartPanel {
     desks: Vec<Desk>,
     can_add_desk: bool,
     on_desk: Rc<dyn Fn(DeskPick)>,
-    /// `rs-term.exe`, when it is installed: a recent folder can be opened in it.
+    /// WinRust's terminal, when it is installed: a recent folder can be opened in it.
     term: Option<std::path::PathBuf>,
     /// Whether an app's menu offers "Uninstall", and for what kind of app: the machine's answer, or none (the made-up data).
     removal: fn(&App) -> Option<Removal>,
@@ -524,7 +524,7 @@ impl StartPanel {
     pub fn new(side: Side, bar: f32, desks: Vec<Desk>, can_add_desk: bool, on_desk: impl Fn(DeskPick) + 'static) -> Self {
         let data = Data { tabs: Tabs::load(), apps: None, recent: apps::recent(60), user: apps::user(), desks, can_add_desk, on_desk: Rc::new(on_desk) };
         let mut p = Self::with_data(data, side, bar);
-        p.term = winrust_common::installed(r"rs-term\rs-term.exe");
+        p.term = winrust_common::terminal::exe();
         p.claude = results::has_claude(|key| winrust_common::reg::exists(key, None), &p.base);
         p.removal = crate::uninstall::removal;
         (p.bar_pinned, p.bar_pin) = (crate::pins::launcher_pinned, crate::pins::launcher_toggle);

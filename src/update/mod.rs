@@ -8,7 +8,8 @@
 use crate::*;
 mod manifest;
 mod swap;
-use manifest::{is_not_found, own_version, sha256_hex, verify, ver};
+pub(crate) use manifest::{is_not_found, sha256_hex, ver}; // also the terminal's download (install/terminal.rs)
+use manifest::{own_version, verify};
 pub(crate) use swap::swap_all; // also the installer's update of the terminal, which must not end the open windows
 
 /// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
@@ -126,7 +127,8 @@ pub(crate) fn autoupdate() -> Result<String, String> {
     let r = check(&work);
     let own = from_self(&work);
     let _ = fs::remove_dir_all(&work);
-    for r in [&r, &own] {
+    let term = term_refresh(); // its own release, in its own repository (install/terminal.rs)
+    for r in [&r, &own, &term] {
         match r {
             Ok(m) if m.is_empty() => {}
             Ok(m) => log(&format!("autoupdate: {m}")),

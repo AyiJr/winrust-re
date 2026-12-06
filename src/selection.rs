@@ -4,11 +4,12 @@ pub(crate) const RUST_EXPLORER: &str = "rust-explorer";
 
 /// The plugin a command-line name stands for: the disk map was called `wiztree` before it became `winrust-disk`, and scripts and
 /// habits that still say `plugin-launcher update wiztree` keep working. The terminal's crate (and folder in plugins\) is `rust-term`
-/// while its exe and plugin are `rs-term`: both names find it. Any other name is returned as it is.
+/// while its exe and plugin are `rs-term`: both names find it, and so do `winrust-terminal` and `terminal`, the names of the Warp-based
+/// terminal the plugin installs now. Any other name is returned as it is.
 pub(crate) fn canonical_name(n: &str) -> &str {
     if n.eq_ignore_ascii_case(winrust_common::disk::OLD_NAME) {
         winrust_common::disk::NAME
-    } else if n.eq_ignore_ascii_case("rust-term") {
+    } else if ["rust-term", winrust_common::terminal::DIR, "terminal"].iter().any(|a| n.eq_ignore_ascii_case(a)) {
         "rs-term"
     } else { n }
 }
@@ -66,6 +67,8 @@ mod tests {
     fn the_terminal_answers_to_its_crate_name_too() {
         assert_eq!(canonical_name("rust-term"), "rs-term");
         assert_eq!(canonical_name("rs-term"), "rs-term");
+        assert_eq!(canonical_name("winrust-terminal"), "rs-term");
+        assert_eq!(canonical_name("Terminal"), "rs-term");
     }
 
     #[test]

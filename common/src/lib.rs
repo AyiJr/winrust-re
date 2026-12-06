@@ -29,6 +29,7 @@ pub mod settings;
 pub mod steam;
 pub mod style;
 pub mod svc;
+pub mod terminal;
 pub mod uninstall;
 
 /// Console programs print the UI language, and Rust writes UTF-8: a console decodes those bytes with its output code page,

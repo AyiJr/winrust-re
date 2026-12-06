@@ -287,23 +287,23 @@ pub static ROWS: [Row; 12] = [
     },
     Row {
         id: "term",
-        name: "rs-term",
+        name: "winrust-terminal", // shown; the plugin behind it is still called rs-term (`selection::canonical_name`)
         group: 1,
         key: "Ctrl Alt T",
         title: "Terminal",
-        short: ["Tabs, split panes, PowerShell, cmd and WSL", "Вкладки, панели, PowerShell, cmd и WSL", "タブ、分割ペイン、PowerShell、cmd、WSL", "Abas, painéis divididos, PowerShell, cmd e WSL", "标签页、分屏、PowerShell、cmd 和 WSL"],
+        short: ["Warp's terminal: blocks, completions, palette", "Терминал Warp: блоки, подсказки, палитра", "Warp のターミナル: ブロック、補完、パレット", "O terminal do Warp: blocos, sugestões, paleta", "Warp 终端：命令块、补全、命令面板"],
         long: [
-            "A GPU-light terminal with tabs and split panes, profiles for PowerShell, cmd and WSL, smart completions and a command palette.",
-            "Лёгкий терминал с вкладками и разделением, профилями PowerShell, cmd и WSL, умными подсказками и палитрой команд.",
-            "タブと分割ペイン、PowerShell・cmd・WSL のプロファイル、スマートな補完、コマンド パレットを備えた軽量ターミナル。",
-            "Um terminal leve com abas e painéis divididos, perfis para PowerShell, cmd e WSL, sugestões inteligentes e uma paleta de comandos.",
-            "轻量的终端，支持标签页和分屏，提供 PowerShell、cmd 和 WSL 配置文件、智能补全以及命令面板。",
+            "Warp's terminal without the account and the cloud: every command and its output as a block, an input editor with completions for hundreds of commands, the command palette, workflows, tabs and split panes. Downloaded from its own repository when installed.",
+            "Терминал Warp без аккаунта и облака: каждая команда с выводом — отдельный блок, редактор ввода с подсказками для сотен команд, палитра команд, workflows, вкладки и сплиты. Скачивается из своего репозитория при установке.",
+            "アカウントとクラウドを除いた Warp のターミナル: コマンドと出力をひとつのブロックに、数百のコマンドに対応した補完付きの入力エディター、コマンド パレット、ワークフロー、タブと分割ペイン。インストール時に専用のリポジトリからダウンロードされます。",
+            "O terminal do Warp sem a conta e a nuvem: cada comando e sua saída num bloco, um editor de entrada com sugestões para centenas de comandos, a paleta de comandos, workflows, abas e painéis divididos. Baixado do próprio repositório na instalação.",
+            "去掉账户和云端的 Warp 终端：每条命令连同输出是一个块，输入编辑器为数百条命令提供补全，还有命令面板、工作流、标签页和分屏。安装时从它自己的仓库下载。",
         ],
         icon: "M4 5h16v14H4zM7.5 10l3 2.5-3 2.5M13 15h4",
         tile: Tile::Gradient(0x334155, 0x0f172a),
         shot: Shot::Term,
-        size_mb: 1.3, // the exe as it is built, not the mockup's figure: the row can be installed now and the sum is shown
-        ram: "14 MB",
+        size_mb: 362.0, // unpacked in Program Files (v0.1.0); the download is a 148 MB zip
+        ram: "~200 MB", // shortcut: Warp's usual figure, not measured on WinRust Terminal yet
         replaces: Some(["Windows Terminal", "Windows Terminal", "Windows Terminal", "Windows Terminal", "Windows Terminal"]),
         new: true,
         source: Source::Plugin("rs-term"),

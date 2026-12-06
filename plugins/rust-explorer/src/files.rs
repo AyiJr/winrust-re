@@ -5,7 +5,7 @@ use super::*;
 
 pub(crate) const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<String>> (the error, if any)
 
-/// Our own tools installed by the launcher (photoview, winrust-disk, rs-term): the exe in Program Files, None when not installed.
+/// Our own tools installed by the launcher (photoview, winrust-disk; the terminal is `winrust_common::terminal`): the exe in Program Files, None when not installed.
 pub(crate) fn tool(name: &str) -> Option<PathBuf> {
     let pf = PathBuf::from(env::var_os("ProgramFiles")?);
     // the disk map: a copy installed under its old name (wiztree) stays in use until the next update moves it

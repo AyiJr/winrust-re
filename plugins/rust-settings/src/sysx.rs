@@ -749,7 +749,7 @@ pub fn own_default(k: DefKind) -> String {
         DefKind::Files => if pf.join(r"rust-explorer\rust-explorer.exe").is_file() { "WinRust Explorer" } else { "Windows Explorer" }.into(),
         _ => {
             let wt = std::env::var_os("LOCALAPPDATA").map(|b| std::path::PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe")).is_some_and(|p| p.is_file());
-            if pf.join(r"rs-term\rs-term.exe").is_file() { "WinRust Terminal" } else if wt { "Windows Terminal" } else { "PowerShell" }.into()
+            if winrust_common::terminal::exe_in(&pf).is_some() { "WinRust Terminal" } else if wt { "Windows Terminal" } else { "PowerShell" }.into()
         }
     }
 }
