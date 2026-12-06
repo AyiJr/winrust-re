@@ -44,12 +44,17 @@ pub(crate) fn new_entry_named(dir: &Path, base: &str, folder: bool) -> Option<St
     made.ok().and_then(|()| path.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
-/// Pastes what is on the system clipboard (files copied or cut here or in any other file manager).
+/// Pastes what is on the system clipboard (files copied or cut here or in any other file manager, or items with no file path that
+/// Explorer copied out of a .zip or a phone).
 /// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
 /// same drive (a rename), shell items, and folders that need elevation go through the shell.
 pub(crate) fn paste(h: HWND, dir: &PathBuf) {
     if zipx::split_zip(dir).is_some() { return; } // an archive is read-only here
-    let Some((paths, cut)) = sh::clip_get() else { return };
+    let Some((paths, cut)) = sh::clip_get() else {
+        // no file paths: shell items (copied in Explorer from a .zip or a phone) are copied by the shell, anything else is ignored
+        let _ = sh::paste_items(h, dir);
+        return;
+    };
     let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
     if fast && !jobs::busy() {
         // the clipboard is emptied when the move has arrived (cut_finished, from WM_JOB), not before: a failed or cancelled move keeps its cut
