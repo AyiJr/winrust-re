@@ -278,10 +278,13 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     // it sees a key between down and up (so no Start), and the synthetic up still clears the Win key for
                     // everything else (our own hook skips it: injected). A Win+key chord never reaches here: the key down
                     // clears WIN_ALONE before the release.
-                    keys(&[0xE8]);
-                    key_up(k.vkCode as u16);
+                    let sent = win_release(k.vkCode as u16);
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_START, 0, 0);
-                    return 1;
+                    if sent {
+                        return 1;
+                    }
+                    // not sent (an elevated window in front, the secure desktop): the real release must get through,
+                    // or Win stays held for everything typed after it (#308)
                 }
             } else if down {
                 WIN_ALONE.store(false, Relaxed); // Win+something else: a shortcut, not a Start press

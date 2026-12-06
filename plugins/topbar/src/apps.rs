@@ -76,6 +76,10 @@ pub fn load() {
     // Steam's games are entries of their own, from the library (not from the Start menu's .url files); one that has an entry
     // already (a shortcut into its folder) is left out. No Steam: nothing but one registry lookup.
     add_games(&mut v, &mut targets, &steam_games());
+    // the classic panels: found by search, not listed among the apps
+    let sys32 = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32");
+    let names: Vec<String> = v.iter().map(|a| a.0.clone()).collect();
+    *PANELS.lock().unwrap() = classic_panels(&names, &sys32.to_string_lossy(), |p| std::path::Path::new(p).is_file()).into_iter().map(|(n, p)| (n, wide(&p))).collect();
     // where each app stands in "All apps" is settled before the list is published, so the first open is already in order
     *RANKS.lock().unwrap() = Some(rank_all(&v, &targets));
     *APPS.lock().unwrap() = v;
@@ -88,6 +92,33 @@ pub fn load() {
         icon(&app.path);
     }
     avatar();
+}
+
+/// The classic panels Windows' own search finds and neither the Start menu's shortcuts nor the Apps folder have (#307): the name
+/// in the five languages (ru, en, ja, pt, zh) and the file in System32.
+pub const CLASSIC: [(&str, &str, &str, &str, &str, &str); 5] = [
+    ("Программы и компоненты", "Programs and Features", "プログラムと機能", "Programas e Recursos", "程序和功能", "appwiz.cpl"),
+    ("Диспетчер устройств", "Device Manager", "デバイス マネージャー", "Gerenciador de Dispositivos", "设备管理器", "devmgmt.msc"),
+    ("Управление дисками", "Disk Management", "ディスクの管理", "Gerenciamento de Disco", "磁盘管理", "diskmgmt.msc"),
+    ("Сетевые подключения", "Network Connections", "ネットワーク接続", "Conexões de Rede", "网络连接", "ncpa.cpl"),
+    ("Свойства системы", "System Properties", "システムのプロパティ", "Propriedades do Sistema", "系统属性", "sysdm.cpl"),
+];
+
+static PANELS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // the classic panels this machine has, set by `load`
+
+/// The classic panels as (name in the user's language, full path): those whose file is in `sys32` (`exists`), and not one whose
+/// name an app of the list already has (a shortcut of the same name would be the same thing twice).
+fn classic_panels(names: &[String], sys32: &str, exists: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    CLASSIC
+        .iter()
+        .map(|&(ru, en, ja, pt, zh, file)| (t!(ru, en, ja: ja, pt: pt, zh: zh).to_string(), format!(r"{sys32}\{file}")))
+        .filter(|(name, path)| exists(path) && !names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        .collect()
+}
+
+/// The classic panels search finds besides the apps (none in the made-up machine of the previews: only `load` sets them).
+pub fn panels() -> Vec<App> {
+    PANELS.lock().unwrap().iter().map(|a| App { name: a.0.clone(), path: a.1.clone() }).collect()
 }
 
 /// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists).
@@ -161,8 +192,9 @@ pub fn search(q: &str) -> Vec<App> {
         return Vec::new();
     }
     let fq = flip_layout(&q);
-    let apps = APPS.lock().unwrap();
-    let mut v: Vec<(u8, u32, usize)> = apps
+    let (apps, panels) = (APPS.lock().unwrap(), PANELS.lock().unwrap());
+    let all: Vec<&(String, Vec<u16>)> = apps.iter().chain(panels.iter()).collect(); // the classic panels after the apps (#307)
+    let mut v: Vec<(u8, u32, usize)> = all
         .iter()
         .enumerate()
         .filter_map(|(i, a)| {
@@ -172,7 +204,7 @@ pub fn search(q: &str) -> Vec<App> {
         })
         .collect();
     v.sort_unstable(); // the list is sorted by name, so the index breaks the last tie
-    v.into_iter().map(|x| App { name: apps[x.2].0.clone(), path: apps[x.2].1.clone() }).collect()
+    v.into_iter().map(|x| App { name: all[x.2].0.clone(), path: all[x.2].1.clone() }).collect()
 }
 
 /// Every app, A to Z.
@@ -1232,6 +1264,22 @@ pub fn add_demo_builtins() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_the_classic_panels_the_machine_has_once() {
+        let sys = r"C:\Windows\System32";
+        let all = classic_panels(&[], sys, |_| true);
+        assert_eq!(all.len(), CLASSIC.len());
+        assert!(all.iter().any(|(_, p)| p == r"C:\Windows\System32\devmgmt.msc"));
+        // a missing file (a trimmed Windows) is left out
+        let some = classic_panels(&[], sys, |p| !p.ends_with("diskmgmt.msc"));
+        assert_eq!(some.len(), CLASSIC.len() - 1);
+        // an app of the same name (a shortcut in the Start menu) is not listed twice, whatever its case
+        let named = all[0].0.to_uppercase();
+        assert!(!classic_panels(&[named.clone()], sys, |_| true).iter().any(|(n, _)| n.eq_ignore_ascii_case(&named)));
+        // every name is there in every language
+        assert!(CLASSIC.iter().all(|c| [c.0, c.1, c.2, c.3, c.4].iter().all(|n| !n.is_empty())));
+    }
 
     #[test]
     fn built_in_apps_are_matched_by_id_or_exe_not_by_name() {

@@ -144,8 +144,8 @@ fn wait(n: u32, mut done: impl FnMut() -> bool) {
 
 /// Marks this session's autostart as done, the way Explorer did itself on older builds: an Explorer started as the shell
 /// runs the Run keys and the Startup folder again otherwise (a second Chrome window each time Settings opened). The keys
-/// are volatile: they go with the session.
-fn mark_autostart_done() {
+/// are volatile: they go with the session. Also used by the bar's "Close the bar", which starts Explorer as the shell.
+pub fn mark_autostart_done() {
     use windows_sys::Win32::System::{Registry::*, RemoteDesktop::ProcessIdToSessionId};
     let mut sid = 0u32;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut sid) };

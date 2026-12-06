@@ -169,10 +169,20 @@ pub(crate) unsafe fn read_wifi() {
     }
     WIFI.set(q);
     // Windows' own verdict (the same one its tray icon shows): a connection without internet is not "online"
-    use windows_sys::Win32::{NetworkManagement::IpHelper::GetNetworkConnectivityHint, Networking::WinSock::{NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityLevelHintConstrainedInternetAccess, NetworkConnectivityLevelHintInternetAccess}};
+    use windows_sys::Win32::Networking::WinSock::{NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityLevelHintConstrainedInternetAccess, NetworkConnectivityLevelHintInternetAccess};
+    type Hint = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> u32;
+    // looked up at run time: it came with Windows 10 2004, and a static import kept the whole bar from starting before (#318)
+    static HINT: std::sync::OnceLock<Option<Hint>> = std::sync::OnceLock::new();
+    let get = *HINT.get_or_init(|| {
+        let lib = LoadLibraryW(wide("iphlpapi.dll").as_ptr());
+        if lib.is_null() {
+            return None;
+        }
+        GetProcAddress(lib, c"GetNetworkConnectivityHint".as_ptr().cast()).map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Hint>(f))
+    });
     let mut hint: NL_NETWORK_CONNECTIVITY_HINT = zeroed();
-    // a failed call (old Windows) counts as online: never show "no internet" on a guess
-    INET.set(GetNetworkConnectivityHint(&mut hint) != 0 || {
+    // a failed or missing call (old Windows) counts as online: never show "no internet" on a guess
+    INET.set(get.is_none_or(|f| f(&mut hint) != 0) || {
         let lvl = hint.ConnectivityLevel;
         lvl == NetworkConnectivityLevelHintInternetAccess || lvl == NetworkConnectivityLevelHintConstrainedInternetAccess
     });

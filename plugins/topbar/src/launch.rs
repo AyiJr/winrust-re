@@ -44,13 +44,19 @@ pub(crate) unsafe fn keys(vks: &[u16]) {
     vks.iter().rev().for_each(|&v| send(v, true));
 }
 
-/// Releases `vk` alone: a swallowed key-up handed back to the shell as a synthetic one (see `run::kb_hook`).
-pub(crate) unsafe fn key_up(vk: u16) {
-    let mut i: INPUT = zeroed();
-    i.r#type = INPUT_KEYBOARD;
-    i.Anonymous.ki.wVk = vk;
-    i.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(1, &i, size_of::<INPUT>() as i32);
+/// Hands a swallowed Win release back to the shell (see `run::kb_hook`): an unassigned key tap (so no Start opens), then
+/// the Win key's own up, in one SendInput call: no real key lands in between, and a refusal cannot take only the tap and
+/// leave Win held (#308). false = Windows took nothing or only a part (UIPI, the secure desktop).
+pub(crate) unsafe fn win_release(vk: u16) -> bool {
+    let key = |vk: u16, flags: KEYBD_EVENT_FLAGS| {
+        let mut i: INPUT = zeroed();
+        i.r#type = INPUT_KEYBOARD;
+        i.Anonymous.ki.wVk = vk;
+        i.Anonymous.ki.dwFlags = flags;
+        i
+    };
+    let v = [key(0xE8, 0), key(0xE8, KEYEVENTF_KEYUP), key(vk, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
+    SendInput(v.len() as u32, v.as_ptr(), size_of::<INPUT>() as i32) == v.len() as u32
 }
 
 /// WM_CLOSE. A window of an elevated app ignores it from our normal-rights process (UIPI), so then

@@ -936,6 +936,10 @@ fn main() {
     if args.first().map(String::as_str) == Some("--nightlight") {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
+    // the bar's night light tile switches the same filter as the Display page (#225), with no window
+    if let [cmd, k] = args.as_slice() && cmd == "--nightset" {
+        return ext::night_cli(k);
+    }
     if let Some(code) = demo::cli(&args) {
         winrust_ui::window::quit(code as u32);
     }
