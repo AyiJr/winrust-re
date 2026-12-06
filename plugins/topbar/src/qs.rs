@@ -259,6 +259,17 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The profile's <security> part. The key type is case-sensitive: "passphrase" made Windows refuse every password
+/// (#318). 64 hex digits are the raw key itself (WPA/WPA2 only), as in rust-settings' wifi.rs.
+fn security_xml(auth: &str, key: &str) -> String {
+    if auth == "open" {
+        return "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string();
+    }
+    let raw = auth != "WPA3SAE" && key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
+    let kind = if raw { "networkKey" } else { "passPhrase" };
+    format!("<authEncryption><authentication>{auth}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>{kind}</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(key))
+}
+
 /// Saves a profile for a new network and connects. shortcut: only open and WPA/WPA2/WPA3 personal (password) networks; enterprise ones go to Windows settings.
 unsafe fn wifi_join(n: &NetInfo, pass: &str) {
     let (auth, key) = match n.auth {
@@ -267,11 +278,7 @@ unsafe fn wifi_join(n: &NetInfo, pass: &str) {
         7 => ("WPA2PSK", pass.into()),
         _ => ("WPA3SAE", pass.into()),
     };
-    let sec = if auth == "open" {
-        "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string()
-    } else {
-        format!("<authEncryption><authentication>{auth}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passphrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(&key))
-    };
+    let sec = security_xml(auth, &key);
     let name = esc(&n.ssid);
     let hex = ssid_hex(&n.raw); // the SSID by its bytes: a name that is not UTF-8 would not match its network as text
     let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
@@ -688,6 +695,15 @@ pub(crate) unsafe fn cal_toggle() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_password_profile_says_passphrase_in_windows_spelling() {
+        let x = super::security_xml("WPA2PSK", "p&ssword");
+        assert!(x.contains("<keyType>passPhrase</keyType>") && x.contains("<keyMaterial>p&amp;ssword</keyMaterial>"));
+        assert!(super::security_xml("WPA2PSK", &"a".repeat(64)).contains("<keyType>networkKey</keyType>"));
+        assert!(super::security_xml("WPA3SAE", &"a".repeat(64)).contains("<keyType>passPhrase</keyType>"));
+        assert!(!super::security_xml("open", "").contains("sharedKey"));
+    }
+
     #[test]
     fn a_profile_names_the_ssid_by_its_bytes() {
         assert_eq!(super::ssid_hex(b"Home"), "486F6D65");
