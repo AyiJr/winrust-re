@@ -211,7 +211,7 @@ pub(crate) unsafe fn bg_menu(h: HWND) {
     let dir = cur_dir();
     if desk() && matches!(id, 1..=3) { desk::want_near_click(); } // new icons where the menu was opened
     match id {
-        7 => set_icons_hidden(!icons_hidden()),
+        7 => return set_icons_hidden(!icons_hidden()), // the list is still filled: shown at once, no reload (as the bar's menu does)
         12 => { // the grid changes with the size: icons are laid out again
             set_view(view().toggled_small());
             apply_icon_size(ST.with_borrow(|st| st.list));
