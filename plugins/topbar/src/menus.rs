@@ -103,8 +103,86 @@ unsafe fn ctx_act(a: Act) {
         Act::Shot => snip::open(ui::snip::Kind::Shot),
         Act::Record => snip::toggle_rec(),
         Act::Purge => open_purge(),
-        Act::CloseBar => _ = PostMessageW(FindWindowW(wide("topbar").as_ptr(), null()), WM_CLOSE, 0, 0), // quits the bar, brings the Windows taskbar back
+        Act::CloseBar => close_bar(),
     }
+}
+
+/// The program of a command line and what follows it: `"C:\x y\a.exe" --b` gives (`C:\x y\a.exe`, `--b`).
+fn split_cmdline(c: &str) -> (&str, &str) {
+    let c = c.trim();
+    let (exe, rest) = match c.strip_prefix('"') {
+        Some(q) => q.split_once('"').unwrap_or((q, "")),
+        None => c.split_once(char::is_whitespace).unwrap_or((c, "")),
+    };
+    (exe, rest.trim())
+}
+
+/// Starts a command line again with the user's normal token (an elevated bar must not hand its rights on).
+fn relaunch(cmdline: &str) {
+    if winrust_common::proc::elevated() {
+        if !winrust_common::launch::start_as_session_user(cmdline) {
+            let (exe, rest) = split_cmdline(cmdline);
+            let args: Vec<String> = rest.split_whitespace().map(str::to_string).collect();
+            let _ = winrust_common::proc::spawn_as_user(std::path::Path::new(exe), &args);
+        }
+    } else {
+        let (exe, rest) = split_cmdline(cmdline);
+        let _ = Command::new(exe).raw_arg(rest).creation_flags(NO_WINDOW).spawn();
+    }
+}
+
+/// "Close the bar" (#302): quits the bar and gives the Windows taskbar back. Under rs-shell's overlay the bar came straight back
+/// (the overlay restarts a missing bar), and with Explorer ended there was no taskbar to go back to: the overlay is ended, and
+/// without an Explorer taskbar Explorer is started as the shell first. The bar closes only once a taskbar is there; if Explorer
+/// does not come, the bar stays, the overlay and the desktop come back, and the user is told. On a thread: it waits for Explorer.
+pub(crate) fn close_bar() {
+    thread::spawn(|| unsafe {
+        use winrust_common::proc;
+        let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter_map(|p| proc::cmdline(p).filter(|c| c.contains(arg)).map(|c| (p, c))).collect::<Vec<_>>();
+        let overlays = with("rs-shell.exe", "--overlay");
+        overlays.iter().for_each(|&(p, _)| proc::kill(p));
+        let bar = BAR.load(Relaxed) as HWND;
+        if find_other("Shell_TrayWnd").is_null() {
+            // our desktop is a window of class Progman too: with it up Explorer would start as a plain folder host
+            let desktops = with("rust-explorer.exe", "--desktop");
+            desktops.iter().for_each(|&(p, _)| proc::kill(p));
+            winrust_common::settings::mark_autostart_done(); // an Explorer started as the shell would run the Run keys again
+            // the bar lets go of the taskman role first, or Explorer's taskbar cannot take it (as `proc::start_shell_explorer` does)
+            let (lend, mut r) = (RegisterWindowMessageW(wide(winrust_common::settings::LEND_MSG).as_ptr()), 0usize);
+            SendMessageTimeoutW(bar, lend, winrust_common::settings::EXPLORER_STARTING, 0, SMTO_ABORTIFHUNG, 1000, &mut r);
+            // elevated: a token borrowed from the session (sihost) gives a full normal shell, which `start_shell_explorer` cannot
+            // always find a parent for once the overlay and the desktop are gone
+            if !(proc::elevated() && winrust_common::launch::start_as_session_user(&format!("\"{}\"", proc::system_explorer().display()))) {
+                let _ = proc::start_shell_explorer();
+            }
+            let came = (0..100).any(|_| {
+                if find_other("Shell_TrayWnd").is_null() {
+                    thread::sleep(std::time::Duration::from_millis(100));
+                    false
+                } else {
+                    true
+                }
+            });
+            if !came {
+                // never leave the user with no shell: the bar stays, and what was ended comes back
+                if overlays.is_empty() {
+                    desktops.iter().for_each(|(_, c)| relaunch(c));
+                } else {
+                    overlays.iter().for_each(|(_, c)| relaunch(c)); // the overlay brings the desktop back itself
+                }
+                let t = t!(
+                    "Проводник Windows не запустился, поэтому панель остаётся. Попробуйте ещё раз или запустите explorer.exe через диспетчер задач.",
+                    "Windows Explorer did not start, so the bar stays. Try again, or run explorer.exe from Task Manager.",
+                    ja: "Windows エクスプローラーが起動しなかったため、バーはそのままです。もう一度試すか、タスク マネージャーから explorer.exe を実行してください。",
+                    pt: "O Explorador do Windows não iniciou, então a barra continua. Tente de novo ou execute explorer.exe pelo Gerenciador de Tarefas.",
+                    zh: "Windows 资源管理器未能启动，因此任务栏保留。请重试，或从任务管理器运行 explorer.exe。"
+                );
+                MessageBoxW(null_mut(), wide(t).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+                return;
+            }
+        }
+        PostMessageW(bar, WM_CLOSE, 0, 0); // quits the bar, brings the Windows taskbar back
+    });
 }
 
 thread_local! {
@@ -535,6 +613,16 @@ pub(crate) unsafe fn file_menu(req: &winrust_common::filemenu::Request, from: HW
     let a = panel::Anchor { side: i18n::style::side(), button: (req.at.0, req.at.1, req.at.0 + 1, req.at.1 + 1), bar: bar.map_or((0, 0, 0, 0), |a| a.bar), screen: (m.right - m.left, m.bottom - m.top), origin: (m.left, m.top) };
     OPEN.set("file");
     Some((Box::new(content), a))
+}
+
+#[cfg(test)]
+mod close_tests {
+    #[test]
+    fn a_process_ended_for_explorer_starts_again_from_its_command_line() {
+        assert_eq!(super::split_cmdline(r#""C:\Program Files\WinRust\rs-shell.exe" --overlay"#), (r"C:\Program Files\WinRust\rs-shell.exe", "--overlay"));
+        assert_eq!(super::split_cmdline(r"C:\x\rust-explorer.exe  --desktop "), (r"C:\x\rust-explorer.exe", "--desktop"));
+        assert_eq!(super::split_cmdline("rs-shell.exe"), ("rs-shell.exe", ""));
+    }
 }
 
 #[cfg(test)]
