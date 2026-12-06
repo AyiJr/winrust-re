@@ -732,9 +732,17 @@ pub(crate) fn terminal(dir: &Path) {
         return;
     }
     // Windows Terminal when it is installed (its alias lives in WindowsApps), else PowerShell in a console of its own
-    if Command::new("wt.exe").arg("-d").arg(dir).spawn().is_err() {
+    if windows_terminal(dir).spawn().is_err() {
         let _ = Command::new("cmd.exe").args(["/c", "start", "powershell.exe", "-NoExit"]).current_dir(dir).creation_flags(0x0800_0000).spawn();
     }
+}
+
+/// Windows Terminal opened in `dir`: `-d .` from the folder as the current one, not the path itself, which wt reads a `;` in as the
+/// start of its next command (a folder named `a;b` opened a second tab in `b`).
+fn windows_terminal(dir: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new("wt.exe");
+    c.args(["-d", "."]).current_dir(dir);
+    c
 }
 
 /// How long a menu of the bar counts as open.
@@ -890,6 +898,15 @@ pub(crate) fn act_with(w: &dyn Win, hw: *mut c_void, wp: usize, lp: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_terminal_gets_the_folder_as_its_current_one_not_on_its_command_line() {
+        let dir = Path::new(r"C:\Users\Alex\a;b c");
+        let c = windows_terminal(dir);
+        assert_eq!(c.get_program(), "wt.exe");
+        assert_eq!(c.get_args().collect::<Vec<_>>(), ["-d", "."], "a ';' in the path would start a second command");
+        assert_eq!(c.get_current_dir(), Some(dir));
+    }
 
     #[test]
     fn menu_session_numbers_cannot_be_counted_up_to() {
