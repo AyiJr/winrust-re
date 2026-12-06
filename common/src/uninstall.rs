@@ -343,8 +343,8 @@ pub fn find(programs: &[Program], target: &str) -> Found {
 }
 
 /// The exes of WinRust itself: the shell's parts are not apps to remove one by one (WinRust has its own uninstaller).
-const OWN: [&str; 19] = [
-    "topbar.exe", "reshell.exe", "rs-shell.exe", "rust-explorer.exe", "rust-settings.exe", "rs-term.exe", "photoview.exe", "winrust-disk.exe", "wiztree.exe",
+const OWN: [&str; 20] = [
+    "topbar.exe", "reshell.exe", "rs-shell.exe", "rust-explorer.exe", "rust-settings.exe", "rs-term.exe", "warp-oss.exe", "photoview.exe", "winrust-disk.exe", "wiztree.exe",
     "rs-du.exe", "rs.exe", "rs-launcher.exe", "purge.exe", "debloat.exe", "winrust.exe", "plugin-launcher.exe", "rtaskmgr-win32.exe", "task manager.exe", "reshell-service.exe",
 ];
 
