@@ -701,8 +701,12 @@ unsafe fn props_for(h: HWND, pid: u32, born: u64) -> (Option<Relaunch>, u64) {
         thread::spawn(move || {
             // SAFETY: COM is initialised for this thread alone; the window handle is only asked about.
             let relaunch = unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                relaunch_of(k as HWND)
+                let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+                let result = relaunch_of(k as HWND);
+                if com {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+                result
             };
             let mut g = PROPS.lock().unwrap();
             let m = g.get_or_insert_with(HashMap::new);

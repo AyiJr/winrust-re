@@ -19,7 +19,7 @@ static RANKS: Mutex<Option<HashMap<Vec<u16>, u8>>> = Mutex::new(None); // by pat
 static PINNED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // paths of .lnk / .exe files, in the order they were added
 static JUST: Mutex<(String, u64)> = Mutex::new((String::new(), 0)); // the app pinned last and when: its tile pulses
 static NOTE: Mutex<(String, u64)> = Mutex::new((String::new(), 0)); // a line for the Start menu's footer and when it was set
-static ICONS: Mutex<Option<HashMap<Vec<u16>, usize>>> = Mutex::new(None); // by path, as HICON values: the list is reloaded and reordered
+static ICONS: Mutex<Option<HashMap<Vec<u16>, (usize, std::time::Instant)>>> = Mutex::new(None); // by path, as HICON values: the list is reloaded and reordered
 static EXE_GEN: AtomicU32 = AtomicU32::new(0);
 /// Counts changes of the app list from a background thread (a loose exe found): a panel that sees it change repaints.
 pub static GEN: AtomicU32 = AtomicU32::new(0);
@@ -601,8 +601,8 @@ pub fn find_loose_exes(q: &str) {
 /// The app's icon, loaded once (the shell's, at the size the panels draw it); null if it has none, and for an app the design
 /// draws as a line glyph ([`glyph`]): its icon is never extracted.
 pub fn icon(path: &[u16]) -> windows::Win32::UI::WindowsAndMessaging::HICON {
-    if let Some(&h) = ICONS.lock().unwrap().as_ref().and_then(|m| m.get(path)) {
-        return wicon(h as HICON);
+    if let Some(h) = icon_ready(path) {
+        return h;
     }
     if steam_id(path).is_some() {
         warm_icons([path.to_vec()]); // a picture to decode: the icon thread does it, the caller draws a placeholder meanwhile
@@ -621,12 +621,75 @@ pub fn icon(path: &[u16]) -> windows::Win32::UI::WindowsAndMessaging::HICON {
 /// Puts a loaded icon in the cache, or keeps the one another thread put there meanwhile (and frees this one).
 fn keep_icon(path: Vec<u16>, ic: HICON) -> HICON {
     let mut m = ICONS.lock().unwrap();
-    let kept = *m.get_or_insert_with(HashMap::new).entry(path).or_insert(ic as usize) as HICON;
+    let entry = m.get_or_insert_with(HashMap::new).entry(path).or_insert((ic as usize, std::time::Instant::now()));
+    entry.1 = std::time::Instant::now();
+    let kept = entry.0 as HICON;
     if kept != ic && !ic.is_null() {
         // SAFETY: our own icon, never handed out.
         unsafe { DestroyIcon(ic) };
     }
     kept
+}
+
+/// A cached icon unused for five minutes may be removed between frames.
+fn icon_expired(age: std::time::Duration) -> bool {
+    age >= std::time::Duration::from_secs(300)
+}
+
+/// Takes the icons nobody asked for since `now - 5 minutes` out of the cache and returns their handles (0 = the app has none).
+fn take_expired(m: &mut HashMap<Vec<u16>, (usize, std::time::Instant)>, now: std::time::Instant) -> Vec<usize> {
+    let mut gone = Vec::new();
+    m.retain(|_, &mut (h, used)| {
+        let keep = !icon_expired(now.saturating_duration_since(used));
+        if !keep && h != 0 {
+            gone.push(h);
+        }
+        keep
+    });
+    gone
+}
+
+/// Frees the icons not drawn for five minutes. Only on the bar's thread, from a timer: the panels draw on it too, so no frame is
+/// in progress and no handle taken from [`icon`] / [`icon_ready`] is still in use. Not while a panel is open: its icons are
+/// drawn from the cache again on every repaint, and nothing would load an evicted one back for a panel left standing.
+pub(crate) fn prune_icons() {
+    if !ui::panel::hwnd().is_null() {
+        return;
+    }
+    let gone = take_expired(ICONS.lock().unwrap().get_or_insert_with(HashMap::new), std::time::Instant::now());
+    for h in gone {
+        // SAFETY: the cache owned the icon and no longer holds it; the renderer drops its bitmaps of it first, as its handle value
+        // is handed out again.
+        unsafe {
+            ui::gfx::retire_icon(wicon(h as HICON));
+            DestroyIcon(h as HICON);
+        }
+    }
+}
+
+#[cfg(test)]
+mod icon_cache_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn unused_icons_expire_after_five_minutes() {
+        assert!(!icon_expired(Duration::from_secs(299)));
+        assert!(icon_expired(Duration::from_secs(300)));
+    }
+
+    #[test]
+    fn only_the_icons_not_used_for_five_minutes_leave_the_cache() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(400);
+        let mut m = HashMap::new();
+        m.insert(vec![1u16], (11usize, t0)); // idle
+        m.insert(vec![2u16], (0usize, t0)); // idle, an app without an icon: nothing to free
+        m.insert(vec![3u16], (33usize, now - Duration::from_secs(10))); // drawn a moment ago
+        assert_eq!(take_expired(&mut m, now), [11]);
+        assert_eq!(m.len(), 1);
+        assert!(m.contains_key(&vec![3u16]));
+    }
 }
 
 static ICON_QUEUE: Mutex<Vec<Vec<u16>>> = Mutex::new(Vec::new()); // paths the icon thread loads next, in order
@@ -636,7 +699,10 @@ static ICON_THREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// [`warm_icons`]: one icon through the shell takes milliseconds, and the twelve of a page loaded in the first frame of its
 /// slide stalled the slide.
 pub fn icon_ready(path: &[u16]) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
-    ICONS.lock().unwrap().as_ref().and_then(|m| m.get(path)).map(|&h| wicon(h as HICON))
+    ICONS.lock().unwrap().as_mut().and_then(|m| m.get_mut(path)).map(|entry| {
+        entry.1 = std::time::Instant::now();
+        wicon(entry.0 as HICON)
+    })
 }
 
 /// Loads the icons of `paths` that are not loaded yet, in this order, on a thread of its own; the open panel repaints as they

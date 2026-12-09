@@ -551,9 +551,14 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
         if let Some(d) = path.parent() {
             fs::create_dir_all(d).map_err(ctx)?;
         }
+        // the file is claimed with create_new: one that is already there (made by another program, or by an earlier entry of the same name)
+        // is never truncated, and only a file made here is removed below
+        let made = fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|x| {
+            if x.kind() == io::ErrorKind::AlreadyExists { format!("{}: {} already exists, it was not overwritten", e.name, path.display()) } else { ctx(x) }
+        })?;
         // a file that fails half way (damaged data, more output than the entry declares, cancelled) is not left behind half written
         let wrote = (|| -> Result<(), String> {
-        let mut w = BufWriter::with_capacity(1 << 20, fs::File::create(&path).map_err(ctx)?);
+        let mut w = BufWriter::with_capacity(1 << 20, made);
         let src =io::BufReader::with_capacity(1 << 16, (&mut f).take(e.csize));
         let (crc, size) = match e.method {
             0 => {

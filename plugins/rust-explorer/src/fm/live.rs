@@ -315,8 +315,8 @@ pub fn run(owner: isize, d: Do) {
                 if let Some((arc, names)) = crate::zip_names(&paths)
                     && let (Some(parent), Some(stem)) = (arc.parent(), arc.file_stem())
                 {
-                    let out = crate::jobs::free_name(parent, &stem.to_string_lossy(), true);
-                    std::thread::spawn(move || _ = crate::zipx::extract_some(&arc, &names, &out));
+                    let out = parent.join(stem);
+                    let _ = crate::jobs::extract_selected(owner, arc, names, out);
                 }
             } else {
                 let _ = crate::jobs::extract(owner, paths, dir);

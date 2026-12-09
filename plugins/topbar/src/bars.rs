@@ -436,6 +436,22 @@ pub(crate) unsafe fn appbar_register(b: &BarCx) {
     b.appbar.set(true);
 }
 
+fn release_on_move(old: isize, new: isize, old_alive: bool) -> bool {
+    old != new && old_alive
+}
+
+/// Gives back only this bar's reservation on its current monitor.
+unsafe fn release_work_area(b: &BarCx) {
+    // only what this bar reserved goes back: the work area was set to the whole monitor here, which also erased what another
+    // appbar on that monitor had reserved
+    let (r, id) = (b.rect(), b.mon.get().id);
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let cur = if GetMonitorInfoW(id as HMONITOR, &mut mi) != 0 { (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) } else { r };
+    let w = work_after_leaving(r, i18n::style::side(), b.strip.get(), cur);
+    set_work_area(RECT { left: w.0, top: w.1, right: w.2, bottom: w.3 }, id);
+}
+
 /// Takes down a bar that is not the main one: its appbar, its strip of the work area (given back unless the monitor is gone) and
 /// its windows.
 unsafe fn destroy(b: &Rc<BarCx>, monitor_alive: bool) {
@@ -447,14 +463,7 @@ unsafe fn destroy(b: &Rc<BarCx>, monitor_alive: bool) {
         SHAppBarMessage(ABM_REMOVE, &mut ab);
     }
     if monitor_alive {
-        // only what this bar reserved goes back: the work area was set to the whole monitor here, which also erased what another
-        // appbar on that monitor had reserved
-        let (r, id) = (b.rect(), b.mon.get().id);
-        let mut mi: MONITORINFO = zeroed();
-        mi.cbSize = size_of::<MONITORINFO>() as u32;
-        let cur = if GetMonitorInfoW(id as HMONITOR, &mut mi) != 0 { (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) } else { r };
-        let w = work_after_leaving(r, i18n::style::side(), b.strip.get(), cur);
-        set_work_area(RECT { left: w.0, top: w.1, right: w.2, bottom: w.3 }, id);
+        release_work_area(b);
     }
     BARS.with_borrow_mut(|v| v.retain(|x| !Rc::ptr_eq(x, b)));
     if OPENER.get() == b.hwnd {
@@ -493,6 +502,9 @@ pub(crate) unsafe fn sync() {
     // the main bar follows the primary monitor (the user may have made another one primary)
     if let Some(&m) = want.first() {
         let was = main.mon.get();
+        if release_on_move(was.id, m.id, mons.iter().any(|mon| mon.id == was.id)) {
+            release_work_area(&main);
+        }
         main.mon.set(m);
         if was.dpi != m.dpi {
             // another scale (the primary monitor's setting changed, or another monitor became primary): like the other bars, the
@@ -753,6 +765,13 @@ mod tests {
         let (g, ok) = drift_gate(gate, 5_000 + DRIFT_SPAN_MS);
         assert!(ok && g == (5_000 + DRIFT_SPAN_MS, 1));
         assert!(drift_gate((0, 0), 0).1, "the very first one always goes");
+    }
+
+    #[test]
+    fn moving_a_bar_releases_only_a_connected_old_monitor() {
+        assert!(release_on_move(1, 2, true));
+        assert!(!release_on_move(1, 1, true));
+        assert!(!release_on_move(1, 2, false));
     }
 
     #[test]
