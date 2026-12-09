@@ -2,6 +2,11 @@
 //! its peek), the dock in the way of a window (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+/// A menu of a tray app is open (the hidden icons panel is a popup of ours already): auto-hide waits (after upstream #345).
+unsafe fn menu_open() -> bool {
+    IsWindowVisible(FindWindowW(wide("#32768").as_ptr(), null())) != 0
+}
+
 /// True when the window in front on the monitor of `bar` covers the whole monitor (game, F11 video, presentation).
 /// A maximized window does not: the bar's reserved strip keeps it below the bar. The window in front is the foreground
 /// window when it is on this monitor, else the top window there: a video fullscreen on one monitor keeps its bar away
@@ -213,7 +218,7 @@ pub(crate) unsafe fn fs_update(_hwnd: HWND) {
         if peek.out() != was_out {
             redraw(bar.hwnd);
         }
-        if fs || !(i18n::style::autohide() || desktop_now(&bar) || dock_covered(&bar)) || popup_open() || over {
+        if fs || !(i18n::style::autohide() || desktop_now(&bar) || dock_covered(&bar)) || popup_open() || menu_open() || over {
             bar.desk_t.set(now);
         }
         let desk = !fs && now.saturating_sub(bar.desk_t.get()) >= 2000;
