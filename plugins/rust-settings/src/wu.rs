@@ -625,26 +625,4 @@ mod tests {
         assert_eq!(kb_in("NVIDIA \u{2013} Display \u{2013} 32.0.15.6614"), "");
         assert_eq!(kb_in("Update (KBx)"), "");
     }
-
-    /// Reads only, by hand: `cargo test -p rust-settings --release --offline -- --ignored print_info --nocapture` (nothing is installed or restarted).
-    #[test]
-    #[ignore = "reads the real machine"]
-    fn print_info() {
-        let i = read_info();
-        println!("restart {} search {:?} install {:?} active {:?} history {}", i.restart, i.search, i.install, i.active, i.history.len());
-        for h in i.history.iter().take(6) {
-            println!("   {:?} {} | {} | {} | ok={} {}", h.0, h.1, h.2, h.3, h.4, h.5);
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        check(move || {
-            let _ = tx.send(());
-        });
-        let _ = rx.recv_timeout(std::time::Duration::from_secs(120));
-        let s = state();
-        println!("phase {:?} note {:?}", s.phase, s.note);
-        for u in s.found.unwrap_or_default() {
-            println!("   {:?} | {} | {} | {} MB | restart {} | optional {} | {}", u.cat, u.kb, u.title, u.mb, u.restart, u.optional, u.id);
-        }
-        println!("open apps: {:?}", open_apps());
-    }
 }

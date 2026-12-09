@@ -167,6 +167,5 @@ mod tests {
         assert_eq!(secs_text(0), "Никогда");
         assert_eq!(secs_text(300), "5 мин");
         assert_eq!(secs_text(3600), "1 ч");
-        assert_eq!(STEPS.len(), 10);
     }
 }

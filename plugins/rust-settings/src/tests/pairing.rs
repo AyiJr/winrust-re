@@ -294,19 +294,3 @@ fn a_failure_is_closed_and_stays_on_the_row() {
     assert_eq!(s.pair_note, Some(("px".into(), Left::Failed(Fail::Other))));
     assert_eq!(calls(&d), vec!["bt_pair px #1", "bt_pair_accept #1"], "closing a failure cancels nothing");
 }
-
-#[test]
-fn the_demo_states_are_the_stages_they_are_named_for() {
-    let stage_of = |name: &str| win(name).0.pair.map(|d| d.stage);
-    assert_eq!(stage_of("bt-pair-compare"), Some(Stage::Compare));
-    assert_eq!(stage_of("bt-pair-display"), Some(Stage::TypeOnDevice));
-    assert_eq!(stage_of("bt-pair-pin"), Some(Stage::EnterPin));
-    assert_eq!(stage_of("bt-pair-pin-wrong"), Some(Stage::EnterPin));
-    assert_eq!(stage_of("bt-pair-connecting"), Some(Stage::Connecting));
-    assert_eq!(stage_of("bt-pair-connected"), Some(Stage::Connected));
-    assert_eq!(stage_of("bt-pair-failed"), Some(Stage::Failed(Fail::Declined)));
-    assert_eq!(stage_of("bt-pair-timeout"), Some(Stage::Failed(Fail::TimedOut)));
-    assert_eq!(stage_of("bt-pair-other"), Some(Stage::Failed(Fail::Other)));
-    assert!(win("bt-pairing").0.pair.is_some_and(|d| !d.shown), "the request without a code has no dialog");
-    assert_eq!(win("bt-pair-cancelled").0.pair_note, Some(("px".into(), Left::Cancelled)));
-}

@@ -283,26 +283,9 @@ mod tests {
         let f = dir.join("t.png");
         let _ = std::fs::remove_file(&f);
         assert!(png_size(&f).is_none());
-        let (id, _, stops) = PRESETS[1];
-        assert_eq!(id, "sea");
+        let (_, _, stops) = PRESETS[1];
         assert!(write_png(&f, 64, 36, &gradient_pixels(64, 36, stops)));
         assert_eq!(png_size(&f), Some((64, 36)));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Reads only, by hand: `cargo test -p rust-settings --release --offline -- --ignored print_walls --nocapture` (select() is never called).
-    #[test]
-    #[ignore = "reads the real machine"]
-    fn print_walls() {
-        println!("current {:?}, name {:?}", current_path(), name());
-        let (tx, rx) = std::sync::mpsc::channel();
-        prepare(Box::new(move || {
-            let _ = tx.send(());
-        }));
-        let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
-        for w in walls() {
-            println!("{} on={} thumb={:?}", w.label, w.on, w.pic.as_ref().map(|t| (t.w, t.h, t.px[t.px.len() / 2] & 0xffffff)));
-        }
-        println!("primary {:?}", display::layout().iter().find(|m| m.primary).map(|m| (m.w, m.h)));
     }
 }

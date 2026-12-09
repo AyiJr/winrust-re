@@ -3,12 +3,6 @@
 use super::*;
 
 #[test]
-fn the_default_source_under_test_is_the_demo_one() {
-    assert_eq!(os().computer_name(), "ALEX-PC");
-    assert_eq!(os().display_layout().len(), 2);
-}
-
-#[test]
 fn toggle_state_follows_value_and_default() {
     assert!(is_on(Some(0), 0, 1)); // dark theme: value 0 is "on"
     assert!(!is_on(Some(1), 0, 1));

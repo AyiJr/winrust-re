@@ -429,17 +429,3 @@ mod tests {
         assert!(!o.contains("sharedKey") && !o.contains("nonBroadcast") && o.contains("<encryption>none</encryption>"));
     }
 }
-
-#[cfg(test)]
-mod live {
-    use super::*;
-
-    #[test]
-    #[ignore] // prints this machine's Wi-Fi: cargo test -p rust-settings live -- --ignored --nocapture
-    fn print_wifi() {
-        println!("radio: {:?}", radio());
-        for n in list() {
-            println!("{} q={} connected={} profile={:?} sec={:?} eap={:?}", n.ssid, n.quality, n.connected, n.profile, n.sec, n.eap);
-        }
-    }
-}

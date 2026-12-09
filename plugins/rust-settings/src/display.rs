@@ -466,12 +466,6 @@ mod tests {
         assert_eq!(hdr_state(1 | 8), None);
     }
 
-    #[test]
-    #[ignore = "reads this machine's display; run with --ignored --nocapture"]
-    fn live_primary_display() {
-        println!("scale {:?}, hdr {:?}, monitor {:?}, topology {:?}, connected {}", scale(), hdr(), monitor_info(), topology(), connected());
-    }
-
     const fn m(w: u32, h: u32, hz: u32) -> Mode {
         Mode { w, h, hz }
     }
