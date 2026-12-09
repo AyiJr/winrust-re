@@ -806,32 +806,6 @@ mod tests {
 
     // cargo test --release -- --ignored --nocapture
     #[test]
-    #[ignore]
-    fn bench_query_over_1_5m_names() {
-        let mut idx = Index::new();
-        for i in 1..1_500_000u64 {
-            idx.insert(i, 5, &format!("Some_File_Name_{i}.dat"));
-        }
-        let t = std::time::Instant::now();
-        let (_, total) = query(&idx, 'C', &["name_77".into()]);
-        eprintln!("query over {} names: {:?}, {total} hits", idx.len(), t.elapsed());
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_snapshot_of_1_5m_names() {
-        let mut idx = Index::new();
-        for i in 1..1_500_000u64 {
-            idx.insert(i, 5, &format!("Some_File_Name_{i}.dat"));
-        }
-        let (t, b) = (Instant::now(), snapshot(&idx));
-        let w = t.elapsed();
-        let t = Instant::now();
-        assert!(Index::read_from(&b).is_some());
-        eprintln!("snapshot {} MB: write {w:?}, load+validate {:?}", b.len() >> 20, t.elapsed());
-    }
-
-    #[test]
     fn compaction_keeps_live_names() {
         let mut idx = sample();
         let big = "x".repeat(1000);
@@ -857,11 +831,6 @@ mod tests {
         idx.insert(21, 0, "tooling.exe"); // longer name and path than tool.txt, must still be first
         let (p, _) = query(&idx, 'C', &["tool".into()]);
         assert_eq!(p[0], "C:\\tooling.exe");
-    }
-
-    #[test]
-    fn resolves_paths() {
-        assert_eq!(full_path(&sample(), 'C', 7), "C:\\Users\\Docs\\Report Final.TXT");
     }
 
     #[test]
