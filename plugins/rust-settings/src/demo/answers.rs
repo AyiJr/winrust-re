@@ -404,6 +404,14 @@ impl Os for Demo {
         });
     }
 
+    fn menu_exts(&self) -> Option<Vec<menu::Entry>> {
+        self.with(|s| s.menu.clone())
+    }
+    fn menu_set(&self, clsid: &str, on: bool) -> bool {
+        self.note(format!("menu_set {clsid} {on}"));
+        self.with(|s| s.menu.iter_mut().flatten().find(|e| e.clsid == clsid && e.lock == menu::Lock::Free && e.on != on).map(|e| e.on = on).is_some())
+    }
+
     fn night_kelvin(&self) -> u32 {
         self.with(|s| s.night)
     }

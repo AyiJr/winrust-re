@@ -1,5 +1,5 @@
 //! The demo source: the mockup's data (two displays, a laptop battery, paired and nearby devices, six Wi-Fi networks, twelve programs,
-//! the update states), changes kept in memory, every call that would change the machine written to a log. `--render`, `--bench`,
+//! the update states, twelve extensions of the right-click menu), changes kept in memory, every call that would change the machine written to a log. `--render`, `--bench`,
 //! `--selftest` and the tests run on it: nothing here reads or writes anything of the system (the registry, the displays, the audio
 //! devices, the radios, the network, the files), and no window is made.
 //!
@@ -11,7 +11,7 @@ use winrust_ui::core::App;
 use crate::{
     Fill, Wall, audio, bt,
     display::{Mode, Mon, Topo},
-    ext,
+    ext, menu,
     more::{Assoc, CApp, Cap, Consent, DATE_PATS, DefApp, DefKind, Flag, Gauge, Layout, NotifyApp, Opt, RawDesk, Security, When, Who, fmt_date, group_desktop},
     net,
     os::{Battery, Note, Os, Ping, WuExtra, set_os},
@@ -26,7 +26,7 @@ use windows_sys::core::GUID;
 mod answers; // impl Os for Demo
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, the pages, and a few more.
-pub const STATES: [&str; 84] = [
+pub const STATES: [&str; 89] = [
     "display", "sound", "power", "network", "bluetooth", "apps", "update", "personal", "about", "battery-charging", "battery-on-battery", "battery-low", "battery-none", "net-wifi", "net-ethernet", "net-no-wifi-adapter",
     "net-offline", "net-airplane", "identify", "bt-paired", "bt-searching", "bt-needs-pin", "bt-off", "wu-up-to-date", "wu-available", "wu-installing", "wu-restart", "dialog-none", "dialog-keep-display", "appearance-dark",
     "appearance-light", "appearance-night-light", "wifi-password", "wifi-connected-open", "adapter-open", "dropdown", "search", "search-page", "search-none", "display-single", "sound-muted", "power-plans-many", "update-checking",
@@ -34,6 +34,7 @@ pub const STATES: [&str; 84] = [
     "privacy-location", "defaults", "defaults-lookup", "defaults-none", "wu-stale", "wu-available-optional", "wu-downloading", "wu-restart-schedule", "wu-scheduled", "wu-failed", "wu-history", "wu-restart-dialog",
     "bt-pair-compare", "bt-pair-compare-late", "bt-pair-display", "bt-pair-pin", "bt-pair-pin-wrong", "bt-pair-connecting", "bt-pair-connected",
     "bt-pair-failed", "bt-pair-timeout", "bt-pair-other", "bt-pair-long-name", "bt-pair-cancelled", "bt-pair-unsupported", "bt-pair-row-failed",
+    "menu", "menu-saved", "menu-search", "menu-loading", "menu-empty",
 ];
 
 fn guid() -> GUID {
@@ -102,6 +103,8 @@ struct State {
     pc_pending: Option<String>,
     /// The default app of each group of types (by `demo_assoc`'s group name): the index in its list.
     assoc: std::collections::HashMap<&'static str, usize>,
+    /// The extensions of the right-click menu; None: still being read.
+    menu: Option<Vec<menu::Entry>>,
 }
 
 /// The demo source. `log` says what a test or a render asked it to change.
@@ -230,6 +233,40 @@ fn demo_history() -> Vec<wu::Hist> {
     ]
 }
 
+/// The mockup's extensions of the right-click menu: two hidden, two the organization manages, one the registry has no name for.
+fn demo_menu() -> Vec<menu::Entry> {
+    use menu::{Lock, Target::*};
+    const BOX: &str = "M4 7h16v13H4zM4 7l2-3h12l2 3M10 11h4";
+    const CLOUD: &str = "M7 18a4 4 0 0 1-.5-8 6 6 0 0 1 11.5 1.5A3.5 3.5 0 0 1 17.5 18z";
+    [
+        ("7-Zip", "7-Zip", 0x2b8a3e, BOX, &[File, Folder, Drive][..], true, Lock::Free),
+        ("Visual Studio Code", "Open with Code", 0x1f7ad1, "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16", &[File, Folder, Bg], true, Lock::Free),
+        ("Git", "Open Git Bash here", 0xe8590c, "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9", &[Folder, Bg], true, Lock::Free),
+        ("Microsoft Defender", "Scan with Microsoft Defender", 0x1971c2, "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", &[File, Folder, Drive], true, Lock::Admin),
+        ("OneDrive", "Always keep on this device", 0x1c7ed6, CLOUD, &[File, Folder], true, Lock::Free),
+        ("Dropbox", "Share with Dropbox", 0x3b5bdb, "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", &[File, Folder], true, Lock::Free),
+        ("Notepad++", "Edit with Notepad++", 0x5c940d, "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4", &[File], true, Lock::Free),
+        ("VLC media player", "Add to VLC playlist", 0xf08c00, "M7 5l12 7-12 7z", &[File, Folder], true, Lock::Free),
+        ("WinRAR", "WinRAR", 0x862e9c, BOX, &[File, Folder], false, Lock::Free),
+        ("NVIDIA Control Panel", "NVIDIA Control Panel", 0x5c940d, "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4", &[Bg], false, Lock::Free),
+        ("BitLocker", "Turn on BitLocker", 0x495057, "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", &[Drive], true, Lock::Admin),
+        ("", "Shell extension", 0x6b7187, menu::GLYPH, &[File], true, Lock::Free),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, item, color, glyph, targets, on, lock))| menu::Entry {
+        clsid: if name.is_empty() { "{B41DB860-64E4-11D2-9906-E49FADC173CA}".into() } else { format!("{{D3700000-0000-4000-8000-{:012}}}", i + 1) },
+        name: name.into(),
+        item: item.into(),
+        on,
+        lock,
+        targets: targets.to_vec(),
+        glyph,
+        color,
+    })
+    .collect()
+}
+
 fn app_entry(name: &str, version: &str, publisher: &str) -> ext::App {
     // a size and a day of the demo's own, the same for the same name
     let h: u64 = name.bytes().map(u64::from).sum();
@@ -332,6 +369,7 @@ impl Demo {
             accent: 0,
             pc_pending: None,
             assoc: std::collections::HashMap::new(),
+            menu: Some(demo_menu()),
         };
         Self { s: RefCell::new(s), log: RefCell::new(Vec::new()), said: RefCell::new(Vec::new()) }
     }
@@ -453,6 +491,10 @@ impl Demo {
                 s.flags.insert(format!("{:?}", Flag::Access(Cap::Cam, Who::Pc)), false);
             }
             "privacy-scanning" => s.security.scanning = true,
+            "menu-loading" => s.menu = None,
+            "menu-empty" => s.menu = Some(Vec::new()),
+            // "After hiding one" of the design: Dropbox is hidden too
+            "menu-saved" => s.menu.iter_mut().flatten().filter(|e| e.name == "Dropbox").for_each(|e| e.on = false),
             "proxy-on" => {
                 s.reg.insert((ext::INET.to_string(), "ProxyEnable".to_string()), 1);
                 s.proxy = "proxy.example.com:8080".into();
@@ -481,6 +523,7 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
     crate::more::set_ext_query("");
     crate::wupage::reset();
     crate::more::set_pv_tab(Cap::Mic); // and the Privacy page's tab is the design's first one
+    crate::menupage::set_tab(menu::Target::File); // as is the Right-click menu page's
     let page = match name {
         "sound" | "sound-muted" => 1,
         "power" | "battery-charging" | "battery-on-battery" | "battery-low" | "battery-none" | "power-plans-many" => 2,
@@ -488,6 +531,7 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
         "bluetooth" | "bt-paired" | "bt-searching" | "bt-needs-pin" | "bt-off" | "bt-pairing" | "bt-pair-compare" | "bt-pair-compare-late" | "bt-pair-display" | "bt-pair-pin" | "bt-pair-pin-wrong" | "bt-pair-connecting" | "bt-pair-connected" | "bt-pair-failed" | "bt-pair-timeout" | "bt-pair-other" | "bt-pair-long-name" | "bt-pair-cancelled" | "bt-pair-unsupported" | "bt-pair-row-failed" => 4,
         "apps" | "apps-many" | "apps-search" | "apps-none" => 5,
         "update" | "wu-up-to-date" | "wu-available" | "wu-installing" | "wu-restart" | "update-checking" | "wu-stale" | "wu-available-optional" | "wu-downloading" | "wu-restart-schedule" | "wu-scheduled" | "wu-failed" | "wu-history" | "wu-restart-dialog" => crate::WU_PAGE,
+        "menu" | "menu-saved" | "menu-search" | "menu-loading" | "menu-empty" => crate::MENU_PAGE,
         "defaults" | "defaults-lookup" | "defaults-none" => crate::DEFAULTS_PAGE,
         "notify" | "notify-open" | "notify-off" => crate::NOTIFY_PAGE,
         "personal" | "appearance-dark" | "appearance-light" | "personal-light" => crate::PERSONAL_PAGE,
@@ -555,6 +599,11 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
         "wu-history" => crate::wupage::set_history_all(true),
         "wu-restart-dialog" => s.demo_restart_dialog(),
         "defaults-none" => s.demo_app_search(".xyz"),
+        "menu-saved" => s.menu_dirty = true,
+        "menu-search" => {
+            crate::menupage::set_tab(menu::Target::Folder);
+            s.demo_app_search("git");
+        }
         "privacy-camera-off" => crate::more::set_pv_tab(Cap::Cam),
         "privacy-location" => crate::more::set_pv_tab(Cap::Loc),
         "search" => s.demo_search("net"),

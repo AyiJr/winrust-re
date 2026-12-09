@@ -9,7 +9,7 @@ impl App for Settings {
     }
 
     fn min_size(&self) -> (f32, f32) {
-        (720.0, 660.0) // the sidebar of fourteen pages ends at 654: every page stays in reach
+        (720.0, 696.0) // the sidebar of fifteen pages ends at 690: every page stays in reach
     }
 
     fn caption_height(&self) -> f32 {
@@ -180,6 +180,11 @@ impl App for Settings {
                 }
             }
             i if (ID_GACT..ID_GACT + 16).contains(&i) => self.group_act((i - ID_GACT) as usize, cx),
+            i if (ID_MENU_TAB..ID_MENU_TAB + 4).contains(&i) => {
+                // only the picture changes: the list below is always whole
+                crate::menupage::set_tab(crate::menu::Target::ALL[(i - ID_MENU_TAB) as usize]);
+                self.read_page();
+            }
             i if (crate::draw::ID_WU..crate::draw::ID_WU + 8).contains(&i) => self.wu_act((i - crate::draw::ID_WU) as usize, cx),
             i if (crate::draw::ID_WUCHIP..crate::draw::ID_WUCHIP + 4).contains(&i) => self.wu_chip_click((i - crate::draw::ID_WUCHIP) as usize, cx),
             ID_RD_OK => {
