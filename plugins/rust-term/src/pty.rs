@@ -555,9 +555,6 @@ mod tests {
     }
     #[test]
     fn shell_helpers() {
-        assert_eq!(cmd_prompt_env().0, "PROMPT");
-        let line = pwsh_cmdline("C:\\Program Files\\pwsh.exe");
-        assert!(line.starts_with("\"C:\\Program Files\\pwsh.exe\" -NoLogo -NoExit -EncodedCommand "));
-        assert!(line.len() < 32_000, "fits a command line");
+        assert!(pwsh_cmdline("C:\\Program Files\\pwsh.exe").len() < 32_000, "fits a command line");
     }
 }

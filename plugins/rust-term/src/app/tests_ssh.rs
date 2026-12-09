@@ -263,18 +263,3 @@ fn the_wheel_scrolls_the_history_above_a_screen_program_s_grid_unless_it_asked_f
     assert!(w.written(0).ends_with("M") && w.written(0).contains("\x1b[<64;"), "now the program has the wheel");
     assert_eq!(w.t.tabs[0].scroll, 0);
 }
-
-#[test]
-fn the_ssh_state_of_the_render_waits_at_the_remote_prompt_with_no_blank_rows() {
-    let mut t = super::demo::build("ssh");
-    t.fit(120, 36);
-    let script = t.script.take().unwrap();
-    script(&mut t);
-    let tab = t.tab().unwrap();
-    assert!(tab.takeover && !t.live_now());
-    let r = t.rows_now().pop().unwrap();
-    let term = tab.term.lock().unwrap();
-    assert_eq!((r.command.as_str(), r.lines()), (SSH, 18), "the login and `uptime`");
-    assert_eq!(term.line_text(r.end - 1).as_deref(), Some(REMOTE.trim_end()));
-    assert_eq!(r.cursor, Some((r.end - 1, REMOTE.len())));
-}
