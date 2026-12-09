@@ -87,10 +87,18 @@ fn trim_write((key, name): Dword<'_>, value: u32) -> Result<(), String> {
 }
 
 /// Still restored on uninstall (older versions turned them off), never turned off any more: cbdhsvc is the clipboard history
-/// (Win+V), PcaSvc the compatibility assistant older games lean on (#102).
-const NO_LONGER_TRIMMED: [&str; 2] = ["cbdhsvc", "PcaSvc"];
+/// (Win+V), PcaSvc the compatibility assistant older games lean on (#102), lfsvc the location Windows 11 24H2 needs to list
+/// Wi-Fi networks (after upstream #279).
+const NO_LONGER_TRIMMED: [&str; 3] = ["cbdhsvc", "PcaSvc", "lfsvc"];
 
 fn apply_service_trim() {
+    // an update gives back what an older version turned off (a service that is gone has nothing to restore)
+    for (backup, key, value, _) in trim_settings().filter(|s| NO_LONGER_TRIMMED.contains(&s.0)) {
+        if matches!(trim_read((&key, value)), Ok(None)) {
+            continue;
+        }
+        soft(backup, restore((&key, value), (RX_STATE, backup), trim_read, trim_write).map(|_| ()));
+    }
     for (backup, key, value, new) in trim_settings().filter(|s| !NO_LONGER_TRIMMED.contains(&s.0)) {
         let result = backup_and_set((&key, value), (RX_STATE, backup), new, trim_read, trim_write);
         if matches!(&result, Ok(true)) && value == "Start" && new == 4 {
@@ -220,13 +228,11 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
         let _ = run("taskkill", &["/f", "/im", n]);
     }
     // The shell Explorer back with the user's normal token (an elevated installer must not hand it admin rights; rs-shell is gone
-    // by now, so this is mostly the restricted-token fallback inside), from %SystemRoot%, and up before anything is deleted.
-    if winrust_common::proc::shell_explorers().is_empty() {
-        let started = winrust_common::proc::start_shell_explorer().map_err(|e| e.to_string());
-        let up = started.is_ok() && (0..20).any(|_| { std::thread::sleep(std::time::Duration::from_millis(500)); !winrust_common::proc::shell_explorers().is_empty() });
-        if !up {
-            failed.push(t!("Explorer не запустился", "Explorer did not start", ja: "エクスプローラーを起動できませんでした", pt: "o Explorer não iniciou", zh: "Explorer 未能启动").to_string());
-        }
+    // by now, so this is mostly the restricted-token fallback inside), from %SystemRoot%, and up before anything is deleted. One
+    // that is running but is no shell (a plain folder host, started while our desktop was up) is not enough: it needs the taskbar
+    // (after upstream #324).
+    if !winrust_common::settings::ensure_explorer_shell() {
+        failed.push(t!("Explorer не запустился", "Explorer did not start", ja: "エクスプローラーを起動できませんでした", pt: "o Explorer não iniciou", zh: "Explorer 未能启动").to_string());
     }
     // The shell is handed back either way. A failed AutoRestartShell write, folder import or service restore keeps the folder (it is what marks the
     // plugin installed, and it holds the .reg backups) and the saved state, so the uninstall can be repeated: deleting them would

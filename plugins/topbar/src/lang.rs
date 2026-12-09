@@ -118,8 +118,14 @@ fn pick_layout(id: isize) {
 }
 
 fn language_settings() {
-    // SAFETY: opens a settings URI.
-    unsafe { open(&wide("ms-settings:regionlanguage")) }
+    if winrust_common::settings::explorer_shell() {
+        // SAFETY: opens a settings URI.
+        unsafe { open(&wide("ms-settings:regionlanguage")) }
+    } else {
+        // without Explorer the page needs the shell borrowed and could open a file window instead (after upstream #328): the
+        // classic input languages dialog needs no shell
+        _ = std::process::Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}"]).spawn();
+    }
 }
 
 /// The language button was clicked: open the keyboard layout panel above it, or close it.

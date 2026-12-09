@@ -149,7 +149,7 @@ impl Machine for Real {
         winrust_common::reveal(path);
     }
     fn run_dialog(&self) {
-        let _ = std::process::Command::new("explorer.exe").arg("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}").spawn();
+        std::thread::spawn(run_dialog); // own thread: the dialog is modal
     }
     fn relaunch_admin(&self) -> bool {
         sys::relaunch_as_admin(crate::single::RELAUNCHED) // the new copy must not hand itself back to this one, about to close
@@ -182,13 +182,13 @@ impl Machine for Real {
         hwnd == 0 || unsafe { IsWindowVisible(hwnd as _) == 0 || IsIconic(hwnd as _) != 0 }
     }
     fn show_window(&self, hwnd: isize) {
-        use winapi::um::winuser::{SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
+        use winapi::um::winuser::{SW_RESTORE, SW_SHOW, ShowWindow};
         // SAFETY: calls on our own window.
         unsafe {
             ShowWindow(hwnd as _, SW_SHOW);
             ShowWindow(hwnd as _, SW_RESTORE);
-            SetForegroundWindow(hwnd as _);
         }
+        winrust_common::fg::force(hwnd as _); // a plain SetForegroundWindow is refused over another app's window (after upstream #272)
     }
     fn hide_window(&self, hwnd: isize) {
         use winapi::um::winuser::{SW_HIDE, ShowWindow};
@@ -215,4 +215,15 @@ impl Machine for Real {
         // dropping it takes the icon away
         self.tray.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     }
+}
+
+/// The Run box straight from shell32: the shell: link needs Explorer as the shell (after upstream #354).
+fn run_dialog() {
+    #[link(name = "shell32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        #[link_ordinal(61)]
+        fn RunFileDlg(owner: *mut u8, icon: *mut u8, dir: *const u16, title: *const u16, prompt: *const u16, flags: u32);
+    }
+    use std::ptr::{null, null_mut};
+    unsafe { RunFileDlg(null_mut(), null_mut(), null(), null(), null(), 0) }
 }

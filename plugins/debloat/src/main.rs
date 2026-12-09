@@ -37,7 +37,7 @@ fn services() -> Vec<(&'static str, &'static str)> {
         ("whesvc", t!("Работоспособность и оптимизированные возможности Windows", "Windows Health and Optimized Experiences", ja: "Windows の正常性と最適化されたエクスペリエンス", pt: "Saúde e Experiências Otimizadas do Windows", zh: "Windows 运行状况和优化体验")),
         ("TrkWks", t!("распределённое отслеживание ссылок", "distributed link tracking", ja: "分散リンク トラッキング", pt: "rastreamento de links distribuído", zh: "分布式链接跟踪")),
         ("WSAIFabricSvc", t!("Windows AI Fabric (возможности Copilot+/Recall)", "Windows AI Fabric (Copilot+/Recall features)", ja: "Windows AI Fabric (Copilot+/Recall の機能)", pt: "Windows AI Fabric (recursos do Copilot+/Recall)", zh: "Windows AI Fabric（Copilot+/Recall 功能）")),
-        // InventorySvc, lfsvc: rust-explorer's install already disables them with its own backup; PcaSvc stays on (older games)
+        // InventorySvc: rust-explorer's install already disables them with its own backup; PcaSvc stays on (older games)
     ]
 }
 

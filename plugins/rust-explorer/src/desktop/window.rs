@@ -545,7 +545,6 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
                             }
-                            0x5D if !paths.is_empty() => item_menu(h, &dir, &paths, true),
                             0x43 | 0x58 if ctrl && !without_bin(&paths).is_empty() => {
                                 match real_paths(&without_bin(&paths)) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58); } Err(e) => warn(h, &e) }
                                 return 0;
@@ -606,8 +605,13 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 if let Some(e) = err { MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
                 0
             }
-            // a click on the desktop itself, not on the icon list (which has its own NM_RCLICK menu and covers every monitor): icons hidden
-            WM_CONTEXTMENU if icons_hidden() || wp as HWND == h => { bg_menu(h); 0 }
+            // NM_RCLICK returns 1, so this only sees what it missed: the Menu key and Shift+F10 on the list (at the selected row,
+            // lp is -1), the desktop itself, hidden icons, another monitor (#125, #359)
+            WM_CONTEXTMENU => {
+                let (list, dir, paths) = selected();
+                if wp as HWND == list && !icons_hidden() && !paths.is_empty() { item_menu(h, &dir, &paths, lp as u32 == u32::MAX); } else { bg_menu(h); }
+                0
+            }
             desk::SPAWN_WORKERW => { desk::spawn_workerw(h); 0 }
             WM_TIMER if wp == shellmenu::TIMER => { shellmenu::tick(h); 0 }
             WM_DESKWATCH => { desk_changed(h); 0 }
