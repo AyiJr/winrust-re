@@ -279,6 +279,15 @@ thread_local! {
     static LAST_CLICK: Cell<(usize, u32, u32)> = const { Cell::new((0, 0, 0)) }; // (icon window, icon id, tick) of the last left click
 }
 
+/// The tray icon of a running program, by its exe (lower-case full path, as pins and `exe_of` have it): what a click on its pin
+/// uses when the program has no window open.
+pub(crate) fn tray_icon_of(exe: &str) -> Option<(HWND, u32, u32, u32)> {
+    if exe.is_empty() {
+        return None;
+    }
+    TAPPS.with_borrow(|t| t.iter().find(|x| x.exe == exe && x.cb != 0).map(|x| (x.hwnd, x.uid, x.cb, x.ver)))
+}
+
 /// Posts the same messages explorer would for a click on the icon; the app shows its own window or menu.
 pub(crate) unsafe fn tray_click(t: (HWND, u32, u32, u32), left: bool) {
     let (hwnd, uid, cb, ver) = t;

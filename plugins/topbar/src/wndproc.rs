@@ -81,8 +81,16 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         0 if left => start_toggle(),
         0 => start_menu(),
         1.. => {
-            let (wins, lnk) = btn_at(h).map(|(pin, wins, _)| (wins, pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| x.lnk.clone()))))).unwrap_or_default();
+            let (wins, lnk, target) = btn_at(h)
+                .map(|(pin, wins, _)| {
+                    let p = pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| (x.lnk.clone(), x.target.clone()))));
+                    (wins, p.as_ref().map(|p| p.0.clone()), p.map(|p| p.1).unwrap_or_default())
+                })
+                .unwrap_or_default();
             match (wins.first(), left) {
+                // the app runs with its window hidden in the tray (Claude, Discord, Telegram): a new start only wakes the running
+                // copy, which may show nothing (Claude did not); its tray icon brings the window back, as the user's own click does
+                (None, true) if let Some(ti) = tray_icon_of(&target) => tray_click(ti, true),
                 // not running: launch the pinned app (a Store app may have updated since the pins were loaded)
                 (None, true) => lnk.iter().for_each(|l| {
                     PINS.with_borrow_mut(|p| p.iter_mut().filter(|x| x.lnk == *l).for_each(|x| x.target = fix_msix_pin(l, &x.target).unwrap_or(std::mem::take(&mut x.target))));
