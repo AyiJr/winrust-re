@@ -241,7 +241,7 @@ Wi-Fi、蓝牙、夜间模式、声音、正在播放的媒体和电池，在任
 | rust-search | 关闭 Windows Search 服务，阻止 SearchHost.exe，隐藏任务栏的搜索框 |
 | rtaskmgr | `taskmgr.exe` 被重定向到它（系统文件不变）；安装 rs-du；加速页面的开关需主动开启，卸载时撤销 |
 | topbar | 隐藏系统任务栏；安装 reshell、rs-du 和可选的 PowerShell 配置文件片段（`zoxide`、`rg`、`eza`、`bat`，缺少时不起作用） |
-| rust-explorer | 文件夹在它里面打开；资源管理器不再是外壳（任务栏出错时会恢复）；全新安装时，在能备份原值的前提下调整 InventorySvc、lfsvc、DoSvc 和 svchost 拆分阈值。需要 topbar |
+| rust-explorer | 文件夹在它里面打开；资源管理器不再是外壳（任务栏出错时会恢复）；全新安装时，在能备份原值的前提下调整 InventorySvc、DoSvc 和 svchost 拆分阈值。需要 topbar |
 | 设置、终端、Disk、照片查看器 | 只有自己的文件和一个开始菜单快捷方式，照片查看器另有一个"打开方式"条目 |
 | debloat（命令行） | 服务和策略；旧值会保存，卸载时恢复 |
 | purge（命令行） | **不可撤销。** 为所有用户并从系统映像中删除预装应用；单独运行 `purge.exe` 只会列出 |

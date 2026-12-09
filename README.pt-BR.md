@@ -241,7 +241,7 @@ Se o UAC pedir a senha de outro administrador, as suas configurações ainda vã
 | rust-search | Desliga o serviço Windows Search, bloqueia o SearchHost.exe, esconde a caixa de pesquisa da barra de tarefas |
 | rtaskmgr | `taskmgr.exe` é redirecionado para ele (o arquivo do sistema fica intacto); instala o rs-du; as chaves da página Velocidade são opcionais e desfeitas na desinstalação |
 | topbar | Esconde a barra de tarefas padrão; instala reshell, rs-du e um bloco opcional no perfil do PowerShell (`zoxide`, `rg`, `eza`, `bat`, inativo se faltarem) |
-| rust-explorer | As pastas abrem nele; o Explorer deixa de ser o shell (e volta se a barra falhar); em instalações novas ajusta InventorySvc, lfsvc, DoSvc e o limite de divisão do svchost quando seus valores podem ser salvos. Requer o topbar |
+| rust-explorer | As pastas abrem nele; o Explorer deixa de ser o shell (e volta se a barra falhar); em instalações novas ajusta InventorySvc, DoSvc e o limite de divisão do svchost quando seus valores podem ser salvos. Requer o topbar |
 | Configurações, Terminal, Disk, visualizador de fotos | Só os próprios arquivos e um atalho no Iniciar, e para o visualizador uma entrada em "Abrir com" |
 | debloat (linha de comando) | Serviços e políticas; valores antigos salvos e restaurados na desinstalação |
 | purge (linha de comando) | **Irreversível.** Remove os apps que vêm com o Windows de todos os usuários e da imagem; `purge.exe` sozinho só lista |

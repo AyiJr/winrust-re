@@ -241,7 +241,7 @@ If UAC asks for another administrator's password, your own settings still go to 
 | rust-search | Turns off the Windows Search service, blocks SearchHost.exe, hides the taskbar's search box |
 | rtaskmgr | `taskmgr.exe` is redirected to it (the system file is untouched); installs rs-du; the Speed page's switches are opt-in and undone on uninstall |
 | topbar | Hides the stock taskbar; installs reshell, rs-du and an optional PowerShell profile block (`zoxide`, `rg`, `eza`, `bat`, idle if missing) |
-| rust-explorer | Folders open in it; Explorer stops being the shell (and comes back if the bar fails); on fresh installs adjusts InventorySvc, lfsvc, DoSvc and the svchost split threshold when their values can be backed up. Requires topbar |
+| rust-explorer | Folders open in it; Explorer stops being the shell (and comes back if the bar fails); on fresh installs adjusts InventorySvc, DoSvc and the svchost split threshold when their values can be backed up. Requires topbar |
 | Settings, Terminal, Disk, Photo viewer | Nothing but their files and a Start shortcut, and for the viewer an "Open with" entry |
 | debloat (command line) | Services and policies; old values saved and restored on uninstall |
 | purge (command line) | **Irreversible.** Removes the bundled apps for all users and from the image; `purge.exe` alone only lists |

@@ -182,13 +182,13 @@ impl Machine for Real {
         hwnd == 0 || unsafe { IsWindowVisible(hwnd as _) == 0 || IsIconic(hwnd as _) != 0 }
     }
     fn show_window(&self, hwnd: isize) {
-        use winapi::um::winuser::{SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
+        use winapi::um::winuser::{SW_RESTORE, SW_SHOW, ShowWindow};
         // SAFETY: calls on our own window.
         unsafe {
             ShowWindow(hwnd as _, SW_SHOW);
             ShowWindow(hwnd as _, SW_RESTORE);
-            SetForegroundWindow(hwnd as _);
         }
+        winrust_common::fg::force(hwnd as _); // a plain SetForegroundWindow is refused over another app's window (after upstream #272)
     }
     fn hide_window(&self, hwnd: isize) {
         use winapi::um::winuser::{SW_HIDE, ShowWindow};
