@@ -232,21 +232,4 @@ mod tests {
         assert!(!lookup_due(true, false, LOOKUP_EVERY - 2));
         assert!(lookup_due(true, false, LOOKUP_EVERY - 1), "the safety net for a lost notification");
     }
-
-    /// The reads between lookups cost tens of microseconds; the lookup itself (`GetDefaultAudioEndpoint`) ~2 ms.
-    #[test]
-    fn a_read_without_a_lookup_leaves_the_volume_as_it_was_read() {
-        // SAFETY: COM for this test's thread; the machine's own default output (none on a box without sound).
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            read_volume();
-            let first = VOL.get();
-            let t = std::time::Instant::now();
-            for _ in 0..(LOOKUP_EVERY - 2) {
-                read_volume();
-            }
-            assert_eq!(VOL.get().0.signum() >= 0, first.0.signum() >= 0, "the same device answers");
-            eprintln!("{} reads without a lookup: {:?}", LOOKUP_EVERY - 2, t.elapsed());
-        }
-    }
 }

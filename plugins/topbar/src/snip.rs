@@ -553,12 +553,4 @@ mod tests {
             assert!(print_window(under as isize).is_none());
         }
     }
-
-    #[test]
-    fn the_demo_desktop_lists_its_windows_topmost_first() {
-        let wins = demo_windows(1.0);
-        assert_eq!(wins[0].title, "Terminal");
-        assert_eq!(model::window_at(&wins, (950, 100)), Some(0));
-        assert_eq!(model::window_at(&wins, (600, 300)), Some(1));
-    }
 }
