@@ -85,6 +85,8 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 }),
                 (Some(&w), false) => close_window(w), // right / middle click
                 // several windows of one app: pick which one (the same list the right-click menu opens with)
+                // or their previews, when the settings say so (the press has closed the ones the pointer brought)
+                (Some(_), true) if wins.len() > 1 && i18n::style::PREVIEW_ON_CLICK.get() => _ = preview_open(h, false, 0),
                 (Some(_), true) if wins.len() > 1 => jump_list(h),
                 (Some(&w), true) => {
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
@@ -286,6 +288,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         notify::APP_NAME => notify::names_done(),
         ALT_UP if wp == 2 => alt_close(),
         ALT_UP => alt_done(wp == 1),
+        SNIP if wp == 1 && i18n::style::PRTSC_REGION.get() => snip::open(ui::snip::Kind::Shot), // PrtSc picks a region
         SNIP if wp == 1 => screenshot_notice(hwnd),
         SNIP if wp == 2 => clip_notice(hwnd),
         SNIP if wp == 4 => _ = InvalidateRect(hwnd, null(), 0), // the recording's time and dot move
