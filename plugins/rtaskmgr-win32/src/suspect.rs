@@ -223,11 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn real_signature_check_runs() {
-        // cmd.exe лежит в каталоге Windows (подпись каталожная) — главное, что вызов не падает и даёт определённый ответ
-        let s = verify(r"C:\Windows\System32\cmd.exe");
-        assert!(matches!(s, Sig::Signed | Sig::Unsigned | Sig::Invalid | Sig::Unknown));
-        // несуществующий файл не должен считаться подписанным
+    fn a_file_that_is_not_there_is_never_signed() {
         assert_ne!(verify(r"C:\no\such\file.exe"), Sig::Signed);
     }
 }

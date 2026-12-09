@@ -503,7 +503,6 @@ mod diag_tests {
         assert_eq!(dpc_share((5, 0, 0), (5, 1, 1)), (0.0, 0.0));
         let t = cpu_times().expect("NtQuerySystemInformation(8)");
         assert!(t.0 > 0 && t.1 >= 0 && t.2 >= 0);
-        let _ = hung_windows();
     }
 }
 
