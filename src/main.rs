@@ -121,6 +121,13 @@ const PLUGINS: &[Plugin] = &[
         bulk: true,
     },
     Plugin {
+        name: EXPLORER_APP,
+        warn: Tr("Ничего системного не меняется: файл в Program Files и ярлык «WinRust Explorer» в меню Пуск. Проводник, панель задач и рабочий стол Windows остаются.", "Nothing in the system is changed: a file in Program Files and a 'WinRust Explorer' Start menu shortcut. Explorer, the Windows taskbar and the desktop stay.", "システムは何も変更されません: Program Files 内のファイルと、スタート メニューの「WinRust Explorer」ショートカットのみです。エクスプローラー、Windows のタスクバー、デスクトップはそのままです。", "Nada no sistema é alterado: um arquivo em Program Files e um atalho 'WinRust Explorer' no menu Iniciar. O Explorer, a barra de tarefas do Windows e a área de trabalho permanecem.", "不更改系统里的任何东西：只在 Program Files 里放一个文件，并建一个「WinRust Explorer」开始菜单快捷方式。资源管理器、Windows 任务栏和桌面保持原样。"),
+        installed: || files_dir().join(FILES_EXE).is_file(),
+        actions: (files_install, files_uninstall),
+        bulk: true, // an app like the others (it is updated with them), but only ever its own choice: `selected_by_default`
+    },
+    Plugin {
         name: "debloat",
         warn: Tr("Будут ОТКЛЮЧЕНЫ несколько служб (телеметрия, карты, отчёты об ошибках, диагностика и средства устранения неполадок, AI Fabric) и выставлены политики реестра (Copilot, Recall, реклама, фон Edge; Edge покажет «управляется организацией»). Старые значения сохраняются, uninstall debloat возвращает всё. Приложения не удаляются.", "Several services will be DISABLED (telemetry, maps, error reporting, diagnostics and troubleshooters, AI Fabric) and registry policies set (Copilot, Recall, ads, Edge background; Edge will show 'managed by your organization'). Old values are saved, uninstall debloat restores everything. No apps are removed.", "いくつかのサービス (テレメトリ、マップ、エラー報告、診断とトラブルシューティング ツール、AI Fabric) が無効になり、レジストリ ポリシー (Copilot、Recall、広告、Edge のバックグラウンド動作) が設定されます (Edge には「組織によって管理されています」と表示されます)。元の値は保存され、debloat をアンインストールするとすべて元に戻ります。アプリは削除されません。", "Vários serviços serão DESATIVADOS (telemetria, mapas, relatório de erros, diagnósticos e solucionadores de problemas, AI Fabric) e políticas de registro serão definidas (Copilot, Recall, anúncios, segundo plano do Edge; o Edge mostrará 'gerenciado pela sua organização'). Os valores antigos são salvos; desinstalar o debloat restaura tudo. Nenhum app é removido.", "将停用若干服务（遥测、地图、错误报告、诊断与疑难解答、AI Fabric），并设置注册表策略（Copilot、Recall、广告、后台 Edge；Edge 会显示「由你的组织管理」）。旧值会被保存，卸载 debloat 会全部还原。不会删除任何应用。"),
         installed: || db_dir().join("debloat.exe").is_file(),

@@ -736,10 +736,11 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             use winrust_common::deskmenu::{IconSize, Sort};
             // the machine's own state is never read: the mockup's numbers (604 of 953 GB), its defaults unless the arguments say
             let st = State { sort: Sort::parse(desk_sort).unwrap_or_default(), size: IconSize::parse(desk_size).unwrap_or_default(), auto: desk_auto, shown: desk_shown, recording: desk_rec, disk: desk_disk.then_some(Disk { used: 604, total: 953 }), term: desk_term };
-            let (bw, bh) = DeskPanel::size_for(desk_disk, desk_term);
+            let (bw, bh) = DeskPanel::size_for(desk_disk);
             let px = |v: f32| (v * scale).round() as i32;
             let (at, corner) = place((px(desk_at.0), px(desk_at.1)), (px(bw), px(bh)), (0, 0, sw, if side == Side::Bottom { p.rest.1 } else { sh }), px(12.0), scale);
-            Box::new(DeskPanel::new(st, at, corner, |_| {}))
+            // `hover=45` (the row "Open terminal here") shows the submenu beside it: on the left when the box is at the right edge
+            Box::new(DeskPanel::new(st, at, corner, ui::desk_menu::sub_left(at.0, (0, 0, sw, sh), scale), |_| {}))
         } else if what == "filemenu" {
             use ui::file_menu::{Env, FileMenu, Hooks};
             let Some(d) = crate::filemenu_demo::demo(fm_state) else { panic!("filemenu: no state called {fm_state}") };
@@ -872,9 +873,11 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let (b, m, side_room) = (popup.rect(), (60.0 * scale) as i32, (350.0 * scale) as i32);
             ((b.0 - side_room).max(0), (b.1 - m).max(0), (b.0 + b.2 + side_room).min(sw), (b.1 + b.3 + m).min(sh))
         } else if what == "desk" {
-            // the box alone with room for its shadow: the desktop's menu stands where the pointer was, not at the bar
+            // the box alone with room for its shadow: the desktop's menu stands where the pointer was, not at the bar; with the
+            // submenu open, what stands beside the box too
             let (b, m) = (popup.rect(), (30.0 * scale) as i32);
-            ((b.0 - m).max(0), (b.1 - m).max(0), (b.0 + b.2 + m).min(sw), (b.1 + b.3 + m).min(sh))
+            let side_room = if hover.is_some_and(|h| h >= ui::desk_menu::TERM_ROW) { (300.0 * scale) as i32 } else { m };
+            ((b.0 - side_room).max(0), (b.1 - m).max(0), (b.0 + b.2 + side_room).min(sw), (b.1 + b.3 + m).min(sh))
         } else {
             around(popup.rect())
         }

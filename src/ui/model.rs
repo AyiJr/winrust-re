@@ -159,8 +159,21 @@ impl Model {
     pub fn on(&self, r: usize) -> bool {
         match self.with[r] {
             Some(p) => self.sel[p],
-            None => self.own[r].is_some() && self.sel[r],
+            None => self.own[r].is_some() && self.sel[r] && !self.included(r),
         }
+    }
+
+    /// The file manager alone while the full one is switched on: it is in that one already, so the row has no switch.
+    #[must_use]
+    pub fn included(&self, r: usize) -> bool {
+        ROWS[r].solo() && self.row_of(RUST_EXPLORER).is_some_and(|full| self.sel[full])
+    }
+
+    /// The only thing switched on is the file manager alone: nothing of Windows changes.
+    #[must_use]
+    pub fn only_solo(&self) -> bool {
+        let mut on = (0..ROWS.len()).filter(|&r| self.own[r].is_some() && self.sel[r]);
+        on.next().is_some_and(|r| ROWS[r].solo()) && on.next().is_none()
     }
 
     /// The row's plugin (or its carrier's) is installed now.
@@ -189,7 +202,7 @@ impl Model {
     /// file manager off with it (it has no bar to stand on).
     pub fn toggle(&mut self, r: usize) -> bool {
         let Some(m) = self.own[r] else { return false };
-        if self.locked(r) {
+        if self.locked(r) || self.included(r) {
             return false;
         }
         let on = !self.sel[r];
@@ -203,10 +216,11 @@ impl Model {
         true
     }
 
-    /// The rows of a group that "All" / "None" turns: the ones that are part of "install everything".
+    /// The rows of a group that "All" / "None" turns: the ones that are part of "install everything" (the file manager alone is
+    /// not: it is only ever its own choice).
     #[must_use]
     pub fn group_rows(&self, g: u8) -> Vec<usize> {
-        (0..ROWS.len()).filter(|&r| ROWS[r].group == g && self.own[r].is_some_and(|m| self.mods[m].bulk)).collect()
+        (0..ROWS.len()).filter(|&r| ROWS[r].group == g && !ROWS[r].solo() && self.own[r].is_some_and(|m| self.mods[m].bulk)).collect()
     }
 
     /// "All" turns them all on, unless they are, and then "None".
@@ -236,7 +250,7 @@ impl Model {
     /// How many modules are switched on, and how much they weigh.
     #[must_use]
     pub fn selected(&self) -> (usize, f32) {
-        let rows: Vec<usize> = (0..ROWS.len()).filter(|&r| self.own[r].is_some() && self.sel[r]).collect();
+        let rows: Vec<usize> = (0..ROWS.len()).filter(|&r| self.own[r].is_some() && self.sel[r] && !self.included(r)).collect();
         (rows.len(), 0.0 + rows.iter().map(|&r| ROWS[r].size_mb).sum::<f32>()) // `0.0 +`: an empty sum is -0.0, which prints as "-0.0"
     }
 
@@ -246,7 +260,8 @@ impl Model {
     pub fn diff(&self) -> (Vec<Step>, Vec<Step>) {
         let mut order: Vec<usize> = (0..ROWS.len()).filter(|&r| self.own[r].is_some()).collect();
         order.sort_by_key(|&r| self.own(r));
-        let (rm, add) = selection::plan(&order, |r| self.installed(r), |r| self.sel[r]);
+        // the file manager alone, while the full one is on, is left as it is: not installed beside it, and a copy that is there stays
+        let (rm, add) = selection::plan(&order, |r| self.installed(r), |r| if self.included(r) { self.installed(r) } else { self.sel[r] });
         let step = |install| move |r: usize| Step { row: r, m: self.own[r].unwrap_or_default(), install };
         (rm.into_iter().map(step(false)).collect(), add.into_iter().map(step(true)).collect())
     }
@@ -283,7 +298,7 @@ mod tests {
     use super::*;
 
     fn mods(installed: &[&str]) -> Vec<ModInfo> {
-        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("rust-settings", true), ("rs-term", true), ("debloat", false), ("purge", false)]
+        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("rust-settings", true), ("rs-term", true), ("rust-explorer-app", true), ("debloat", false), ("purge", false)]
             .iter()
             .map(|&(name, bulk)| ModInfo { name, installed: installed.contains(&name), bulk })
             .collect()
@@ -359,6 +374,31 @@ mod tests {
         m.toggle_group(0);
         assert!(m.sel[row("explorer")] && m.sel[row("topbar")]);
         assert!(!m.sel[row("debloat")] && !m.sel[row("purge")]);
+    }
+
+    #[test]
+    fn the_file_manager_alone_is_its_own_choice_and_is_in_the_full_one() {
+        let mut m = Model::new(mods(&[]));
+        let (app, full) = (row("exapp"), row("explorer"));
+        assert!(!m.sel[app], "never by default");
+        assert!(!m.group_rows(0).contains(&app), "All leaves it alone");
+        m.toggle_group(0);
+        m.toggle_group(0);
+        assert!(!m.sel[app]);
+        m.sel.iter_mut().for_each(|s| *s = false);
+        assert!(m.toggle(app) && m.on(app) && m.only_solo());
+        let (rm, add) = m.diff();
+        assert!(rm.is_empty() && add.iter().map(|s| ROWS[s.row].id).eq(["exapp"]));
+        assert!(!m.needs_confirm(&rm, &add), "nothing of Windows changes");
+        // the full file manager has it in it: the row has no switch and nothing is installed for it
+        m.toggle(full);
+        assert!(m.included(app) && !m.on(app) && !m.toggle(app) && !m.only_solo());
+        assert!(m.diff().1.iter().all(|s| s.row != app));
+        assert_eq!(m.selected().0, 2, "the bar and the file manager");
+        // a copy that is installed is left alone beside the full one, and updated with the rest
+        let m = Model::new(mods(&["topbar", "rust-explorer", "rust-explorer-app"]));
+        assert!(m.included(app) && m.diff().0.is_empty());
+        assert!(m.update_steps().iter().any(|s| s.row == app));
     }
 
     #[test]

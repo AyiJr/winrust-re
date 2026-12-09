@@ -15,10 +15,10 @@ pub const RECOMMENDED: [&str; 8] = ["topbar", "shell", "explorer", "search", "ta
 
 /// What `--render-all` goes through: the three steps and the previews of the design's "Preview states", the three selections, the
 /// steps in every language, and a few more (what is installed, the confirmations, a failure, a newer version).
-pub const STATES: [&str; 31] = [
+pub const STATES: [&str; 34] = [
     "choose", "installing", "done", "p-explorer", "p-term", "p-keys", "p-tree", "p-purge", "sel-rec", "sel-all", "sel-none", "choose-ru", "installing-ru", "done-ru", "choose-ja",
     "installing-ja", "done-ja", "choose-pt", "installing-pt", "done-pt", "choose-zh", "installing-zh", "done-zh", "installed", "confirm", "remove-all", "failed", "newer", "failed-ru",
-    "confirm-zh", "remove-all-ja",
+    "confirm-zh", "remove-all-ja", "exapp", "exapp-included", "exapp-only",
 ];
 
 /// The state of a demo for the host's `--render` (`state=<name>`).
@@ -61,6 +61,18 @@ fn apply_state(app: &mut Installer, state: &str) {
             }
         }
         "sel-none" => app.model.sel.iter_mut().for_each(|s| *s = false),
+        // the file manager alone (the design's "File manager only"): next to the recommended set without the full one, in the full
+        // one ("Already included"), and as the only thing chosen (the footer says Windows does not change)
+        "exapp" | "exapp-included" | "exapp-only" => {
+            rec(app);
+            let (full, alone) = (index_of("explorer").unwrap_or(0), index_of("exapp").unwrap_or(0));
+            app.model.sel[full] = base == "exapp-included";
+            if base == "exapp-only" {
+                app.model.sel.iter_mut().for_each(|s| *s = false);
+                app.model.sel[alone] = true;
+            }
+            app.peek = alone;
+        }
         // `p-<row id>`: that row's preview (`p-keys` and `p-tree` are the design's names of two of them)
         b if b.starts_with("p-") => {
             rec(app);

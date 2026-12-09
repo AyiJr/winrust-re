@@ -31,6 +31,8 @@ const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
 const SPIN: &str = "M12 3a9 9 0 1 0 9 9";
 const CLOSE: &str = "M7 7l10 10M17 7L7 17";
 const INFO: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01";
+/// The Windows mark of the badge on the tile of the file manager alone (the mockup's 12-unit squares on the 24-unit grid).
+const WINDOWS: &str = "M2 2h8.8v8.8H2zM13.2 2H22v8.8h-8.8zM2 13.2h8.8V22H2zM13.2 13.2H22V22h-8.8z";
 const LOGO_R: &str = "M14.5 5h3.5a3 3 0 0 1 0 6h-3.5zM14.5 11l5.5 9M14.5 5v15";
 
 /// An animation started at will, as the mockup's `animation: <name> <dur> <ease> <delay>`: 0 to 1, restarted when `fresh`.
@@ -239,7 +241,9 @@ impl Installer {
         let riding = self.model.parent(r).is_some();
         let run = runs.get(&r).copied();
         let busy = self.phase != Phase::Idle;
-        let op = if soon {
+        // the file manager alone under a full one that is switched on: dimmed, "Already included" where its switch was
+        let included = self.model.included(r);
+        let op = if soon || included {
             0.55
         } else if busy && run.is_none() {
             0.4
@@ -247,7 +251,7 @@ impl Installer {
             1.0
         };
         let hot = f.focusable(id, rect);
-        if busy || soon || riding {
+        if busy || soon || riding || included {
             f.cursor(Cursor::Arrow);
         } else {
             f.hand();
@@ -285,11 +289,25 @@ impl Installer {
                 }
             }
             c.ring(tile, 10.0, 1.0, Rgba::white(0.1));
+            if row.solo() {
+                // the blue Windows badge, 17 px, 5 px out of the tile's corner, ringed 2 px with `--h16171c`
+                let b = Rect::new(tile.x + tile.w - 12.0, tile.y + tile.h - 12.0, 17.0, 17.0);
+                c.fill(b.inset(-2.0), 8.0, look::WELL);
+                c.fill(b, 6.0, look::rgb(0x2b7de9));
+                c.glyph(WINDOWS, (b.cx(), b.cy()), 9.0, Rgba::pure_white(1.0));
+            }
 
             // what stands at the right: the switch, a state of the job, or a word
             let right = rect.x + rect.w - 10.0;
             let mut text_end = right;
-            if live && !busy {
+            if included && !busy {
+                let fnt = Font::new(12.0, 400);
+                let ww = c.measure(t.already, fnt).ceil();
+                let x0 = right - ww - 5.0 - 13.0;
+                c.icon(CHECK, (x0 + 6.5, rect.cy()), 13.0, 2.6, T3, 0.0);
+                c.text(t.already, Rect::new(x0 + 18.0, rect.y + 17.0, ww + 2.0, 20.0), fnt, T3, Align::Start);
+                text_end = x0 - 12.0;
+            } else if live && !busy {
                 let sw = Rect::new(right - 38.0, rect.y + 16.0, 38.0, 22.0);
                 c.fill(sw, 11.0, Rgba::white(0.14).mix(acc, tog));
                 let k = Rect::new(sw.x + 2.0 + 16.0 * tog, sw.y + 2.0, 18.0, 18.0);
@@ -346,6 +364,9 @@ impl Installer {
             if row.new {
                 x += pill(c, x, cy, 17.0, 6.0, 6.0, t.new_tag, Font::new(10.5, 600), acc.alpha(0.22), acc.accent_text()) + 8.0;
             }
+            if row.solo() {
+                x += pill(c, x, cy, 17.0, 6.0, 6.0, t.app_only, Font::new(10.5, 600), Rgba::white(0.08), T2) + 8.0;
+            }
             if !row.key.is_empty() {
                 let kf = Font::new(10.5, 500);
                 let kw = c.measure(row.key, kf).ceil() + 12.0;
@@ -360,7 +381,8 @@ impl Installer {
             }
             // a few DIPs of the gap to the switch are the line's: Inter at this size is a little wider here than in the browser, and the
             // mockup's longest lines just fit
-            c.text_fit(pick(self.lang, &row.short), Rect::new(tx, rect.y + 29.0, (text_end - tx + 6.0).max(10.0), 15.0), Font::new(12.0, 400), T3, Align::Start);
+            let line = if included { t.already_desc } else { pick(self.lang, &row.short) };
+            c.text_fit(line, Rect::new(tx, rect.y + 29.0, (text_end - tx + 6.0).max(10.0), 15.0), Font::new(12.0, 400), T3, Align::Start);
         });
         focus_ring(c, rect, 12.0, hot);
     }
@@ -377,13 +399,25 @@ impl Installer {
         // their pixels, and gives way to the text under it (a narrow window, a long translation, a small screen): to the longest
         // text of the list, so that the card is the same for every row.
         let col_w = (r.w - 52.0).clamp(100.0, COL_MAX);
-        let lines = ROWS.iter().map(|row| c.lines(pick(self.lang, &row.long), Font::new(13.0, 400), col_w.min(520.0))).max().unwrap_or(1);
-        let need = 23.0 + 10.0 + lines as f32 * 20.15 + 12.0 + 32.0;
-        let room_h = (r.h - 22.0 - 20.0 - need - 14.0).max(120.0);
-        let card_w = card_width(col_w, room_h, c.scale());
+        // (the file manager alone has a line more: its "Replaces nothing" pill, which never fits beside the title)
+        let lang = self.lang;
+        let mut fit = |text_w: f32| {
+            let text_h = ROWS.iter().map(|row| c.lines(pick(lang, &row.long), Font::new(13.0, 400), text_w.min(520.0)) as f32 * 20.15 + if row.solo() { 30.0 } else { 0.0 }).fold(20.15, f32::max);
+            let need = 23.0 + 10.0 + text_h + 12.0 + 32.0;
+            let room_h = (r.h - 22.0 - 20.0 - need - 14.0).max(120.0);
+            let card_w = card_width(col_w, room_h, c.scale());
+            // the text is as wide as the card, unless a low window made the card small
+            (need, card_w, card_w.max(col_w.min(378.0)))
+        };
+        // the text is measured at the width it is drawn at: a card that gave way made it narrower, and it may take a line more
+        let (mut at, (mut need, mut card_w, mut text_w)) = (col_w, fit(col_w));
+        for _ in 0..2 {
+            if text_w.min(520.0) < at.min(520.0) {
+                at = text_w;
+                (need, card_w, text_w) = fit(at);
+            }
+        }
         let card_h = (card_w * PIC_H / PIC_W).round();
-        // the text is as wide as the card, unless a low window made the card small
-        let text_w = card_w.max(col_w.min(378.0));
         let top = (r.y + (r.h - card_h - 20.0 - need) / 2.0).round().max(r.y + 22.0);
         let card = Rect::new((r.x + (r.w - card_w) / 2.0).round(), top, card_w, card_h);
         let fresh = std::mem::take(&mut self.shot_fresh);
@@ -495,6 +529,11 @@ impl Installer {
                     pill(c, x, y + 11.5, 20.0, 8.0, 10.0, &label, Font::new(11.5, 500), Rgba::white(0.06), look::T1B);
                 }
                 y += 23.0 + 10.0;
+                if row.solo() {
+                    // `flex-wrap`: the pill is wider than what the title leaves, so it stands on a line of its own
+                    pill(c, r.x, y + 10.0, 20.0, 8.0, 10.0, t.replaces_nothing, Font::new(11.5, 500), Rgba::white(0.06), look::T1B);
+                    y += 20.0 + 10.0;
+                }
                 c.text_wrapped(long, Rect::new(r.x, y, desc_w, desc_h), Font::new(13.0, 400), T2, 20.15, 0);
                 y += desc_h + 10.0 + 2.0;
                 let mut fx = r.x;
@@ -645,7 +684,8 @@ impl Installer {
                 let x = 18.0;
                 let wmax = (put.right - x).max(40.0);
                 c.text_fit(&t.selected(n, mb), Rect::new(x, r.y + 17.5, wmax, 16.0), Font::new(13.0, 500), T1, Align::Start);
-                let (note, ink) = if self.elevated { (t.note, T3) } else { (t.not_admin, look::BAD) };
+                let note = if self.model.only_solo() { t.note_plain } else { t.note };
+                let (note, ink) = if self.elevated { (note, T3) } else { (t.not_admin, look::BAD) };
                 c.icon(INFO, (x + 6.5, r.y + 43.0), 13.0, 2.0, ink, 0.0);
                 c.text_fit(note, Rect::new(x + 19.0, r.y + 35.5, (wmax - 19.0).max(40.0), 15.0), Font::new(12.0, 400), ink, Align::Start);
             }

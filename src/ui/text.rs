@@ -40,6 +40,13 @@ strings! {
         "Desativa a Pesquisa do Windows e oculta a barra de tarefas. O exe não é assinado, então o SmartScreen pode exibir um aviso.",
         "会关闭 Windows 搜索并隐藏任务栏。该 exe 未签名，SmartScreen 可能会发出警告。"
     ],
+    note_plain: [
+        "Windows doesn't change. The exe is unsigned, so SmartScreen may warn you.",
+        "Windows не меняется. Файл не подписан — SmartScreen может предупредить.",
+        "Windows は何も変わりません。exe は署名されていないため、SmartScreen が警告を表示する場合があります。",
+        "O Windows não muda. O exe não é assinado, então o SmartScreen pode exibir um aviso.",
+        "Windows 不会有任何改变。该 exe 未签名，SmartScreen 可能会发出警告。"
+    ],
     not_admin: [
         "Not an administrator: run the installer as administrator",
         "Нет прав администратора: запустите от имени администратора",
@@ -50,6 +57,22 @@ strings! {
     choose: ["Choose modules", "Выберите модули", "モジュールを選択", "Escolha os módulos", "选择模块"],
     soon: ["Soon", "Скоро", "近日公開", "Em breve", "即将推出"],
     included: ["Included", "В составе", "同梱", "Incluído", "已包含"],
+    app_only: ["App only", "Только приложение", "アプリのみ", "Só o app", "仅应用"],
+    already: ["Already included", "Уже входит", "同梱済み", "Já incluído", "已包含"],
+    already_desc: [
+        "Included in rust-explorer above",
+        "Уже входит в rust-explorer строкой выше",
+        "上の rust-explorer に含まれています",
+        "Incluído no rust-explorer acima",
+        "已包含在上面的 rust-explorer 中"
+    ],
+    replaces_nothing: [
+        "Replaces nothing — Explorer and the Windows taskbar stay",
+        "Ничего не заменяет — Проводник и панель задач Windows остаются",
+        "何も置き換えません — エクスプローラーと Windows のタスクバーはそのまま",
+        "Não substitui nada — o Explorer e a barra de tarefas do Windows ficam",
+        "不取代任何东西 — 资源管理器和 Windows 任务栏保持不变"
+    ],
     installed_chip: ["Installed", "Установлен", "インストール済み", "Instalado", "已安装"],
     new_tag: ["NEW", "NEW", "NEW", "NEW", "NEW"],
     g_shell: ["Shell", "Оболочка", "シェル", "Shell", "外壳"],

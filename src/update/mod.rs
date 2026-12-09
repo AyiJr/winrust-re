@@ -37,7 +37,8 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "rs-du.exe" => vec![tm_dir().join(name)],
         "debloat.exe" => vec![tm_dir().join(name), db_dir().join(name)],
         "topbar.exe" | "reshell.exe" => vec![bar_dir().join(name)],
-        "rust-explorer.exe" | "rs-shell.exe" => vec![rx_dir().join(name)],
+        "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)], // and the copy that is the app alone
+        "rs-shell.exe" => vec![rx_dir().join(name)],
         "winrust-disk.exe" | "photoview.exe" | "rust-settings.exe" | "rs-term.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
         _ => vec![],
     }
