@@ -30,6 +30,21 @@ const RED_TEXT: Rgba = Rgba::hex(0xff9a9a);
 const BAD: Rgba = Rgba::hex(0xff453a);
 const GOOD: Rgba = Rgba::hex(0x30d158);
 const WARN: Rgba = Rgba::hex(0xffd60a);
+/// A segment of the load capsule under high load (`.mon.hot`): its amber, and the colour of its backing (14 %, 16 % on paper).
+const HOT: Rgba = Rgba::pair(0xf5b544, 0x9a5a06);
+const HOT_BG: Rgba = Rgba::pair(0xf5a524, 0xd68a0a);
+/// `--t3`: the percent sign and the CPU / RAM label.
+const T3: Rgba = Rgba::css(138, 144, 162, 1.0);
+const EASE_IN_OUT: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
+
+/// `@keyframes x{50%{opacity:<low>}}` with `ease-in-out`, `period` ms long: the opacity at `now`. Still when the motion is not full.
+fn breathe(now: u64, period: u64, low: f32) -> f32 {
+    if style::anim() != style::Anim::Full {
+        return 1.0;
+    }
+    let ph = (now % period) as f32 / period as f32;
+    1.0 - (1.0 - low) * EASE_IN_OUT.ease(1.0 - (2.0 * ph - 1.0).abs())
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(c: &mut Canvas<'_>, lay: &Layout, v: &View, live: &Live, m: &Motion, look: &Look, pal: &Palette, dock: bool, vert: bool) {
@@ -67,8 +82,14 @@ pub(super) fn paint(c: &mut Canvas<'_>, lay: &Layout, v: &View, live: &Live, m: 
         Item { rect: if vert { it.rect.shift(0.0, d) } else { it.rect.shift(d, 0.0) }, ..*it }
     };
     let rest = |c: &mut Canvas<'_>| {
+        capsule(c, lay);
         for it in lay.items.iter().filter(|it| !is_carried(it)) {
             match it.kind {
+                Kind::Mon => {
+                    if let Some(seg) = v.mon.get(it.idx) {
+                        mon(c, it, seg, v, m, now, pal, vert);
+                    }
+                }
                 Kind::ShowDesk => shd(c, it, bar, v, m, now, look, pal, vert),
                 Kind::App => app(c, &placed(it), &v.apps[it.idx], m, now, pal, dock, vert, left),
                 _ => button(c, it, lay, v, live, m, pal, dock, vert),
@@ -96,6 +117,101 @@ pub(super) fn paint(c: &mut Canvas<'_>, lay: &Layout, v: &View, live: &Live, m: 
             app(c, &at, &v.apps[it.idx], m, now, pal, dock, vert, left);
         });
     }
+}
+
+/// The load capsule (`.monwrap`) around its segments: 2 px of padding, radius 13, the ink from 8 % down to 4 %, a 7 % ring inside
+/// and a lit top edge.
+fn capsule(c: &mut Canvas<'_>, lay: &Layout) {
+    let mut segs = lay.items.iter().filter(|it| it.kind == Kind::Mon).map(|it| it.rect);
+    let Some(first) = segs.next() else { return };
+    let last = segs.last().unwrap_or(first);
+    let r = Rect::new(first.x - 2.0, first.y - 2.0, last.x + last.w - first.x + 4.0, last.y + last.h - first.y + 4.0);
+    c.gradient(r, 13.0, Rgba::white(0.08), Rgba::white(0.04));
+    c.ring(r, 13.0, 1.0, Rgba::white(0.07));
+    c.inset_edge(r, 13.0, 1.0, Rgba::white(0.05));
+}
+
+/// A segment of the load capsule (`.mon`): the ring with a dot at the end of its arc (or the last minute as twelve bars), the
+/// number in a column of a fixed width with tabular digits, so that 9 %, 10 % and 100 % take the same room, and CPU or RAM under
+/// it. A vertical bar stacks the ring over the text and never draws the graph. From 85 % the segment is amber on an amber backing
+/// and its arc (or its last bar) breathes.
+#[allow(clippy::too_many_arguments)]
+fn mon(c: &mut Canvas<'_>, it: &Item, seg: &MonSeg, v: &View, m: &Motion, now: u64, pal: &Palette, vert: bool) {
+    let (r, d) = (it.rect, mon_dim(v.size));
+    let hot = seg.pct >= MON_HOT;
+    let hover = m.val(it.key, BG, now);
+    if hot {
+        c.fill(r, 11.0, HOT_BG.alpha(if style::light() { 0.16 } else { 0.14 }).fade(1.0 - hover / 0.1));
+    }
+    c.fill(r, 11.0, Rgba::white(hover));
+    if it.idx > 0 {
+        // the rule between the segments: 3 px before the second one, over the middle 56 %
+        let line = if vert { Rect::new(r.x + r.w * 0.22, r.y - 3.0, r.w * 0.56, 1.0) } else { Rect::new(r.x - 3.0, r.y + r.h * 0.22, 1.0, r.h * 0.56) };
+        c.fill(line, 0.0, Rgba::white(0.1));
+    }
+    let ink = if hot { HOT } else { pal.accent.accent_text() };
+    let pulse = if hot { breathe(now, 1600, 0.35) } else { 1.0 };
+    let graph = v.mon_graph && !vert;
+    let left = r.x + d.gap - 1.0;
+    // where the text column starts, and its top
+    let (tx, top) = if vert {
+        (r.cx() - d.text / 2.0, r.y + 7.0 + d.ring + 3.0)
+    } else {
+        (left + if graph { d.graph.0 } else { d.ring } + d.gap, r.cy() - d.text_h() / 2.0)
+    };
+    if graph {
+        let (gw, gh) = d.graph;
+        let (step, bottom) = ((gw - 2.4) / 11.0, r.cy() + gh / 2.0);
+        for i in 0..12 {
+            let h = (m.val(it.key, BAR0 + i as u8, now) * gh).max(2.0);
+            let o = (0.22 + 0.78 * (i as f32 / 11.0).powf(1.6)) * if i == 11 { pulse } else { 1.0 };
+            c.fill(Rect::new(left + step * i as f32, bottom - h, 2.4, h), 1.2, ink.fade(o));
+        }
+    } else {
+        // the mockup's ring is drawn in a 22 px box: radius 8.6, 2.4 thick, the dot 1.9
+        let centre = if vert { (r.cx(), r.y + 7.0 + d.ring / 2.0) } else { (left + d.ring / 2.0, r.cy()) };
+        let k = d.ring / 22.0;
+        let (rad, w, dot) = (8.6 * k, 2.4 * k, 1.9 * k);
+        let sweep = 3.6 * m.val(it.key, ARC, now).clamp(0.0, 100.0);
+        c.arc(centre, rad, 0.0, 360.0, w, Rgba::white(0.13));
+        let arc = ink.fade(pulse);
+        if !style::light() {
+            // `drop-shadow(0 0 2.5px ..55%)`: a soft halo around the arc
+            c.arc(centre, rad, -90.0, sweep, w + 2.5, arc.fade(0.16));
+            c.arc(centre, rad, -90.0, sweep, w + 5.0, arc.fade(0.07));
+        }
+        c.arc(centre, rad, -90.0, sweep, w, arc);
+        let a = (sweep - 90.0).to_radians();
+        let (px, py) = (centre.0 + rad * a.cos(), centre.1 + rad * a.sin());
+        if style::light() {
+            c.circle(px, py, dot + 0.5, ink);
+            c.circle(px, py, dot - 0.5, Rgba::pure_white(1.0));
+        } else {
+            c.circle(px, py, dot + 0.3, Rgba::new(0.0, 0.0, 0.0, 0.28));
+            c.circle(px, py, dot, Rgba::pure_white(1.0));
+        }
+    }
+    let (num, sign, label) = (Font::new(d.num, 600).tabular().tracking(0.005), Font::new(d.num * 0.84, 500), Font::new(d.label, 600).tracking(0.08));
+    let (nh, lh) = (d.num * 1.1, d.label * 1.1);
+    let text = seg.pct.clamp(0, 100).to_string();
+    let w = c.measure(&text, num);
+    c.text(&text, Rect::new(tx, top, d.text, nh), num, if hot { HOT } else { pal.text }, Align::Start);
+    // the sign is smaller and sits on the number's baseline
+    c.text("%", Rect::new(tx + w + 1.0, top + d.num * 0.06, d.text, nh), sign, if hot { HOT.fade(0.75) } else { T3 }, Align::Start);
+    c.text(if seg.key == MON_CPU { "CPU" } else { "RAM" }, Rect::new(tx, top + nh + 1.0, d.text + 8.0, lh), label, T3, Align::Start);
+}
+
+/// A tray icon on a lighter bar (`.ti`): 19 px. A blinking one flickers with a period of a second (whole, 35 % for the middle
+/// half, whole again: `steps(2, jump-none)`) over a soft glow of the accent that breathes with it.
+fn tray2_icon(c: &mut Canvas<'_>, r: Rect, icon: HICON, blink: bool, pal: &Palette, now: u64) {
+    let mut op = 1.0;
+    if blink {
+        c.fill(Rect::new(r.x + 3.0, r.y + 6.0, r.w - 6.0, r.h - 12.0), 9.0, pal.accent.alpha(0.26 * breathe(now, 1000, 0.0)));
+        if style::anim() == style::Anim::Full && (250..750).contains(&(now % 1000)) {
+            op = 0.35;
+        }
+    }
+    c.hicon(icon, Rect::new(r.cx() - 9.5, r.cy() - 9.5, 19.0, 19.0), op);
 }
 
 /// The show-desktop button (`.shd`): a glow from the outer edge (ink 13 %, or the accent's 24 % while "on") and, in the middle, a
@@ -161,7 +277,11 @@ fn button(c: &mut Canvas<'_>, it: &Item, lay: &Layout, v: &View, live: &Live, m:
         Kind::Chevron => c.icon(icons::CHEVRON, (cx, cy), 15.0, 2.2, ink, m.val(it.key, TURN, now)),
         Kind::Tray => {
             if let Some(&i) = v.tray.get(it.idx) {
-                c.hicon(i, Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), 1.0);
+                if v.tray2 && !v.full {
+                    tray2_icon(c, r, i, v.blink.get(it.idx).copied().unwrap_or(false), pal, now);
+                } else {
+                    c.hicon(i, Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), 1.0);
+                }
             }
         }
         Kind::Lang => {
@@ -177,7 +297,7 @@ fn button(c: &mut Canvas<'_>, it: &Item, lay: &Layout, v: &View, live: &Live, m:
         Kind::Power => c.icon(icons::POWER, (cx, cy), 18.0, 1.9, ink, 0.0),
         Kind::Clock => clock(c, r, v, pal, dock, vert, (m, now)),
         Kind::Rec => rec_button(c, r, v, a, vert, now),
-        Kind::App | Kind::ShowDesk => {}
+        Kind::App | Kind::ShowDesk | Kind::Mon => {}
     }
 }
 

@@ -256,6 +256,8 @@ impl App for Tm {
                 self.show_window(cx);
                 if wp == crate::single::SHOW_STARTUP {
                     self.go_page(Page::Startup); // a second `taskmgr /0 /startup` (Settings' startup apps)
+                } else if wp == crate::single::SHOW_PERFORMANCE {
+                    self.go_page(Page::Performance); // a second `taskmgr /performance` (the bar's processor and memory widgets)
                 }
             }
             MSG_TRAY_CMD => {

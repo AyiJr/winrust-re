@@ -129,28 +129,43 @@ fn main() {
         return;
     }
     let ifeo = sys::taskmgr_args(&args); // Some = started in place of taskmgr.exe
+    // `taskmgr /0 /startup` (how Settings opens the startup page) and `taskmgr /performance` (the bar's load widgets) ask for a page
+    let mut asked = ifeo.as_deref().map_or(0, single::asked);
     // One Task Manager at a time: a second start shows the window of the first (from the tray too) and ends. Before the hop to
     // administrator rights below, so the foreground the key or the click gave us can be passed on.
     if !args.iter().any(|a| a == single::RELAUNCHED)
         && let Some(h) = single::running()
     {
         if !args.iter().any(|a| a == "--tray") {
-            single::bring(h, ifeo.as_deref().is_some_and(|a| a.to_lowercase().contains("/startup")));
+            single::bring(h, asked);
         }
         return;
     }
     // Without administrator rights the manager cannot end protected processes (Malwarebytes and the like): start again through the
-    // scheduler's task, with rights and no UAC. "--tray" goes in a file: the task has no arguments.
-    let tray_flag = store::dir().join("tray.flag");
+    // scheduler's task, with rights and no UAC. "--tray" and the page asked for go in files: the task has no arguments.
+    let (tray_flag, page_flag) = (store::dir().join("tray.flag"), store::dir().join("page.flag"));
     if !sys::is_admin() {
         if args.iter().any(|a| a == "--tray") {
             let _ = std::fs::create_dir_all(store::dir());
             let _ = std::fs::write(&tray_flag, "");
         }
+        if asked != 0 {
+            let _ = std::fs::create_dir_all(store::dir());
+            let _ = std::fs::write(&page_flag, asked.to_string());
+        }
         if sys::run_elevated_task() {
             return;
         }
         let _ = std::fs::remove_file(&tray_flag);
+        let _ = std::fs::remove_file(&page_flag);
+    } else if asked == 0 {
+        // the copy the task started: the page the first one was asked for a moment ago (an old file is nobody's wish any more)
+        let fresh = std::fs::metadata(&page_flag).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() < 30));
+        let text = std::fs::read_to_string(&page_flag).unwrap_or_default();
+        let _ = std::fs::remove_file(&page_flag);
+        if fresh {
+            asked = text.trim().parse().unwrap_or(0);
+        }
     }
     // We stand in for the system's task manager: if we fall, Ctrl+Shift+Esc must not be left without an answer.
     // (panic = "abort" calls this hook first anyway.) The shared hook (crash::install, first thing in main) has written the message
@@ -167,9 +182,12 @@ fn main() {
 
     store::trim_history(10_080);
     let cfg = store::load();
-    // `taskmgr /0 /startup` (how Settings opens the startup page) goes straight to that page
-    let startup_asked = ifeo.as_deref().is_some_and(|a| a.to_lowercase().contains("/startup"));
-    let page = if startup_asked { Page::Startup } else { NAV.get(cfg.view).map_or(Page::Processes, |n| n.0) };
+    // a page that was asked for is where the window opens
+    let page = match asked {
+        single::SHOW_STARTUP => Page::Startup,
+        single::SHOW_PERFORMANCE => Page::Performance,
+        _ => NAV.get(cfg.view).map_or(Page::Processes, |n| n.0),
+    };
     let app = Tm::new(Arc::new(Real::new()), Data::new(cfg), None, hidden, page);
     single::hold();
     let code = run(Box::new(app), Options { class: single::CLASS, size: (1280.0, 780.0), icon: 1, place_file: place_path("rtaskmgr") });

@@ -78,6 +78,7 @@ mod jumplist;
 mod wndproc;
 mod refresh;
 mod frame;
+mod load;
 use ui::bar::{self as barui, keys::*};
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*, qs::*, wins::*, appbar::*, icons::*, pins::*, fullscreen::*, snap::*, launch::*, jumplist::*, wndproc::*, refresh::*, frame::*};
 use windows::{
@@ -198,6 +199,8 @@ struct TIcon {
     hidden: bool,
     tip: String,
     key: String, // owner exe file name, lower-case: what the "keep on the bar" choice is stored under
+    exe: String, // its full path, lower-case ("" if unknown): the program's name and, once it has closed, its icon
+    changed: [u32; 3], // ticks of the last three times the program changed the icon's picture (see `tray::blinks`)
 }
 const WM_COPYDATA: u32 = 0x4A;
 #[repr(C)]
@@ -279,6 +282,8 @@ unsafe fn tip_text(h: i32) -> String {
         POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机").into(),
         0 => "Start".into(),
         TAPP => "Hidden icons".into(),
+        TAPP2 => t!("Выбрать значки трея для этой панели", "Choose tray icons for this bar", ja: "このバーのトレイ アイコンを選択", pt: "Escolher ícones da bandeja para esta barra", zh: "选择此任务栏的托盘图标").into(),
+        t if t > TAPP2 && t < TAPP2 + 100 => tray2_idx().get((t - TAPP2 - 1) as usize).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|i| i.tip.clone()))).unwrap_or_default(),
         REC_I => t!("Остановить запись (Win+Shift+R)", "Stop and save (Win+Shift+R)", ja: "録画を停止して保存 (Win+Shift+R)", pt: "Parar e salvar (Win+Shift+R)", zh: "停止并保存 (Win+Shift+R)").into(),
         GEAR => t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置").into(),
         SHOWDESK if desk_on() => t!("Вернуть окна · Win+D · наведите, чтобы заглянуть", "Bring the windows back · Win+D · hover to peek", ja: "ウィンドウを元に戻す · Win+D · ポイントでプレビュー", pt: "Trazer as janelas de volta · Win+D · aponte para espiar", zh: "还原窗口 · Win+D · 悬停以预览").into(),

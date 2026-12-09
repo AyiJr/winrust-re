@@ -38,6 +38,11 @@ pub mod keys {
     pub const REC_I: i32 = -17;
     /// The one quick-settings button around Wi-Fi, volume and battery.
     pub const SYS_GRP: i32 = -11;
+    /// The two segments of the load capsule: the processor's and the memory's.
+    pub const MON_CPU: i32 = -20;
+    pub const MON_RAM: i32 = -21;
+    /// A lighter bar's own arrow and the tray icons chosen for it: `TAPP2 + slot`, like `TAPP`.
+    pub const TAPP2: i32 = -2000;
 }
 use keys::*;
 
@@ -108,6 +113,69 @@ pub struct AppView {
     pub color: Rgba,
 }
 
+/// One segment of the load capsule (`.mon`): the processor's or the memory's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonSeg {
+    /// `MON_CPU` or `MON_RAM`.
+    pub key: i32,
+    /// The load now, 0..100.
+    pub pct: i32,
+    /// The last minute as twelve bars, oldest first, each 0..1 of the graph's height.
+    pub bars: [f32; 12],
+}
+
+/// The sizes of the load capsule for a bar size (the mockup's `.monwrap`, `.mz0`, `.mz2`): the capsule's height, the ring, the
+/// graph, the fixed text column, the number's and the label's type, and the gap between the parts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonDim {
+    pub h: f32,
+    pub ring: f32,
+    pub graph: (f32, f32),
+    pub text: f32,
+    pub num: f32,
+    pub label: f32,
+    pub gap: f32,
+}
+
+#[must_use]
+pub const fn mon_dim(size: u8) -> MonDim {
+    match size {
+        0 => MonDim { h: 32.0, ring: 18.0, graph: (32.0, 17.0), text: 28.0, num: 11.5, label: 9.0, gap: 7.0 },
+        1 => MonDim { h: 36.0, ring: 22.0, graph: (38.0, 20.0), text: 31.0, num: 12.5, label: 9.5, gap: 8.0 },
+        _ => MonDim { h: 42.0, ring: 26.0, graph: (46.0, 24.0), text: 36.0, num: 14.5, label: 10.5, gap: 10.0 },
+    }
+}
+
+impl MonDim {
+    /// The two lines of the text column (`line-height: 1.1`, 1 px apart).
+    #[must_use]
+    pub fn text_h(&self) -> f32 {
+        (self.num + self.label) * 1.1 + 1.0
+    }
+
+    /// A segment along a horizontal bar: `padding: 0 (gap + 2) 0 (gap - 1)`, the ring or the graph, the gap, the text column.
+    #[must_use]
+    pub fn seg_w(&self, graph: bool) -> f32 {
+        3.0 * self.gap + 1.0 + if graph { self.graph.0 } else { self.ring } + self.text
+    }
+
+    /// A segment along a vertical bar: `padding: 7px 0 6px`, the ring, 3 px, the text column.
+    #[must_use]
+    pub fn seg_h(&self) -> f32 {
+        7.0 + self.ring + 3.0 + self.text_h() + 6.0
+    }
+}
+
+/// From 85 % a segment is under high load: it turns amber.
+pub const MON_HOT: i32 = 85;
+
+/// How far from the bar the load card stands: 14 px from its segment (`.mtip`), and the segment lies inside the bar.
+#[must_use]
+pub fn mon_tip_gap(sh: &Shape, size: u8) -> f32 {
+    let inside = if sh.vert { 6.0 } else { (sh.thick - (mon_dim(size).h - 4.0)) / 2.0 };
+    (14.0 - inside).max(3.0)
+}
+
 /// Everything the bar shows.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -144,6 +212,14 @@ pub struct View {
     pub rec: Option<String>,
     /// The windows are away because of the show-desktop button: it is lit, and the next press brings them back.
     pub desk_on: bool,
+    /// The load capsule before the tray's arrow: the processor's segment, the memory's, both or none (the main bar only).
+    pub mon: Vec<MonSeg>,
+    /// The segments draw the last minute as bars instead of the ring (a vertical bar always draws the ring).
+    pub mon_graph: bool,
+    /// A lighter bar shows the tray icons chosen for the other monitors (`tray`) and an arrow before its clock.
+    pub tray2: bool,
+    /// Which of `tray` are blinking (a lighter bar's: the icon flickers on a glow); shorter than `tray` = the rest are not.
+    pub blink: Vec<bool>,
 }
 
 /// The pointer and the panels that are open.
@@ -183,6 +259,8 @@ pub enum Kind {
     App,
     Chevron,
     Tray,
+    /// A segment of the load capsule.
+    Mon,
     Lang,
     Qs,
     Restart,
@@ -320,6 +398,25 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         }
     };
     let mut right = Vec::new();
+    if !v.mon.is_empty() {
+        // `.monwrap`: 2 px of padding around the segments, 5 px between them (the group's own gap is part of both)
+        let (d, gap) = (mon_dim(v.size), if dock { 0.0 } else { 2.0 });
+        for (i, seg) in v.mon.iter().enumerate() {
+            let mut cell = if vert { Cell::btn(Kind::Mon, seg.key, i, d.seg_h(), bw - 4.0) } else { Cell::btn(Kind::Mon, seg.key, i, d.seg_w(v.mon_graph), d.h - 4.0) };
+            cell.mb = if i == 0 { 2.0 } else { 5.0 - gap };
+            cell.ma = if i + 1 == v.mon.len() { 2.0 } else { 0.0 };
+            right.push(cell);
+        }
+        right.push(rsep());
+    }
+    if !v.full && v.tray2 {
+        // a lighter bar with the other monitors' tray: the chosen icons (`.ti`, 34 wide), the arrow, a rule, then the clock
+        for i in 0..v.tray.len() {
+            right.push(b(Kind::Tray, TAPP2 + i as i32 + 1, i, 34.0, 40.0, 36.0));
+        }
+        right.push(b(Kind::Chevron, TAPP2, 0, 32.0, 40.0, 36.0));
+        right.push(rsep());
+    }
     if v.full {
         right.push(b(Kind::Chevron, TAPP, 0, 32.0, 40.0, 36.0));
         for i in 0..v.tray.len() {
@@ -517,6 +614,9 @@ const SHD_PILL: u8 = 13;
 const SLIDE: u8 = 14;
 const CARRY: u8 = 15;
 const MARK: u8 = 16;
+/// A segment of the load capsule: where its arc has got to (percent; `.7s`), and the first of its twelve bars (`.5s` each).
+const ARC: u8 = 17;
+const BAR0: u8 = 20;
 /// What the badge takes: 18 wide and 6 of air (the padding goes from 10 to 34).
 const BADGE_ROOM: f32 = 24.0;
 // bar-level properties
@@ -641,6 +741,8 @@ pub struct Placement {
     pub gone: bool,
     /// Another frame is needed (something is moving).
     pub busy: bool,
+    /// Something on the bar pulses by itself (a segment under high load, a blinking tray icon): a frame is wanted every 100 ms.
+    pub pulse: bool,
 }
 
 /// The renderer and the state of the bar.
@@ -868,6 +970,7 @@ impl Bar {
             shadow_alpha,
             gone: hide >= 0.999 && live.hidden,
             busy: self.motion.running(now),
+            pulse: style::anim() == style::Anim::Full && (v.mon.iter().any(|s| s.pct >= MON_HOT) || (v.tray2 && v.blink.contains(&true))),
         };
         self.place = place;
         place
@@ -991,6 +1094,12 @@ impl Bar {
                 _ => {
                     let a = if hover { if it.kind == Kind::Power { 0.16 } else { 0.1 } } else if open { open_a } else { 0.0 };
                     m.go(key, BG, a, now, 250, EASE);
+                    if let Some(seg) = v.mon.get(it.idx).filter(|_| it.kind == Kind::Mon) {
+                        m.go(key, ARC, seg.pct as f32, now, 700, SPRING);
+                        for (i, h) in seg.bars.iter().enumerate() {
+                            m.go(key, BAR0 + i as u8, *h, now, 500, SPRING);
+                        }
+                    }
                     match it.kind {
                         Kind::Gear => m.go(key, TURN, if live.gear { 60.0 } else { 0.0 }, now, 500, SNAP),
                         Kind::Chevron => m.go(key, TURN, if live.tray { 180.0 } else { 0.0 }, now, 350, SPRING),

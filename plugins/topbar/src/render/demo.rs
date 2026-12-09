@@ -6,6 +6,55 @@ thread_local! {
     pub(super) static DEMO: std::cell::RefCell<Vec<ui::tray_popup::Cell>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    static PICKS: std::cell::RefCell<Vec<ui::tray_pick::Row>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Exes whose icons stand in for the tray icons of the mockup's eight programs.
+pub(super) const PICK_EXES: [&str; 8] = [
+    r"C:\Windows\System32\SecurityHealthSystray.exe",
+    r"C:\Windows\System32\mmc.exe",
+    r"C:\Windows\System32\control.exe",
+    r"C:\Windows\System32\cmd.exe",
+    r"C:\Windows\System32\mstsc.exe",
+    r"C:\Windows\System32\notepad.exe",
+    r"C:\Windows\System32\dxdiag.exe",
+    r"C:\Windows\System32\charmap.exe",
+];
+
+/// The rows of a lighter bar's tray menu in one of the mockup's states: `three` chosen (the default), `none`, `limit` (four,
+/// the rest step back) and `closed` (four chosen, Spotify not running).
+pub(super) fn demo_picks(state: &str, icon: &dyn Fn(&str) -> windows::Win32::UI::WindowsAndMessaging::HICON) {
+    let apps = [
+        ("Windows Security", "Protected"),
+        ("OneDrive", "Syncing 3 files"),
+        ("Telegram", "2 unread chats"),
+        ("Discord", "Online"),
+        ("Mistgate VPN", "Disconnected"),
+        ("Spotify", "Paused"),
+        ("NVIDIA Settings", "Driver is up to date"),
+        ("WinRust updater", "Update ready"),
+    ];
+    let on: &[usize] = match state {
+        "none" => &[],
+        "limit" => &[0, 1, 2, 3],
+        "closed" => &[0, 1, 2, 5],
+        _ => &[0, 1, 2],
+    };
+    let rows = apps.iter().enumerate().map(|(i, (name, sub))| {
+        let away = state == "closed" && i == 5;
+        let sub = if away { t!("Закрыто · вернётся при запуске", "Closed · returns when it starts", ja: "終了 · 起動すると戻ります", pt: "Fechado · volta ao iniciar", zh: "已关闭 · 启动后恢复") } else { sub };
+        ui::tray_pick::Row { key: name.to_lowercase(), name: name.to_string(), sub: sub.to_string(), icon: icon(PICK_EXES[i]), on: on.contains(&i), away }
+    });
+    // as the bar lists them: the programs that run, then the chosen ones that do not
+    let (run, away): (Vec<_>, Vec<_>) = rows.partition(|r| !r.away);
+    PICKS.set(run.into_iter().chain(away).collect());
+}
+
+pub(super) fn demo_pick_rows() -> Vec<ui::tray_pick::Row> {
+    PICKS.with_borrow(Clone::clone)
+}
+
 pub(super) fn demo_cells() -> Vec<ui::tray_popup::Cell> {
     DEMO.with_borrow(|d| d.iter().map(|c| ui::tray_popup::Cell { icon: c.icon, tip: c.tip.clone(), token: c.token }).collect())
 }

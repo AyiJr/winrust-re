@@ -22,6 +22,10 @@ fn view(apps: usize) -> View {
         dnd: false,
         rec: None,
         desk_on: false,
+        mon: Vec::new(),
+        mon_graph: false,
+        tray2: false,
+        blink: Vec::new(),
     }
 }
 
@@ -411,4 +415,142 @@ fn the_recording_button_stands_before_the_clock_and_takes_room_only_while_record
     assert!((clock.x - (rec.x + rec.w) - 8.0).abs() < 0.01, "6 px of margin and the row's 2 px gap before the clock: {rec:?} {clock:?}");
     assert!(rec.w > 55.0 && rec.w < 70.0, "dot, time and padding: {}", rec.w);
     assert_eq!(on.hit(rec.cx(), rec.cy()), REC_I);
+}
+
+fn segs(cpu: i32, ram: i32) -> Vec<MonSeg> {
+    vec![MonSeg { key: MON_CPU, pct: cpu, bars: [0.5; 12] }, MonSeg { key: MON_RAM, pct: ram, bars: [0.5; 12] }]
+}
+
+#[test]
+fn the_load_capsule_stands_before_the_trays_arrow_in_the_sizes_of_the_design() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: COM for WIC on the test thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+    let mut g = Gfx::new(1.0).expect("the renderer");
+    // (bar size, the capsule's height, a ring segment's width, a graph segment's width)
+    for (size, h, ring, graph) in [(0u8, 32.0, 68.0, 82.0), (1, 36.0, 78.0, 94.0), (2, 42.0, 93.0, 113.0)] {
+        let sh = shape(Style::Classic, Side::Bottom, size);
+        let mut v = View { size, mon: segs(23, 48), ..view(3) };
+        let lay = layout(&mut g, &v, &sh, sh.thick, Some(1440.0), 0.0);
+        let (cpu, ram, arrow) = (lay.rect_of(MON_CPU).expect("cpu"), lay.rect_of(MON_RAM).expect("ram"), lay.rect_of(TAPP).expect("the arrow"));
+        assert_eq!((cpu.w, cpu.h, ram.w), (ring, h - 4.0, ring), "size {size}: the segments are the capsule less its 2 px of padding");
+        assert!((ram.x - (cpu.x + cpu.w) - 5.0).abs() < 0.01, "5 px between the segments");
+        assert!((cpu.cy() - sh.thick / 2.0).abs() < 0.01, "in the middle of the bar");
+        // after the capsule: its 2 px of padding, the group's gap, the rule with its 6 px margins, the gap again
+        assert!((arrow.x - (ram.x + ram.w) - (2.0 + 2.0 + 6.0 + 1.0 + 6.0 + 2.0)).abs() < 0.01, "{ram:?} {arrow:?}");
+        assert_eq!((lay.hit(cpu.cx(), cpu.cy()), lay.hit(ram.cx(), ram.cy()), lay.hit(cpu.x + cpu.w + 2.5, cpu.cy())), (MON_CPU, MON_RAM, NONE));
+        v.mon_graph = true;
+        let wide = layout(&mut g, &v, &sh, sh.thick, Some(1440.0), 0.0);
+        assert_eq!(wide.rect_of(MON_CPU).unwrap().w, graph, "size {size}: the graph is wider than the ring");
+        // the number's column is fixed: 9 %, 10 % and 100 % take the same room
+        let widths: Vec<f32> = [9, 10, 100].into_iter().map(|p| layout(&mut g, &View { mon: segs(p, p), ..v.clone() }, &sh, sh.thick, Some(1440.0), 0.0).rect_of(MON_RAM).unwrap().w).collect();
+        assert!(widths.iter().all(|w| *w == graph), "{widths:?}");
+        let d = mon_dim(size);
+        assert_eq!((d.h, d.ring, d.graph, d.text, d.num, d.label), [(32.0, 18.0, (32.0, 17.0), 28.0, 11.5, 9.0), (36.0, 22.0, (38.0, 20.0), 31.0, 12.5, 9.5), (42.0, 26.0, (46.0, 24.0), 36.0, 14.5, 10.5)][usize::from(size)]);
+    }
+    // one widget on: one segment; none: no capsule and no rule of its own
+    let sh = shape(Style::Classic, Side::Bottom, 1);
+    let one = layout(&mut g, &View { mon: segs(23, 48)[..1].to_vec(), ..view(3) }, &sh, sh.thick, Some(1440.0), 0.0);
+    assert!(one.rect_of(MON_CPU).is_some() && one.rect_of(MON_RAM).is_none());
+    let (none, with) = (layout(&mut g, &view(3), &sh, sh.thick, Some(1440.0), 0.0), layout(&mut g, &View { mon: segs(1, 1), ..view(3) }, &sh, sh.thick, Some(1440.0), 0.0));
+    assert!(none.items.iter().all(|i| i.kind != Kind::Mon));
+    assert_eq!(with.lines.len(), none.lines.len() + 1);
+    assert_eq!(none.rect_of(TAPP).map(|r| r.x), with.rect_of(TAPP).map(|r| r.x), "the rest of the right group stays where it was");
+}
+
+#[test]
+fn a_vertical_bar_stacks_the_segments_and_never_draws_the_graph() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: COM for WIC on the test thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+    let mut g = Gfx::new(1.0).expect("the renderer");
+    let sh = shape(Style::Classic, Side::Left, 1);
+    let ring = layout(&mut g, &View { side: Side::Left, mon: segs(23, 48), ..view(3) }, &sh, sh.thick, Some(900.0), 0.0);
+    let graph = layout(&mut g, &View { side: Side::Left, mon: segs(23, 48), mon_graph: true, ..view(3) }, &sh, sh.thick, Some(900.0), 0.0);
+    let (cpu, ram) = (ring.rect_of(MON_CPU).unwrap(), ring.rect_of(MON_RAM).unwrap());
+    assert_eq!(graph.rect_of(MON_CPU), Some(cpu), "the graph switch changes nothing on a vertical bar");
+    // the capsule is the bar less 4 px each side, the segments 2 px inside it: the ring (22), 3 px, the number and the label
+    assert_eq!((cpu.x, cpu.w), (6.0, sh.thick - 12.0));
+    assert!((cpu.h - (7.0 + 22.0 + 3.0 + (12.5 + 9.5) * 1.1 + 1.0 + 6.0)).abs() < 0.01, "{cpu:?}");
+    assert!((ram.y - (cpu.y + cpu.h) - 5.0).abs() < 0.01 && ram.x == cpu.x, "one under the other, 5 px apart");
+    assert!(ram.y + ram.h < ring.rect_of(TAPP).unwrap().y, "above the tray's arrow");
+}
+
+#[test]
+fn the_arc_glides_to_a_new_reading_and_only_a_segment_under_high_load_keeps_asking_for_frames() {
+    if style::anim() != style::Anim::Full {
+        return; // the timings below are the full motion's (the machine's own choice is read, like every frame does)
+    }
+    let mut b = bar();
+    let calm = View { mon: segs(20, 48), ..view(3) };
+    let p = b.frame(&calm, &live(0));
+    assert!(!p.pulse);
+    assert_eq!(b.motion.val(MON_CPU, ARC, 0), 20.0, "the first sight is where it is");
+    b.frame(&View { mon: segs(60, 48), ..view(3) }, &live(10_000));
+    let (mid, p) = (b.motion.val(MON_CPU, ARC, 10_350), b.frame(&View { mon: segs(60, 48), ..view(3) }, &live(10_350)));
+    assert!(mid > 20.0 && mid < 60.0 && p.busy, "half way after .35 s: {mid}");
+    let p = b.frame(&View { mon: segs(60, 48), ..view(3) }, &live(10_701));
+    assert_eq!((b.motion.val(MON_CPU, ARC, 10_701), p.busy, p.pulse), (60.0, false, false), "there after .7 s, and the bar is at rest");
+    // the bars take .5 s
+    let mut tall = segs(60, 48);
+    tall[0].bars = [1.0; 12];
+    b.frame(&View { mon: tall.clone(), ..view(3) }, &live(20_000));
+    assert!(b.motion.val(MON_CPU, BAR0 + 11, 20_250) < 1.0);
+    assert_eq!(b.motion.val(MON_CPU, BAR0 + 11, 20_500), 1.0);
+    // 85 % is high load: the segment breathes, so the bar wants its slow pulse (and nothing else)
+    let hot = View { mon: segs(85, 48), ..view(3) };
+    b.frame(&hot, &live(30_000));
+    let p = b.frame(&hot, &live(40_000));
+    assert!(p.pulse && !p.busy, "a pulse ten times a second, not a frame at every refresh");
+    assert!(!b.frame(&View { mon: segs(84, 84), ..view(3) }, &live(50_000)).pulse);
+    assert!(!b.frame(&view(3), &live(60_000)).pulse, "no widget: nothing pulses");
+}
+
+#[test]
+fn a_lighter_bar_shows_the_chosen_tray_icons_and_an_arrow_before_its_clock_when_asked() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: COM for WIC on the test thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+    let mut g = Gfx::new(1.0).expect("the renderer");
+    let sh = shape(Style::Classic, Side::Bottom, 1);
+    let icons = |n: usize| vec![HICON(std::ptr::null_mut()); n];
+    let lighter = |tray2: bool, n: usize| View { full: false, tray2, tray: icons(n), screen: (1920.0, 1080.0), ..view(3) };
+    let lay = layout(&mut g, &lighter(true, 3), &sh, sh.thick, Some(1920.0), 0.0);
+    let x = |k: i32| lay.rect_of(k).unwrap_or_else(|| panic!("{k}")).x;
+    let (a, arrow, clock) = (lay.rect_of(TAPP2 + 1).unwrap(), lay.rect_of(TAPP2).unwrap(), lay.rect_of(CLOCK).unwrap());
+    assert_eq!((a.w, a.h, arrow.w, arrow.h), (34.0, 40.0, 32.0, 40.0), "`.ti` and the arrow");
+    assert!(x(TAPP2 + 1) < x(TAPP2 + 2) && x(TAPP2 + 2) < x(TAPP2 + 3) && x(TAPP2 + 3) < arrow.x && arrow.x < clock.x, "icons, arrow, clock");
+    assert!((x(TAPP2 + 2) - x(TAPP2 + 1) - 36.0).abs() < 0.01, "2 px apart");
+    assert!((clock.x - (arrow.x + arrow.w) - (2.0 + 6.0 + 1.0 + 6.0 + 2.0)).abs() < 0.01, "a rule between the arrow and the clock");
+    assert_eq!((lay.hit(a.cx(), a.cy()), lay.hit(arrow.cx(), arrow.cy())), (TAPP2 + 1, TAPP2));
+    assert!(lay.rect_of(TAPP).is_none() && lay.rect_of(LANG).is_none(), "still the lighter bar: no main tray, no language");
+    // nothing chosen: only the arrow
+    let none = layout(&mut g, &lighter(true, 0), &sh, sh.thick, Some(1920.0), 0.0);
+    assert!(none.rect_of(TAPP2).is_some() && none.rect_of(TAPP2 + 1).is_none());
+    assert_eq!(none.rect_of(TAPP2).map(|r| r.x), Some(arrow.x), "the arrow keeps its place, the icons grow to its left");
+    // the switch off: neither the icons nor the arrow, and the clock where it always was
+    let off = layout(&mut g, &lighter(false, 3), &sh, sh.thick, Some(1920.0), 0.0);
+    assert!(off.items.iter().all(|i| !matches!(i.kind, Kind::Tray | Kind::Chevron)));
+    assert_eq!(off.rect_of(CLOCK).map(|r| r.x), Some(clock.x));
+    // the whole bar is not touched by the switch: its own tray, under its own keys
+    let full = layout(&mut g, &View { tray2: true, tray: icons(2), ..view(3) }, &sh, sh.thick, Some(1440.0), 0.0);
+    assert!(full.rect_of(TAPP2).is_none() && full.rect_of(TAPP + 2).is_some());
+    // a vertical lighter bar: the same, one under the other
+    let vsh = shape(Style::Classic, Side::Left, 1);
+    let v = layout(&mut g, &View { side: Side::Left, ..lighter(true, 2) }, &vsh, vsh.thick, Some(1080.0), 0.0);
+    let (i1, i2, ar, cl) = (v.rect_of(TAPP2 + 1).unwrap(), v.rect_of(TAPP2 + 2).unwrap(), v.rect_of(TAPP2).unwrap(), v.rect_of(CLOCK).unwrap());
+    assert!(i1.y < i2.y && i2.y < ar.y && ar.y < cl.y);
+}
+
+#[test]
+fn a_blinking_icon_of_a_lighter_bar_asks_for_the_slow_pulse() {
+    if style::anim() != style::Anim::Full {
+        return; // nothing flickers under reduced motion
+    }
+    let mut b = bar();
+    let v = View { full: false, tray2: true, tray: vec![HICON(std::ptr::null_mut()); 2], blink: vec![false, true], ..view(3) };
+    b.frame(&v, &live(0));
+    assert!(b.frame(&v, &live(10_000)).pulse);
+    assert!(!b.frame(&View { blink: vec![false, false], ..v.clone() }, &live(20_000)).pulse, "it stopped blinking");
+    assert!(!b.frame(&View { tray2: false, ..v }, &live(30_000)).pulse, "the switch is off: the icon is not shown");
 }
