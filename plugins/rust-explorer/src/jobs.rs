@@ -291,12 +291,30 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         return Err(format!("{} file(s) were not copied:\n{}{more}{kept}", errors.len(), errors[..errors.len().min(5)].join("\n")));
     }
     if then_delete {
-        for src in from {
-            let r = if fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) { fs::remove_dir_all(src) } else { fs::remove_file(src) };
-            r.map_err(|e| format!("Copied, but {} could not be removed: {e}", src.display()))?;
+        let stayed = remove_moved(&entries);
+        if !stayed.is_empty() {
+            let more = if stayed.len() > 5 { format!("\n... and {} more", stayed.len() - 5) } else { String::new() };
+            return Err(format!("Copied, but {} item(s) stayed in the source (changed or added after the move began, or could not be removed):\n{}{more}", stayed.len(), stayed[..stayed.len().min(5)].join("\n")));
         }
     }
     Ok(())
+}
+
+/// After a move across drives: deletes from the source only what was scanned and copied (a file whose size changed since the scan was
+/// copied as it was then, so it stays), and a folder only when it is empty by then. Gives what stayed, with why.
+fn remove_moved(entries: &[Entry]) -> Vec<String> {
+    let mut stayed = vec![];
+    for (src, _, size) in entries.iter().rev() { // contents before their folder
+        let r = match size {
+            Some(n) if fs::metadata(src).is_ok_and(|m| m.len() != *n) => Err(std::io::Error::other("it changed after it was scanned")),
+            Some(_) => fs::remove_file(src),
+            None => fs::remove_dir(src), // not empty = something new is in it
+        };
+        if let Err(e) = r.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+            stayed.push(format!("{}: {e}", src.display()));
+        }
+    }
+    stayed
 }
 
 // ---------- ZIP / 7z ----------
@@ -556,6 +574,31 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("pack/keep.txt")).unwrap(), "theirs");
         assert!(!d.join("pack (2)").exists(), "the folder it made is gone");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Review finding: a move across drives deleted whole source folders, and with them files made there after the scan.
+    #[test]
+    fn a_move_deletes_only_what_it_scanned_and_copied() {
+        let d = tmp("late");
+        tree(&d);
+        let mut entries = vec![];
+        walk(&d.join("src"), PathBuf::from("src"), &mut entries).unwrap();
+        fs::write(d.join("src/a/late.txt"), "made after the scan").unwrap();
+        fs::write(d.join("src/one.txt"), "hello, and more than it was").unwrap(); // grew after the scan
+        let stayed = remove_moved(&entries);
+        assert_eq!(fs::read_to_string(d.join("src/a/late.txt")).unwrap(), "made after the scan");
+        assert_eq!(fs::read_to_string(d.join("src/one.txt")).unwrap(), "hello, and more than it was");
+        assert!(!d.join("src/a/two.bin").exists() && !d.join("src/a/b").exists(), "what was copied is gone, an emptied folder too");
+        assert!(d.join("src/a").is_dir(), "a folder with something left in it stays");
+        assert!(stayed.iter().any(|s| s.contains("one.txt")) && stayed.iter().any(|s| s.contains("src")), "it says what stayed: {stayed:?}");
+        // nothing new: everything goes, as before
+        let d2 = tmp("late2");
+        tree(&d2);
+        let mut e2 = vec![];
+        walk(&d2.join("src"), PathBuf::from("src"), &mut e2).unwrap();
+        assert!(remove_moved(&e2).is_empty() && !d2.join("src").exists());
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
     }
 
     #[test]
