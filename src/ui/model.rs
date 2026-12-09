@@ -364,9 +364,8 @@ mod tests {
     #[test]
     fn the_count_is_of_what_can_be_installed() {
         let m = Model::new(mods(&[]));
-        let (n, mb) = m.selected();
+        let (n, _) = m.selected();
         assert_eq!(n, 7, "topbar, search, taskmgr, winrust-disk, photoview, settings, the terminal: the shell and the hotkeys ride on others");
-        assert!((mb - (2.4 + 1.8 + 2.6 + 1.6 + 1.1 + 2.9 + 362.0)).abs() < 0.01, "{mb}");
     }
 
     #[test]

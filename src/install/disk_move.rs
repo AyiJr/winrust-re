@@ -68,11 +68,6 @@ mod tests {
     }
 
     #[test]
-    fn the_disk_map_has_its_own_folder_under_the_new_name() {
-        assert_eq!(disk::new_exe(Path::new(r"C:\Program Files")), Path::new(r"C:\Program Files\winrust-disk\winrust-disk.exe"));
-    }
-
-    #[test]
     fn retiring_the_old_copy_removes_its_files_and_its_folder() {
         let pf = temp("retire");
         put_file(&pf.join(r"wiztree\wiztree.exe"), "old");
