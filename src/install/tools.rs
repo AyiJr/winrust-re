@@ -85,6 +85,31 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
     removed
 }
 
+/// rust-explorer as an ordinary app next to the Windows taskbar ("rust-explorer · App only"): a copy of the file manager and a Start
+/// menu shortcut. Nothing of Windows is replaced and no folder handler is registered; the bar is not needed. The copy has a name of
+/// its own, so installing, updating or removing it never ends the rust-explorer that is the shell.
+pub(crate) fn files_dir() -> PathBuf {
+    program_files().join("winrust-files")
+}
+
+pub(crate) const FILES_EXE: &str = "rs-files.exe";
+const FILES_LNK: &str = "WinRust Explorer";
+
+pub(crate) fn files_install() -> Result<(), String> {
+    with_payload(&["rust-explorer.exe"], |d| {
+        let _ = run("taskkill", &["/f", "/im", FILES_EXE]);
+        fs::create_dir_all(files_dir()).map_err(|e| e.to_string())?;
+        let dst = files_dir().join(FILES_EXE);
+        put(&d.join("rust-explorer.exe"), &dst)?;
+        start_shortcut(FILES_LNK, &dst);
+        Ok(())
+    })
+}
+
+pub(crate) fn files_uninstall() -> Result<(), String> {
+    tool_remove(FILES_EXE, &files_dir(), Some(FILES_LNK))
+}
+
 pub(crate) const TERM_EXE: &str = winrust_common::terminal::OLD_EXE;
 
 /// The old built-in terminal, the fallback when WinRust Terminal cannot be downloaded (terminal.rs). A first install copies the exe like the other tools. An update must not end the open terminals, as the other tools' kill would:

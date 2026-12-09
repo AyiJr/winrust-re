@@ -1,6 +1,8 @@
 //! Default component selection for the installer window and `install all`.
 
 pub(crate) const RUST_EXPLORER: &str = "rust-explorer";
+/// The file manager alone, as an ordinary app next to the Windows taskbar (`install::tools::files_install`).
+pub(crate) const EXPLORER_APP: &str = "rust-explorer-app";
 
 /// The plugin a command-line name stands for: the disk map was called `wiztree` before it became `winrust-disk`, and scripts and
 /// habits that still say `plugin-launcher update wiztree` keep working. The terminal's crate (and folder in plugins\) is `rust-term`
@@ -15,7 +17,7 @@ pub(crate) fn canonical_name(n: &str) -> &str {
 }
 
 pub(crate) fn selected_by_default(name: &str, installed: bool) -> bool {
-    name != RUST_EXPLORER || installed
+    (name != RUST_EXPLORER && name != EXPLORER_APP) || installed
 }
 
 /// The "Express" choice of the window: the recommended components (not the Explorer replacement, never the extras), and
@@ -90,6 +92,8 @@ mod tests {
         assert!(express_pick("topbar", true, false));
         assert!(!express_pick(RUST_EXPLORER, true, false), "Explorer is replaced only on request");
         assert!(express_pick(RUST_EXPLORER, true, true), "an installed one is not removed");
+        assert!(!express_pick(EXPLORER_APP, true, false), "the file manager alone is only ever its own choice");
+        assert!(express_pick(EXPLORER_APP, true, true));
         assert!(!express_pick("purge", false, false) && !express_pick("debloat", false, false), "extras never by default");
         assert!(express_pick("debloat", false, true));
     }

@@ -137,6 +137,14 @@ pub struct Row {
     pub source: Source,
 }
 
+impl Row {
+    /// The file manager alone, an ordinary app next to the Windows taskbar: the row under the full one, which has it in it.
+    #[must_use]
+    pub fn solo(&self) -> bool {
+        self.id == "exapp"
+    }
+}
+
 const GEAR: &str = "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z";
 
 /// The file manager's folder and the task manager's pulse, for the finished page's chips and the rows' plates (the mockup shows the
@@ -146,7 +154,7 @@ pub const FOLDER_FRONT: &str = "M2.5 9.5A1.5 1.5 0 0 1 4 8h16a1.5 1.5 0 0 1 1.5 
 pub const PULSE_BOX: &str = "M6 3.5h12A3.5 3.5 0 0 1 21.5 7v10a3.5 3.5 0 0 1-3.5 3.5H6A3.5 3.5 0 0 1 2.5 17V7A3.5 3.5 0 0 1 6 3.5z";
 pub const PULSE_LINE: &str = "M5 13h3.2l2-5 3.4 9 2-4H19";
 
-pub static ROWS: [Row; 12] = [
+pub static ROWS: [Row; 13] = [
     Row {
         id: "topbar",
         name: "topbar",
@@ -238,6 +246,35 @@ pub static ROWS: [Row; 12] = [
         replaces: Some(["File Explorer", "Проводник", "エクスプローラー", "Explorador de Arquivos", "文件资源管理器"]),
         new: false,
         source: Source::Plugin("rust-explorer"),
+    },
+    Row {
+        id: "exapp",
+        name: "rust-explorer",
+        group: 0,
+        key: "",
+        title: "File manager · app only",
+        short: [
+            "Just the file manager, next to the Windows taskbar",
+            "Только файловый менеджер, рядом с панелью задач Windows",
+            "ファイル マネージャーだけを Windows のタスクバーと一緒に",
+            "Só o gerenciador de arquivos, ao lado da barra de tarefas do Windows",
+            "只装文件管理器，与 Windows 任务栏并用",
+        ],
+        long: [
+            "Installs the file manager as an ordinary app with a Start shortcut. The Windows taskbar, desktop and Explorer stay exactly as they are — nothing is replaced. Updates arrive together with the rest of WinRust.",
+            "Ставит файловый менеджер как обычное приложение с ярлыком в Пуске. Панель задач Windows, рабочий стол и Проводник остаются как есть — ничего не заменяется. Обновляется вместе с остальным WinRust.",
+            "ファイル マネージャーを通常のアプリとしてインストールし、スタートにショートカットを作成します。Windows のタスクバー、デスクトップ、エクスプローラーはそのままで、何も置き換えません。更新は WinRust のほかのモジュールと一緒に届きます。",
+            "Instala o gerenciador de arquivos como um app comum, com um atalho no Iniciar. A barra de tarefas do Windows, a área de trabalho e o Explorer ficam exatamente como estão — nada é substituído. As atualizações chegam junto com o resto da WinRust.",
+            "把文件管理器作为普通应用安装，并在开始菜单里建一个快捷方式。Windows 任务栏、桌面和资源管理器保持原样，不取代任何东西。随 WinRust 的其他模块一起更新。",
+        ],
+        icon: "M3.5 7.5V18h17V9h-9l-2-2h-6z",
+        tile: Tile::Folder,
+        shot: Shot::Explorer,
+        size_mb: 3.1,
+        ram: "9 MB",
+        replaces: None, // the pane says "Replaces nothing" in its place (`text::T::replaces_nothing`)
+        new: false,
+        source: Source::Plugin("rust-explorer-app"),
     },
     Row {
         id: "search",
