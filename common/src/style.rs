@@ -140,6 +140,49 @@ impl Choice {
     }
 }
 
+/// A switch in a file of its own under %ProgramData%\WinRust (`1` or `0`; `default` while there is no file), re-read at most
+/// once a second like the other choices.
+pub struct Flag {
+    c: Choice,
+    default: bool,
+}
+
+impl Flag {
+    const fn new(file: &'static str, default: bool) -> Flag {
+        Flag { c: Choice::new(file), default }
+    }
+    pub fn get(&self) -> bool {
+        let d = self.default;
+        self.c.get(|s| match s.trim() {
+            "1" => 1,
+            "0" => 0,
+            _ => usize::from(d),
+        }) == 1
+    }
+    pub fn set(&self, on: bool) {
+        self.c.set(usize::from(on), if on { "1" } else { "0" });
+    }
+    /// Back to what it is without a file.
+    pub fn reset(&self) {
+        self.set(self.default);
+    }
+}
+
+/// PrtSc opens the region snip instead of saving the whole screen.
+pub static PRTSC_REGION: Flag = Flag::new("prtsc-region.txt", false);
+/// The Alt+Tab switcher selects the window under the pointer.
+pub static ALTTAB_HOVER: Flag = Flag::new("alttab-hover.txt", true);
+/// A click on an app button with several windows shows their previews instead of the list.
+pub static PREVIEW_ON_CLICK: Flag = Flag::new("preview-click.txt", false);
+/// The processor and memory widgets of the bar, and whether they draw the last minute as a graph instead of the ring.
+pub static CPU_WIDGET: Flag = Flag::new("widget-cpu.txt", false);
+pub static RAM_WIDGET: Flag = Flag::new("widget-ram.txt", false);
+pub static LOAD_GRAPH: Flag = Flag::new("widget-graph.txt", false);
+/// The chosen tray icons are shown on the bars of the other monitors too.
+pub static TRAY_OTHER_MONITORS: Flag = Flag::new("tray-other-monitors.txt", false);
+/// Every switch above, for a reset and for the renderer's scratch folder.
+pub static FLAGS: [&Flag; 7] = [&PRTSC_REGION, &ALTTAB_HOVER, &PREVIEW_ON_CLICK, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH, &TRAY_OTHER_MONITORS];
+
 /// Which windows get an app button on a bar, when there are several (%ProgramData%\WinRustpps-on.txt: `all` / `here`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AppsOn {
@@ -837,6 +880,7 @@ pub fn reset_all() {
     set_align_left(false);
     set_start_left(false);
     set_alttab_per_monitor(false);
+    FLAGS.iter().for_each(|f| f.reset());
     set_bar_on_all_displays(true);
     set_apps_on(AppsOn::All);
     set_other_bars(OtherBars::Win11);
@@ -974,6 +1018,12 @@ pub fn set_alttab_per_monitor(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_without_a_file_is_its_default() {
+        assert!(Flag::new("winrust-test-no-such-flag.txt", true).get());
+        assert!(!Flag::new("winrust-test-no-such-flag.txt", false).get());
+    }
 
     #[test]
     fn a_choice_always_answers_with_a_parsed_index() {

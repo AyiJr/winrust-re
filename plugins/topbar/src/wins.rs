@@ -348,6 +348,9 @@ fn sw_selected() -> usize {
 
 /// The pointer is on card `i`: it becomes the selection, unless the pointer has not really moved yet.
 fn sw_point(i: usize) {
+    if !i18n::style::ALTTAB_HOVER.get() {
+        return; // the settings leave the choice to the keys and to a click
+    }
     // SAFETY: a plain query.
     if SW_PT.get().is_some_and(|p| p == unsafe { cursor() }) {
         return;

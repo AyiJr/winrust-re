@@ -1,6 +1,9 @@
-//! The bar settings panel (the gear on the bar), drawn like the Obsidian mockup's `Bar settings`: a 392 px glass panel with
-//! nine pages, each a column of the mockup's own pieces: the title tile, theme cards, accent dots, rows with a value and a
-//! chevron, accordions with colour chips, segmented controls with a gliding thumb, switches, template rows, the update hero.
+//! The bar settings panel (the gear on the bar), drawn like the Obsidian mockup's `Bar settings`: a 392 px glass panel. Its
+//! first page is a hub: a search over every setting, the theme cards, accent dots and the Appearance control, eight tiles that
+//! each say in a line what their page holds, and Updates and Troubleshooting under them. The six pages of switches (bar layout,
+//! widgets and tray, windows, shortcuts, Windows integration, troubleshooting) are one list of categories ([`Cat`]): a page
+//! draws its category's groups, and the search draws the rows it finds, grouped by page, which switch where they are found.
+//! Colours, templates, the language and the updates keep pages of their own.
 //!
 //! The panel keeps to the corner above the bar and changes size with its page (`resized`); the page changes with the mockup's
 //! `pgF`/`pgB` slide, the first page's blocks rise in one after another (`bsiIn`), and the panel itself opens and closes with the
@@ -28,7 +31,7 @@ const PAD: f32 = 8.0;
 /// The width of what sits inside the panel's padding.
 const CW: f32 = W - 2.0 * PAD;
 /// Height of the main page: the panel opens on it (the reveal's clip is measured from it).
-const MAIN_H: f32 = 700.0;
+const MAIN_H: f32 = 643.0;
 
 const INK: Rgba = Rgba::css(236, 238, 244, 1.0);
 const DIM: Rgba = Rgba::css(138, 144, 162, 1.0);
@@ -40,18 +43,25 @@ const GREEN: Rgba = Rgba::css(76, 195, 138, 1.0);
 const GREEN_INK: Rgba = Rgba::pair(0x7fe0ad, 0x18804d); // the green of "Up to date": lighter on dark, deeper on light
 
 const BODY: Font = Font::new(13.0, 400);
-/// The Appearance control: 2 px padding and three 76 px options.
-const APPEARANCE_W: f32 = 4.0 + 3.0 * 76.0;
+/// The Appearance control: 2 px padding and three 86 px options.
+const AP_W: f32 = 86.0;
+const APPEARANCE_W: f32 = 4.0 + 3.0 * AP_W;
 const MEDIUM: Font = Font::new(13.0, 500);
 const SMALL: Font = Font::new(12.0, 400);
 const LABEL: Font = Font::new(12.0, 500);
+/// A key of a shortcut (`.bkb`).
+const KBD: Font = Font::new(11.5, 500);
 
 const PALETTE: &str = "M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3 3h-2a2 2 0 0 0-1.5 3.3A2 2 0 0 1 12 21zM7.5 11h.01M10 7.5h.01M14.5 7.5h.01";
 const GRID: &str = "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
 const GLOBE: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z";
 const BAR_ICON: &str = "M3 5h18v14H3zM3 15h18";
 const TILE_ICON: &str = "M4 4h7v16H4zM14 4h6v7h-6zM14 14h6v6h-6z";
-const SLIDERS: &str = "M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4";
+const WIDGETS: &str = "M3 17l4-6 4 3 4-7 6 8M3 20h18";
+const KEYS: &str = "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8";
+const SYSTEM: &str = "M4 5l7-1v7H4zM13 3.7l7-1V11h-7zM4 13h7v7l-7-1zM13 13h7v8.3l-7-1z";
+const HELP: &str = "M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17v3h3l5.2-5.2a4 4 0 0 0 5.3-5.3L15 12l-3-3z";
+const SEARCH: &str = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4";
 const DOWNLOAD: &str = "M12 4v11M7 10.5l5 5 5-5M5 20h14";
 const RESET: &str = "M3 12a9 9 0 1 0 3-6.7M3 4v5h5";
 const CHEVRON: &str = "M9 6l6 6-6 6";
@@ -80,11 +90,17 @@ const ACCENT: i32 = 20;
 const GO_COLORS: i32 = 30;
 const GO_TEMPLATES: i32 = 31;
 const GO_LANG: i32 = 32;
-const GO_BAR: i32 = 33;
+const GO_LAYOUT: i32 = 33;
 const TILE: i32 = 34;
-const GO_ADV: i32 = 35;
+const GO_WIDGETS: i32 = 35;
 const GO_UPD: i32 = 36;
 const GO_RESET: i32 = 37;
+const GO_WINDOWS: i32 = 38;
+const GO_KEYS: i32 = 39;
+const GO_SYSTEM: i32 = 40;
+const GO_HELP: i32 = 41;
+/// The cross of the search field.
+const CLEAR: i32 = 42;
 const COLOR_ROW: i32 = 100; // + row
 const CHIP: i32 = 2000; // + row * 20 + chip (12 is "as in the theme")
 const OPACITY: i32 = 300;
@@ -97,7 +113,8 @@ const LANG: i32 = 500;
 const SIDE: i32 = 600;
 const SIZE: i32 = 610;
 const APPEARANCE: i32 = 670; // + 0 light, 1 dark, 2 auto
-const BEHAVIOR: i32 = 620;
+const BEHAVIOR: i32 = 620; // + a switch of `toggle`, below SWITCHES
+const SWITCHES: i32 = 12;
 const SHOW_ALL: i32 = 640;
 const APPS_ON: i32 = 650; // + 0 all bars, 1 where the window is
 const OTHER_BARS: i32 = 660; // + 0 like Windows 11, 1 the same as the main bar
@@ -122,9 +139,14 @@ pub enum Page {
     Colors,
     Templates,
     Lang,
-    Bar,
+    /// Where the bar is, its size, what it does and the bars of the other monitors.
+    Layout,
+    Widgets,
+    Windows,
+    Keys,
+    System,
+    Help,
     Reset,
-    Adv,
     Upd,
     Rollback,
 }
@@ -137,9 +159,13 @@ impl Page {
             "colors" => Self::Colors,
             "templates" => Self::Templates,
             "lang" => Self::Lang,
-            "bar" => Self::Bar,
+            "layout" => Self::Layout,
+            "widgets" => Self::Widgets,
+            "windows" => Self::Windows,
+            "keys" => Self::Keys,
+            "system" => Self::System,
+            "help" => Self::Help,
             "reset" => Self::Reset,
-            "adv" => Self::Adv,
             "upd" => Self::Upd,
             "rollback" => Self::Rollback,
             _ => return None,
@@ -178,19 +204,19 @@ pub struct Info {
     /// Whether the updater's scheduled task is on; `None` when it is not there.
     pub auto: fn() -> Option<bool>,
     pub act: fn(Act),
-    /// Whether the machine runs WinRust as its shell, has `rs-launcher` and the task manager installed (the advanced page
-    /// shows them; the installer changes them).
+    /// Whether the machine runs WinRust as its shell, has `rs-launcher` and the task manager installed (the Shortcuts and
+    /// Integration pages show them; the installer changes them).
     pub system: fn() -> System,
     /// The file of the desktop wallpaper (empty when there is none): it goes under the previews.
     pub wallpaper: fn() -> String,
 }
 
-/// What the advanced page can tell about the machine.
+/// What the Shortcuts and Integration pages can tell about the machine.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct System {
     pub shell: bool,
     pub tray: Option<bool>,
-    /// Whether Alt+Space opens the bar's search (the switch on the advanced page; the bar keeps it in a file).
+    /// Whether Alt+Space opens the bar's search (the switch on the Shortcuts page; the bar keeps it in a file).
     pub search_key: bool,
     pub taskmgr_key: bool,
     pub clipboard: bool,
@@ -231,16 +257,14 @@ impl Tone {
 enum Val {
     None,
     Text(String),
-    /// The three colours of the bar: background, accent, text.
-    Palette,
-    /// The green dot and the version.
-    Version(String),
 }
 
 #[derive(Clone)]
 struct Row {
     icon: &'static str,
     label: String,
+    /// A second line under the label (the path of the install log).
+    sub: &'static str,
     val: Val,
     chevron: bool,
     danger: bool,
@@ -250,7 +274,7 @@ struct Row {
 
 impl Row {
     fn new(icon: &'static str, label: &str) -> Self {
-        Self { icon, label: label.to_string(), val: Val::None, chevron: false, danger: false, check: false }
+        Self { icon, label: label.to_string(), sub: "", val: Val::None, chevron: false, danger: false, check: false }
     }
 
     fn val(self, val: Val) -> Self {
@@ -283,7 +307,18 @@ enum K {
     Seg { labels: Vec<String>, cur: usize, base: i32 },
     /// An option of a segmented control (hit area only).
     Hit,
-    Switch { label: String, sub: Vec<String>, on: bool, off: bool },
+    /// A switch of a group: the label and the line under it as they wrap, the keys of a shortcut before the switch.
+    Switch { label: Vec<String>, sub: Vec<String>, kbd: &'static [&'static str], on: bool, off: bool },
+    /// The search field of the main page and what is typed in it.
+    Search(String),
+    /// A tile of the main page: a page's name and what it holds now (`dots`: the three colours of the bar instead).
+    Tile { icon: &'static str, label: &'static str, sum: String, dots: bool },
+    /// Updates and Troubleshooting under the tiles.
+    Foot { icon: &'static str, label: &'static str, version: Option<String> },
+    /// The icon tile, title and subtitle of a page of switches.
+    PageHead { icon: &'static str, title: &'static str, sub: &'static str },
+    /// The card a group's rows stand on.
+    Grp,
     Preview,
     Template { name: String, sub: String, th: usize, del: bool },
     Note(String),
@@ -298,9 +333,37 @@ enum K {
     NewsHead,
     News { icon: &'static str, title: String, sub: Vec<String>, first: bool },
     Remove(String),
-    /// A group title of the advanced page.
-    Group(String),
-    LogRow { label: String, path: &'static str },
+}
+
+/// A row of a page of switches, and of what the search finds.
+#[derive(Clone)]
+enum R {
+    /// `id` 0: not something the bar can change, shown as the machine has it and greyed out.
+    Sw { id: i32, label: &'static str, sub: &'static str, kbd: &'static [&'static str], on: bool },
+    Seg { base: i32, label: &'static str, opts: Vec<&'static str>, cur: usize },
+    Link(i32, Row),
+}
+
+/// A switch without a shortcut.
+fn sw(id: i32, label: &'static str, sub: &'static str, on: bool) -> R {
+    R::Sw { id, label, sub, kbd: &[], on }
+}
+
+struct Grp {
+    title: &'static str,
+    rows: Vec<R>,
+}
+
+/// A page of switches: its tile on the main page (`short`, `sum`), its head and its groups.
+struct Cat {
+    page: Page,
+    go: i32,
+    icon: &'static str,
+    short: &'static str,
+    title: &'static str,
+    sub: &'static str,
+    sum: String,
+    groups: Vec<Grp>,
 }
 
 #[derive(Clone)]
@@ -375,7 +438,7 @@ struct Walls {
 /// The boxes of the previews: a theme card, a template's thumbnail, the bar page's preview (width, height).
 const CARD: (f32, f32) = ((CW - 8.0 - 16.0) / 3.0, 64.0);
 const THUMB: (f32, f32) = (44.0, 28.0);
-const PREVIEW_BOX: (f32, f32) = (364.0, 112.0);
+const PREVIEW_BOX: (f32, f32) = (CW, 112.0);
 
 pub struct SettingsPanel {
     info: Info,
@@ -391,6 +454,8 @@ pub struct SettingsPanel {
     themes: Vec<Theme>,
     tiled: bool,
     upd: Upd,
+    /// What is typed in the search field of the main page.
+    query: String,
     items: Vec<Item>,
     size: (f32, f32),
     sys: System,
@@ -414,6 +479,7 @@ impl SettingsPanel {
             themes,
             tiled: false,
             upd: Upd::Idle,
+            query: String::new(),
             items: Vec::new(),
             size: (W, MAIN_H),
             sys,
@@ -430,8 +496,16 @@ impl SettingsPanel {
         self.del = del;
     }
 
+    /// For the renderer: the main page with `q` typed in its search field.
+    #[must_use]
+    pub fn typed(mut self, q: &str) -> Self {
+        self.query = q.to_string();
+        self
+    }
+
     fn go(&mut self, page: Page, forward: bool) {
         self.page = page;
+        self.query.clear();
         self.dir = Some(forward);
         self.page_at = None;
         self.open = None;
@@ -467,14 +541,13 @@ impl SettingsPanel {
     fn build(&self, m: Measure<'_>) -> (Vec<Item>, f32) {
         let mut b = B { items: Vec::new(), stage: NO_STAGE };
         let h = match self.page {
-            Page::Main => self.main_page(&mut b),
+            Page::Main => self.main_page(&mut b, m),
             Page::Colors => self.colors_page(&mut b, m),
             Page::Templates => self.templates_page(&mut b, m),
             Page::Lang => self.lang_page(&mut b, m),
-            Page::Bar => self.bar_page(&mut b, m),
+            Page::Layout | Page::Widgets | Page::Windows | Page::Keys | Page::System | Page::Help => self.cat_page(&mut b, m),
             Page::Reset => self.confirm_page(&mut b, m, RESET, true),
             Page::Rollback => self.confirm_page(&mut b, m, TRASH, false),
-            Page::Adv => self.adv_page(&mut b, m),
             Page::Upd => self.upd_page(&mut b, m),
         };
         (b.items, h)
@@ -496,57 +569,83 @@ impl SettingsPanel {
         y + 40.0
     }
 
-    fn main_page(&self, b: &mut B) -> f32 {
+    fn main_page(&self, b: &mut B, m: Measure<'_>) -> f32 {
         b.stage = 0;
         b.put(0, Rect::new(PAD, PAD, CW, 60.0), K::Header);
         b.stage = 1;
-        let (look, theme) = (t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观"), t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题"));
-        b.text(Rect::new(18.0, 68.0, 340.0, 15.0), format!("{look} · {theme}"), LABEL, Tone::Dim);
+        // `.bsq`: 36 high, 6 from the panel's padding; its cross is 24 px, 6 from the field's right edge
+        b.put(0, Rect::new(14.0, 68.0, 364.0, 36.0), K::Search(self.query.clone()));
+        if !self.query.is_empty() {
+            b.put(CLEAR, Rect::new(348.0, 74.0, 24.0, 24.0), K::Hit);
+        }
+        let q = self.query.trim().to_lowercase();
+        if !q.is_empty() {
+            // what the search found stands in place of the hub, and does not rise
+            b.stage = NO_STAGE;
+            let found = self.found(&q);
+            if found.is_empty() {
+                let none = tf!("Ничего не нашлось по запросу «{}». Попробуйте другое слово.", "No setting matches “{}”. Try another word.", ja: "「{}」に一致する設定はありません。別の言葉をお試しください。", pt: "Nenhuma configuração corresponde a “{}”. Tente outra palavra.", zh: "没有与“{}”匹配的设置。请换个词试试。", self.query.trim());
+                let mut y = 116.0 + 36.0;
+                for line in wrap(m, &none, BODY, CW - 40.0) {
+                    b.put(0, Rect::new(PAD + 20.0, y, CW - 40.0, 19.5), K::Text { s: line, font: BODY, ink: Tone::Dim, align: Align::Center });
+                    y += 19.5;
+                }
+                return y + 40.0 + 4.0 + PAD;
+            }
+            return Self::groups(b, m, 116.0, &found) + 4.0 + PAD;
+        }
         b.stage = 2;
+        let (look, theme) = (t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观"), t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题"));
+        b.text(Rect::new(18.0, 116.0, 340.0, 15.0), format!("{look} · {theme}"), LABEL, Tone::Dim);
+        b.stage = 3;
         let cw = CARD.0;
         for (i, _) in style::ALL.iter().enumerate() {
-            b.put(THEME + i as i32, Rect::new(12.0 + i as f32 * (cw + 8.0), 91.0, cw, 85.0), K::Theme(style::ALL[i]));
-        }
-        b.stage = 3;
-        b.text(Rect::new(18.0, 195.0, 120.0, 16.0), t!("Акцент", "Accent", ja: "アクセント", pt: "Destaque", zh: "强调色"), MEDIUM, Tone::Ink);
-        for (i, a) in Accent::ALL.iter().enumerate() {
-            b.put(ACCENT + i as i32, Rect::new(220.0 + i as f32 * 32.0, 188.0, 30.0, 30.0), K::Dot(*a));
+            b.put(THEME + i as i32, Rect::new(12.0 + i as f32 * (cw + 8.0), 139.0, cw, 85.0), K::Theme(style::ALL[i]));
         }
         b.stage = 4;
-        // Appearance: Light / Dark / Auto, a 232 x 32 control at the row's right (the design's `apRow`)
-        b.text(Rect::new(18.0, 238.0, 120.0, 16.0), t!("Оформление", "Appearance", ja: "外観", pt: "Aparência", zh: "外观"), MEDIUM, Tone::Ink);
-        let ap = Rect::new(W - PAD - 6.0 - APPEARANCE_W, 230.0, APPEARANCE_W, 32.0);
-        b.put(0, ap, K::Appearance);
-        for k in 0..3 {
-            b.put(APPEARANCE + k, Rect::new(ap.x + 2.0 + k as f32 * 76.0, ap.y + 2.0, 76.0, 28.0), K::Hit);
+        b.text(Rect::new(18.0, 243.0, 120.0, 16.0), t!("Акцент", "Accent", ja: "アクセント", pt: "Destaque", zh: "强调色"), MEDIUM, Tone::Ink);
+        for (i, a) in Accent::ALL.iter().enumerate() {
+            b.put(ACCENT + i as i32, Rect::new(220.0 + i as f32 * 32.0, 236.0, 30.0, 30.0), K::Dot(*a));
         }
         b.stage = 5;
-        b.put(0, Rect::new(18.0, 274.0, 356.0, 1.0), K::Rule(Rgba::white(0.07)));
-        let n = self.themes.len();
-        let mut y = 281.0;
-        y = Self::row(b, GO_COLORS, y, Row::new(PALETTE, t!("Цвета и прозрачность", "Colors and transparency", ja: "色と透明度", pt: "Cores e transparência", zh: "颜色与透明度")).val(Val::Palette)) + 1.0;
-        y = Self::row(b, GO_TEMPLATES, y, Row::new(GRID, t!("Шаблоны", "Templates", ja: "テンプレート", pt: "Modelos", zh: "模板")).val(Val::Text(if n > 0 { n.to_string() } else { String::new() }))) + 1.0;
-        y = Self::row(b, GO_LANG, y, Row::new(GLOBE, t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言")).val(Val::Text(lang().name().to_string())));
+        // Appearance: Light / Dark / Auto, a 262 x 32 control at the row's right (the design's `apRow`)
+        b.text(Rect::new(18.0, 286.0, 96.0, 16.0), t!("Оформление", "Appearance", ja: "外観", pt: "Aparência", zh: "外观"), MEDIUM, Tone::Ink);
+        let ap = Rect::new(W - PAD - 6.0 - APPEARANCE_W, 278.0, APPEARANCE_W, 32.0);
+        b.put(0, ap, K::Appearance);
+        for k in 0..3 {
+            b.put(APPEARANCE + k, Rect::new(ap.x + 2.0 + k as f32 * AP_W, ap.y + 2.0, AP_W, 28.0), K::Hit);
+        }
         b.stage = 6;
-        b.text(Rect::new(18.0, y + 14.0, 340.0, 15.0), t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏"), LABEL, Tone::Dim);
-        y += 35.0;
+        b.put(0, Rect::new(18.0, 324.0, 356.0, 1.0), K::Rule(Rgba::white(0.07)));
+        // the tiles: two columns of 183 x 58 with 6 between, 2 from the panel's padding
         b.stage = 7;
-        let hint = format!("{} · {}", side_name(style::side()), size_name(style::bar_size()));
-        y = Self::row(b, GO_BAR, y, Row::new(BAR_ICON, t!("Положение, размер, поведение", "Position, size, behavior", ja: "位置、サイズ、動作", pt: "Posição, tamanho, comportamento", zh: "位置、大小、行为")).val(Val::Text(hint))) + 1.0;
-        let tile = Row { check: self.tiled, ..Row::new(TILE_ICON, t!("Разложить окна плиткой", "Tile the windows", ja: "ウィンドウを並べて表示", pt: "Lado a lado", zh: "平铺窗口")).val(Val::Text("Ctrl+Alt+W".to_string())) };
-        y = Self::row(b, TILE, y, tile);
+        let n = self.themes.len();
+        let saved = if n > 0 {
+            tf!("{} сохранено", "{} saved", ja: "{} 件保存済み", pt: "{} salvos", zh: "{} 个已保存", n)
+        } else {
+            t!("Сохранить свой вид", "Save your own look", ja: "外観を保存", pt: "Salve seu visual", zh: "保存自己的外观").to_string()
+        };
+        let mut tiles = vec![
+            (GO_COLORS, PALETTE, t!("Цвета", "Colors", ja: "色", pt: "Cores", zh: "颜色"), String::new()),
+            (GO_TEMPLATES, GRID, t!("Шаблоны", "Templates", ja: "テンプレート", pt: "Modelos", zh: "模板"), saved),
+        ];
+        tiles.extend(self.cats().into_iter().filter(|c| c.page != Page::Help).map(|c| (c.go, c.icon, c.short, c.sum)));
+        tiles.push((GO_LANG, GLOBE, t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), lang().name().to_string()));
+        for (i, (id, icon, label, sum)) in tiles.into_iter().enumerate() {
+            let r = Rect::new(10.0 + (i % 2) as f32 * 189.0, 335.0 + (i / 2) as f32 * 64.0, 183.0, 58.0);
+            b.put(id, r, K::Tile { icon, label, sum, dots: id == GO_COLORS });
+        }
+        // Updates and Troubleshooting: each as wide as what it holds, and half of the room that is left (`flex: 1 1 auto`)
         b.stage = 8;
-        b.text(Rect::new(18.0, y + 14.0, 340.0, 15.0), "WinRust:RE", LABEL, Tone::Dim);
-        y += 35.0;
-        b.stage = 9;
-        y = Self::row(b, GO_ADV, y, Row::new(SLIDERS, t!("Расширенные настройки", "Advanced settings")).chevron()) + 1.0;
-        y = Self::row(b, GO_UPD, y, Row::new(DOWNLOAD, t!("Обновления", "Updates")).val(Val::Version(format!("v{}", self.info.version))));
-        b.stage = 10;
-        b.put(0, Rect::new(18.0, y + 8.0, 356.0, 1.0), K::Rule(Rgba::white(0.07)));
-        y += 17.0;
-        b.stage = 11;
-        y = Self::row(b, GO_RESET, y, Row::new(RESET, t!("Сбросить всё по умолчанию…", "Reset everything to defaults…", ja: "すべて初期設定に戻す…", pt: "Restaurar tudo ao padrão…", zh: "将所有设置恢复默认…")).danger());
-        y + PAD
+        let y = 335.0 + 4.0 * 64.0 - 6.0 + 8.0;
+        let version = format!("v{}", self.info.version);
+        let (upd, help) = (updates_name(), t!("Диагностика", "Troubleshooting", ja: "トラブル対応", pt: "Diagnóstico", zh: "疑难解答"));
+        let w1 = 39.0 + m(upd, BODY) + 10.0 + 13.0 + m(&version, SMALL) + 12.0;
+        let w2 = 39.0 + m(help, BODY) + 10.0 + 14.0 + 12.0;
+        let w1 = w1 + (372.0 - 6.0 - w1 - w2) / 2.0;
+        b.put(GO_UPD, Rect::new(10.0, y, w1, 40.0), K::Foot { icon: DOWNLOAD, label: upd, version: Some(version) });
+        b.put(GO_HELP, Rect::new(16.0 + w1, y, 366.0 - w1, 40.0), K::Foot { icon: HELP, label: help, version: None });
+        y + 40.0 + 2.0 + PAD
     }
 
     fn colors_page(&self, b: &mut B, m: Measure<'_>) -> f32 {
@@ -573,20 +672,19 @@ impl SettingsPanel {
         y += 37.0;
         let labels: Vec<String> = OPACITIES.iter().map(|v| format!("{v}%")).collect();
         let cur = OPACITIES.iter().position(|&v| v == style::bar_opacity()).unwrap_or(1);
-        Self::seg(b, OPACITY, y, labels, cur);
+        Self::seg(b, OPACITY, Rect::new(14.0, y, 364.0, 34.0), labels, cur);
         y += 42.0 + 4.0;
         y = Self::row(b, RESET_COLORS, y, Row::new(RESET, t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色")).danger());
         y + PAD
     }
 
-    /// A segmented control at `y` (364 wide, 34 high) and the hit areas of its options.
-    fn seg(b: &mut B, base: i32, y: f32, labels: Vec<String>, cur: usize) {
+    /// A segmented control in `r` (34 high) and the hit areas of its options.
+    fn seg(b: &mut B, base: i32, r: Rect, labels: Vec<String>, cur: usize) {
         let n = labels.len();
-        let r = Rect::new(14.0, y, 364.0, 34.0);
         let w = (r.w - 6.0) / n as f32;
         b.put(0, r, K::Seg { labels, cur, base });
         for k in 0..n {
-            b.put(base + k as i32, Rect::new(r.x + 3.0 + k as f32 * w, y + 3.0, w, 28.0), K::Hit);
+            b.put(base + k as i32, Rect::new(r.x + 3.0 + k as f32 * w, r.y + 3.0, w, 28.0), K::Hit);
         }
     }
 
@@ -635,59 +733,304 @@ impl SettingsPanel {
         y - 1.0 + PAD
     }
 
-    fn bar_page(&self, b: &mut B, m: Measure<'_>) -> f32 {
-        let mut y = self.head(b, m, t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏"), t!("Где она, какого размера и как себя ведёт", "Where it sits, its size and behavior", ja: "配置場所、サイズ、動作", pt: "Onde fica, seu tamanho e comportamento", zh: "其位置、大小和行为"));
-        b.put(0, Rect::new(14.0, y, 364.0, 112.0), K::Preview);
-        y += 112.0 + 12.0;
-        let side = style::side();
-        let size = style::bar_size();
-        b.text(Rect::new(18.0, y, 340.0, 15.0), t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置"), LABEL, Tone::Dim);
-        Self::seg(b, SIDE, y + 21.0, [Side::Bottom, Side::Left, Side::Right].iter().map(|&s| side_name(s).to_string()).collect(), [Side::Bottom, Side::Left, Side::Right].iter().position(|&s| s == side).unwrap_or(0));
-        y += 21.0 + 34.0 + 12.0;
-        b.text(Rect::new(18.0, y, 340.0, 15.0), t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), LABEL, Tone::Dim);
-        Self::seg(b, SIZE, y + 21.0, (0..3).map(|s| size_name(s).to_string()).collect(), usize::from(size.min(2)));
-        y += 21.0 + 34.0 + 10.0;
-        // the monitors: whether every one has a bar, where the app buttons are and what the other bars hold
-        b.text(Rect::new(18.0, y + 4.0, 340.0, 15.0), t!("Дисплеи", "Displays", ja: "ディスプレイ", pt: "Monitores", zh: "显示器"), LABEL, Tone::Dim);
-        y += 23.0;
-        let all = style::bar_on_all_displays();
-        b.put(SHOW_ALL, Rect::new(PAD, y, CW, 40.0), K::Switch { label: t!("Панель на всех дисплеях", "Show the bar on all displays", ja: "すべてのディスプレイにバーを表示", pt: "Mostrar a barra em todos os monitores", zh: "在所有显示器上显示任务栏").to_string(), sub: vec![], on: all, off: false });
-        y += 40.0 + 10.0;
-        b.text(Rect::new(18.0, y, 340.0, 15.0), t!("Кнопки приложений", "Apps on", ja: "アプリのボタン", pt: "Aplicativos em", zh: "应用按钮显示于"), LABEL, Tone::Dim);
-        let apps = [t!("На всех панелях", "All bars", ja: "すべてのバー", pt: "Todas as barras", zh: "所有任务栏"), t!("Где окно", "Where the window is", ja: "ウィンドウのある画面", pt: "Onde a janela está", zh: "窗口所在的显示器")];
-        Self::seg(b, APPS_ON, y + 21.0, apps.iter().map(ToString::to_string).collect(), style::apps_on() as usize);
-        y += 21.0 + 34.0 + 12.0;
-        b.text(Rect::new(18.0, y, 340.0, 15.0), t!("Остальные панели", "Other bars", ja: "ほかのバー", pt: "Outras barras", zh: "其他任务栏"), LABEL, Tone::Dim);
-        let other = [t!("Как в Windows 11", "Like Windows 11", ja: "Windows 11 と同じ", pt: "Como no Windows 11", zh: "如 Windows 11"), t!("Как главная", "Same as main", ja: "メインと同じ", pt: "Como a principal", zh: "与主任务栏相同")];
-        Self::seg(b, OTHER_BARS, y + 21.0, other.iter().map(ToString::to_string).collect(), style::other_bars() as usize);
-        y += 21.0 + 34.0 + 10.0;
-        b.text(Rect::new(18.0, y + 4.0, 340.0, 15.0), t!("Поведение", "Behavior", ja: "動作", pt: "Comportamento", zh: "行为"), LABEL, Tone::Dim);
-        y += 23.0;
+    /// The pages of switches, as the machine and the settings are now.
+    fn cats(&self) -> Vec<Cat> {
+        use style::{ALTTAB_HOVER, CPU_WIDGET, LOAD_GRAPH, PREVIEW_ON_CLICK, PRTSC_REGION, RAM_WIDGET, TRAY_OTHER_MONITORS};
+        let s = self.sys;
+        let (side, size) = (style::side(), style::bar_size());
         let dock = style::style() == Style::Dock;
         let left_off = dock || side != Side::Bottom;
         let left_sub = if !left_off {
-            String::new()
+            ""
         } else if side != Side::Bottom {
-            t!("Только когда панель снизу", "Only when the bar is at the bottom", ja: "バーが下にあるときのみ", pt: "Só com a barra embaixo", zh: "仅当任务栏在底部时").to_string()
+            t!("Только когда панель снизу", "Only when the bar is at the bottom", ja: "バーが下にあるときのみ", pt: "Só com a barra embaixo", zh: "仅当任务栏在底部时")
         } else {
-            t!("В доке кнопки всегда по центру", "The dock keeps buttons centered", ja: "ドックではボタンは常に中央", pt: "No dock os botões ficam no centro", zh: "停靠模式下按钮始终居中").to_string()
+            t!("В доке кнопки всегда по центру", "The dock keeps buttons centered", ja: "ドックではボタンは常に中央", pt: "No dock os botões ficam no centro", zh: "停靠模式下按钮始终居中")
         };
-        let start_sub = if dock { t!("В доке Пуск всегда среди кнопок", "The dock keeps Start among the buttons", ja: "ドックではスタートはボタンの間", pt: "No dock o Iniciar fica entre os botões", zh: "停靠模式下开始按钮在按钮之间").to_string() } else { String::new() };
-        let rows = [
-            (t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏"), String::new(), style::autohide(), false),
-            (t!("Кнопки слева, как в Windows 10", "Buttons on the left, like Windows 10", ja: "ボタンを左に配置 (Windows 10 風)", pt: "Botões à esquerda, como no Windows 10", zh: "按钮靠左，如同 Windows 10"), left_sub, style::align_left() && !left_off, left_off),
-            (t!("Кнопка «Пуск» слева", "Start button on the left", ja: "スタートボタンを左に配置", pt: "Botão Iniciar à esquerda", zh: "开始按钮靠左"), start_sub, style::start_left() && !dock, dock),
-            (t!("Alt+Tab: только этот монитор", "Alt+Tab: this monitor only", ja: "Alt+Tab: このモニターのみ", pt: "Alt+Tab: somente este monitor", zh: "Alt+Tab：仅限此显示器"), String::new(), style::alttab_per_monitor(), false),
-            (t!("Окна прилипают к краям и друг к другу", "Windows stick to edges and each other", ja: "ウィンドウを端やほかのウィンドウに吸着", pt: "Janelas grudam nas bordas e umas nas outras", zh: "窗口吸附到屏幕边缘和其他窗口"), String::new(), crate::stick(), false),
-        ];
-        for (i, (label, sub, on, off)) in rows.into_iter().enumerate() {
-            let sub: Vec<String> = if sub.is_empty() { vec![] } else { vec![sub] };
-            let h: f32 = 12.0 + 17.5 + if sub.is_empty() { 0.0 } else { 2.0 + 16.2 };
-            let h = h.max(40.0);
-            b.put(if off { 0 } else { BEHAVIOR + i as i32 }, Rect::new(PAD, y, CW, h), K::Switch { label: label.to_string(), sub, on, off });
-            y += h + 1.0;
+        let start_sub = if dock { t!("В доке Пуск всегда среди кнопок", "The dock keeps Start among the buttons", ja: "ドックではスタートはボタンの間", pt: "No dock o Iniciar fica entre os botões", zh: "停靠模式下开始按钮在按钮之间") } else { "" };
+        let sides = [Side::Bottom, Side::Left, Side::Right];
+        let layout = Cat {
+            page: Page::Layout,
+            go: GO_LAYOUT,
+            icon: BAR_ICON,
+            short: t!("Панель", "Bar layout", ja: "バー", pt: "Barra", zh: "任务栏"),
+            title: t!("Расположение панели", "Bar layout", ja: "バーのレイアウト", pt: "Layout da barra", zh: "任务栏布局"),
+            sub: t!("Где она стоит и какого размера", "Where it sits and how big it is", ja: "位置とサイズ", pt: "Onde fica e o tamanho", zh: "位置和大小"),
+            sum: format!("{} · {}", side_name(side), size_name(size)),
+            groups: vec![
+                Grp {
+                    title: "",
+                    rows: vec![
+                        R::Seg { base: SIDE, label: t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置"), opts: sides.iter().map(|&s| side_name(s)).collect(), cur: sides.iter().position(|&s| s == side).unwrap_or(0) },
+                        R::Seg { base: SIZE, label: t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), opts: (0..3).map(size_name).collect(), cur: usize::from(size.min(2)) },
+                    ],
+                },
+                Grp {
+                    title: "",
+                    rows: vec![
+                        sw(BEHAVIOR, t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏"), "", style::autohide()),
+                        sw(if left_off { 0 } else { BEHAVIOR + 1 }, t!("Кнопки слева, как в Windows 10", "Buttons on the left, like Windows 10", ja: "ボタンを左に配置 (Windows 10 風)", pt: "Botões à esquerda, como no Windows 10", zh: "按钮靠左，如同 Windows 10"), left_sub, style::align_left() && !left_off),
+                        sw(if dock { 0 } else { BEHAVIOR + 2 }, t!("Кнопка «Пуск» слева", "Start button on the left", ja: "スタートボタンを左に配置", pt: "Botão Iniciar à esquerda", zh: "开始按钮靠左"), start_sub, style::start_left() && !dock),
+                    ],
+                },
+                // the monitors: whether every one has a bar, where the app buttons are and what the other bars hold
+                Grp {
+                    title: t!("Дисплеи", "Displays", ja: "ディスプレイ", pt: "Monitores", zh: "显示器"),
+                    rows: vec![
+                        sw(SHOW_ALL, t!("Панель на всех дисплеях", "Show the bar on all displays", ja: "すべてのディスプレイにバーを表示", pt: "Mostrar a barra em todos os monitores", zh: "在所有显示器上显示任务栏"), "", style::bar_on_all_displays()),
+                        R::Seg {
+                            base: APPS_ON,
+                            label: t!("Кнопки приложений", "Apps on", ja: "アプリのボタン", pt: "Aplicativos em", zh: "应用按钮显示于"),
+                            opts: vec![t!("На всех панелях", "All bars", ja: "すべてのバー", pt: "Todas as barras", zh: "所有任务栏"), t!("Где окно", "Where the window is", ja: "ウィンドウのある画面", pt: "Onde a janela está", zh: "窗口所在的显示器")],
+                            cur: style::apps_on() as usize,
+                        },
+                        R::Seg {
+                            base: OTHER_BARS,
+                            label: t!("Остальные панели", "Other bars", ja: "ほかのバー", pt: "Outras barras", zh: "其他任务栏"),
+                            opts: vec![t!("Как в Windows 11", "Like Windows 11", ja: "Windows 11 と同じ", pt: "Como no Windows 11", zh: "如 Windows 11"), t!("Как главная", "Same as main", ja: "メインと同じ", pt: "Como a principal", zh: "与主任务栏相同")],
+                            cur: style::other_bars() as usize,
+                        },
+                    ],
+                },
+            ],
+        };
+        // the widgets and the second tray are the bar's to draw; the switches keep what was chosen
+        let (cpu, ram, tray) = (CPU_WIDGET.get(), RAM_WIDGET.get(), TRAY_OTHER_MONITORS.get());
+        let any = cpu || ram;
+        let shown: Vec<&str> = [cpu.then_some("CPU"), ram.then_some("RAM"), tray.then_some(t!("трей", "tray", ja: "トレイ", pt: "bandeja", zh: "托盘"))].into_iter().flatten().collect();
+        let widgets = Cat {
+            page: Page::Widgets,
+            go: GO_WIDGETS,
+            icon: WIDGETS,
+            short: t!("Виджеты и трей", "Widgets & tray", ja: "ウィジェット", pt: "Widgets", zh: "小组件"),
+            title: t!("Виджеты и трей", "Widgets and tray", ja: "ウィジェットとトレイ", pt: "Widgets e bandeja", zh: "小组件和托盘"),
+            sub: t!("Что ещё показывать на панели", "What else the bar shows", ja: "バーに表示する項目", pt: "O que mais a barra mostra", zh: "任务栏上还显示什么"),
+            sum: if shown.is_empty() { t!("Выключены", "Off", ja: "オフ", pt: "Desativados", zh: "已关闭").to_string() } else { shown.join(" · ") },
+            groups: vec![
+                Grp {
+                    title: t!("Нагрузка системы", "System load", ja: "システム負荷", pt: "Carga do sistema", zh: "系统负载"),
+                    rows: vec![
+                        sw(BEHAVIOR + 8, t!("Процессор на панели", "Processor on the bar", ja: "バーにプロセッサを表示", pt: "Processador na barra", zh: "在任务栏显示处理器"), t!("Обновляется раз в секунду", "Updates once a second", ja: "1 秒ごとに更新", pt: "Atualiza a cada segundo", zh: "每秒更新一次"), cpu),
+                        sw(BEHAVIOR + 9, t!("Память на панели", "Memory on the bar", ja: "バーにメモリを表示", pt: "Memória na barra", zh: "在任务栏显示内存"), "", ram),
+                        sw(
+                            if any { BEHAVIOR + 10 } else { 0 },
+                            t!("График за последнюю минуту", "Graph of the last minute", ja: "直近 1 分のグラフ", pt: "Gráfico do último minuto", zh: "最近一分钟的图表"),
+                            if any {
+                                t!("Вместо кольца-индикатора", "Instead of the ring gauge", ja: "リング ゲージの代わりに", pt: "Em vez do anel", zh: "代替环形指示")
+                            } else {
+                                t!("Сначала включите процессор или память", "Turn on processor or memory first", ja: "先にプロセッサかメモリをオンに", pt: "Ative processador ou memória primeiro", zh: "请先开启处理器或内存")
+                            },
+                            any && LOAD_GRAPH.get(),
+                        ),
+                    ],
+                },
+                Grp {
+                    title: t!("Другие мониторы", "Other monitors", ja: "ほかのモニター", pt: "Outros monitores", zh: "其他显示器"),
+                    rows: vec![sw(
+                        BEHAVIOR + 11,
+                        t!("Значки трея на других мониторах", "Tray icons on other monitors", ja: "ほかのモニターにトレイ アイコン", pt: "Ícones da bandeja em outros monitores", zh: "在其他显示器显示托盘图标"),
+                        t!("Выбранные значки — в меню «⌃» на втором мониторе", "Pick the icons from the “⌃” menu on the second monitor", ja: "2 台目のモニターの「⌃」メニューで選択", pt: "Escolha os ícones no menu “⌃” do segundo monitor", zh: "在第二台显示器的“⌃”菜单中选择图标"),
+                        tray,
+                    )],
+                },
+            ],
+        };
+        let tile = Row { val: Val::Text("Ctrl+Alt+W".to_string()), check: self.tiled, ..Row::new(TILE_ICON, t!("Разложить окна плиткой", "Tile the windows", ja: "ウィンドウを並べて表示", pt: "Lado a lado", zh: "平铺窗口")) };
+        let windows = Cat {
+            page: Page::Windows,
+            go: GO_WINDOWS,
+            icon: TILE_ICON,
+            short: t!("Окна", "Windows", ja: "ウィンドウ", pt: "Janelas", zh: "窗口"),
+            title: t!("Окна", "Windows", ja: "ウィンドウ", pt: "Janelas", zh: "窗口"),
+            sub: t!("Как окна встают, переключаются и двигаются", "How windows snap, switch and move", ja: "スナップ、切り替え、アニメーション", pt: "Como as janelas encaixam e alternam", zh: "窗口的吸附、切换与动画"),
+            sum: t!("Alt+Tab, анимации", "Snapping, Alt+Tab", ja: "スナップ、Alt+Tab", pt: "Encaixe, Alt+Tab", zh: "吸附、Alt+Tab").to_string(),
+            groups: vec![
+                Grp {
+                    title: t!("Расстановка", "Arranging", ja: "配置", pt: "Organização", zh: "排列"),
+                    rows: vec![sw(BEHAVIOR + 4, t!("Окна прилипают к краям и друг к другу", "Windows stick to edges and each other", ja: "ウィンドウを端やほかのウィンドウに吸着", pt: "Janelas grudam nas bordas e umas nas outras", zh: "窗口吸附到屏幕边缘和其他窗口"), "", crate::stick()), R::Link(TILE, tile)],
+                },
+                Grp {
+                    title: "Alt+Tab",
+                    rows: vec![
+                        sw(BEHAVIOR + 3, t!("Только окна этого монитора", "Only windows on this monitor", ja: "このモニターのウィンドウのみ", pt: "Só janelas deste monitor", zh: "仅此显示器上的窗口"), "", style::alttab_per_monitor()),
+                        sw(BEHAVIOR + 5, t!("Выбирать окно наведением мыши", "Pointing at a window selects it", ja: "ポインターを合わせて選択", pt: "Apontar seleciona a janela", zh: "鼠标指向即选中窗口"), "", ALTTAB_HOVER.get()),
+                    ],
+                },
+                Grp {
+                    title: t!("Кнопки приложений", "App buttons", ja: "アプリ ボタン", pt: "Botões de apps", zh: "应用按钮"),
+                    rows: vec![sw(BEHAVIOR + 6, t!("Клик показывает превью, если окон несколько", "A click shows previews when an app has several windows", ja: "複数ウィンドウのときはクリックでプレビュー", pt: "Clique mostra prévias com várias janelas", zh: "有多个窗口时单击显示预览"), "", PREVIEW_ON_CLICK.get())],
+                },
+                Grp {
+                    title: t!("Анимации", "Animations", ja: "アニメーション", pt: "Animações", zh: "动画"),
+                    rows: vec![R::Seg {
+                        base: ANIM,
+                        label: t!("Движение интерфейса", "Interface motion", ja: "インターフェイスの動き", pt: "Movimento da interface", zh: "界面动效"),
+                        opts: vec![t!("Полные", "Full", ja: "フル", pt: "Completas", zh: "完整"), t!("Короткие", "Reduced", ja: "控えめ", pt: "Reduzidas", zh: "精简"), t!("Выкл.", "Off", ja: "オフ", pt: "Desl.", zh: "关闭")],
+                        cur: style::anim() as usize,
+                    }],
+                },
+            ],
+        };
+        // what the installer set up is shown as the machine has it (`id` 0); Alt+Space and PrtSc are the bar's own
+        let prt = PRTSC_REGION.get();
+        let on = [s.search_key, s.taskmgr_key, s.clipboard, prt].into_iter().filter(|&on| on).count();
+        let keys = Cat {
+            page: Page::Keys,
+            go: GO_KEYS,
+            icon: KEYS,
+            short: t!("Клавиши", "Shortcuts", ja: "ショートカット", pt: "Atalhos", zh: "快捷键"),
+            title: t!("Горячие клавиши", "Keyboard shortcuts", ja: "ショートカット キー", pt: "Atalhos de teclado", zh: "键盘快捷键"),
+            sub: t!("Какие сочетания WinRust:RE берёт на себя", "Which shortcuts WinRust:RE takes over", ja: "WinRust:RE が受け持つショートカット", pt: "Quais atalhos o WinRust:RE assume", zh: "WinRust:RE 接管哪些快捷键"),
+            sum: tf!("{} из 4 вкл.", "{} of 4 on", ja: "{} / 4 オン", pt: "{} de 4 ativos", zh: "{} / 4 已开启", on),
+            groups: vec![Grp {
+                title: "",
+                rows: vec![
+                    R::Sw { id: ALT_SPACE, label: t!("Поиск WinRust:RE", "WinRust:RE search", ja: "WinRust:RE 検索", pt: "Pesquisa do WinRust:RE", zh: "WinRust:RE 搜索"), sub: "", kbd: &["Alt", "Space"], on: s.search_key },
+                    R::Sw { id: 0, label: t!("Диспетчер задач WinRust:RE", "WinRust:RE Task Manager", ja: "WinRust:RE タスク マネージャー", pt: "Gerenciador de Tarefas do WinRust:RE", zh: "WinRust:RE 任务管理器"), sub: "", kbd: &["Ctrl", "Shift", "Esc"], on: s.taskmgr_key },
+                    R::Sw {
+                        id: 0,
+                        label: t!("История буфера обмена", "Clipboard history", ja: "クリップボードの履歴", pt: "Histórico da área de transferência", zh: "剪贴板历史记录"),
+                        sub: t!("Текст, хранится в памяти. Когда Проводник не оболочка", "Text, kept in memory. When Explorer is not the shell", ja: "テキストをメモリに保持。エクスプローラーがシェルでないとき", pt: "Texto, mantido na memória. Quando o Explorer não é o shell", zh: "文本，保存在内存中。资源管理器不是外壳时"),
+                        kbd: &["Win", "V"],
+                        on: s.clipboard,
+                    },
+                    R::Sw { id: BEHAVIOR + 7, label: t!("Снимок выделенной области", "Capture a region", ja: "範囲を選択してキャプチャ", pt: "Capturar uma região", zh: "截取所选区域"), sub: t!("Вместо снимка всего экрана", "Instead of the whole screen", ja: "全画面の代わりに", pt: "Em vez da tela inteira", zh: "代替全屏截图"), kbd: &["PrtSc"], on: prt },
+                ],
+            }],
+        };
+        let system = Cat {
+            page: Page::System,
+            go: GO_SYSTEM,
+            icon: SYSTEM,
+            short: t!("Интеграция", "Integration", ja: "統合", pt: "Integração", zh: "集成"),
+            title: t!("Интеграция с Windows", "Windows integration", ja: "Windows との統合", pt: "Integração com o Windows", zh: "与 Windows 集成"),
+            sub: t!("Что WinRust:RE заменяет в системе", "What WinRust:RE replaces in the system", ja: "WinRust:RE が置き換えるもの", pt: "O que o WinRust:RE substitui", zh: "WinRust:RE 在系统中替换的内容"),
+            sum: t!("Оболочка и поиск", "Shell and search", ja: "シェルと検索", pt: "Shell e pesquisa", zh: "外壳和搜索").to_string(),
+            groups: vec![
+                Grp {
+                    title: t!("Оболочка", "Shell", ja: "シェル", pt: "Shell", zh: "外壳"),
+                    rows: vec![
+                        sw(0, t!("WinRust:RE вместо Проводника как оболочка", "WinRust:RE replaces Explorer as the shell", ja: "エクスプローラーの代わりに WinRust:RE をシェルにする", pt: "WinRust:RE substitui o Explorer como shell", zh: "WinRust:RE 代替资源管理器作为外壳"), t!("Применится после повторного входа", "Applies after you sign in again", ja: "次回のサインイン後に適用", pt: "Vale após entrar novamente", zh: "重新登录后生效"), s.shell),
+                        sw(0, t!("Диспетчер задач остаётся в трее при закрытии", "Task Manager stays in the tray when closed", ja: "タスク マネージャーを閉じてもトレイに残す", pt: "O Gerenciador de Tarefas fica na bandeja ao fechar", zh: "关闭任务管理器时保留在托盘"), "", s.tray.unwrap_or(false)),
+                    ],
+                },
+                Grp {
+                    title: t!("Части Windows", "Parts of Windows", ja: "Windows の機能", pt: "Partes do Windows", zh: "Windows 组件"),
+                    rows: vec![
+                        sw(0, t!("Отключить поиск Windows (WSearch)", "Turn off Windows Search (WSearch)", ja: "Windows Search (WSearch) をオフにする", pt: "Desativar a Pesquisa do Windows (WSearch)", zh: "关闭 Windows 搜索 (WSearch)"), t!("При удалении всё вернётся как было", "Put back when WinRust is removed", ja: "WinRust の削除時に元に戻ります", pt: "Volta ao normal ao remover o WinRust", zh: "卸载 WinRust 时恢复"), s.wsearch_off.unwrap_or(false)),
+                        sw(0, t!("Скрыть панель задач Windows", "Hide the Windows taskbar", ja: "Windows のタスク バーを隠す", pt: "Ocultar a barra de tarefas do Windows", zh: "隐藏 Windows 任务栏"), "", s.taskbar_hidden),
+                    ],
+                },
+            ],
+        };
+        let log = Row { sub: "%ProgramData%\\plugin-launcher\\install.log", ..Row::new(FILE, t!("Открыть журнал установки", "Open the install log", ja: "インストール ログを開く", pt: "Abrir o log de instalação", zh: "打开安装日志")).chevron() };
+        let help = Cat {
+            page: Page::Help,
+            go: GO_HELP,
+            icon: HELP,
+            short: "",
+            title: t!("Диагностика и сброс", "Troubleshooting", ja: "トラブルシューティング", pt: "Solução de problemas", zh: "疑难解答"),
+            sub: t!("Если что-то пошло не так", "When something goes wrong", ja: "問題が起きたとき", pt: "Quando algo dá errado", zh: "出现问题时"),
+            sum: String::new(),
+            groups: vec![
+                Grp { title: "", rows: vec![R::Link(OPEN_LOG, log), R::Link(RESTART, Row::new(REFRESH, t!("Перезапустить панель", "Restart the bar", ja: "バーを再起動", pt: "Reiniciar a barra", zh: "重启任务栏")))] },
+                Grp { title: "", rows: vec![R::Link(GO_RESET, Row::new(RESET, t!("Сбросить всё по умолчанию…", "Reset everything to defaults…", ja: "すべて初期設定に戻す…", pt: "Restaurar tudo ao padrão…", zh: "将所有设置恢复默认…")).chevron().danger())] },
+            ],
+        };
+        vec![layout, widgets, windows, keys, system, help]
+    }
+
+    /// What the search finds for `q` (lower case): the rows of every page whose label, second line, shortcut, options, group
+    /// or page name has it, under their page's name, then the pages that have no rows of switches.
+    fn found(&self, q: &str) -> Vec<Grp> {
+        let has = |parts: &[&str]| parts.join(" ").to_lowercase().contains(q);
+        let mut out: Vec<Grp> = Vec::new();
+        for c in self.cats() {
+            let mut rows = Vec::new();
+            for g in c.groups {
+                rows.extend(g.rows.into_iter().filter(|r| match r {
+                    R::Sw { label, sub, kbd, .. } => has(&[label, sub, c.title, g.title, &kbd.join("+")]),
+                    R::Seg { label, opts, .. } => has(&[label, c.title, g.title, &opts.join(" ")]),
+                    R::Link(_, row) => has(&[&row.label, row.sub, c.title, g.title]),
+                }));
+            }
+            if !rows.is_empty() {
+                out.push(Grp { title: c.title, rows });
+            }
         }
-        y - 1.0 + PAD
+        let n = self.themes.len();
+        let version = format!("v{}", self.info.version);
+        let pages = [
+            (GO_COLORS, PALETTE, t!("Цвета и прозрачность", "Colors and transparency", ja: "色と透明度", pt: "Cores e transparência", zh: "颜色与透明度"), String::new()),
+            (GO_TEMPLATES, GRID, t!("Шаблоны", "Templates", ja: "テンプレート", pt: "Modelos", zh: "模板"), if n > 0 { n.to_string() } else { String::new() }),
+            (GO_LANG, GLOBE, t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), lang().name().to_string()),
+            (GO_UPD, DOWNLOAD, updates_name(), version),
+        ];
+        let rows: Vec<R> = pages.into_iter().filter(|(_, _, label, val)| has(&[label, val])).map(|(id, icon, label, val)| R::Link(id, Row::new(icon, label).val(Val::Text(val)))).collect();
+        if !rows.is_empty() {
+            out.push(Grp { title: t!("Разделы", "Pages", ja: "ページ", pt: "Páginas", zh: "页面"), rows });
+        }
+        out
+    }
+
+    /// Groups from `y` down (`.bgt`, `.bgrp`): a title, then a card with the rows 4 px inside it and 2 px apart; two cards with
+    /// no title between them stand 8 px apart. Returns the y under the last card.
+    fn groups(b: &mut B, m: Measure<'_>, mut y: f32, groups: &[Grp]) -> f32 {
+        let (x, w) = (PAD + 4.0, CW - 8.0);
+        for (i, g) in groups.iter().enumerate() {
+            if !g.title.is_empty() {
+                let top = if i == 0 { 4.0 } else { 16.0 };
+                b.text(Rect::new(PAD + 12.0, y + top, CW - 24.0, 15.0), g.title, LABEL, Tone::Dim);
+                y += top + 15.0 + 7.0;
+            } else if i > 0 {
+                y += 8.0;
+            }
+            let card = b.items.len();
+            b.put(0, Rect::new(PAD, y, CW, 0.0), K::Grp);
+            let mut ry = y + 4.0;
+            for r in &g.rows {
+                let h = match r {
+                    R::Sw { id, label, sub, kbd, on } => {
+                        // the label has what the switch and the keys leave: 10 px padding, 10 px gaps, 3 px between the keys
+                        let keys: f32 = kbd.iter().map(|k| m(k, KBD) + 12.0 + 3.0).sum::<f32>() + if kbd.is_empty() { 0.0 } else { 7.0 };
+                        let tw = w - 20.0 - 10.0 - 36.0 - keys;
+                        let label = wrap(m, label, BODY, tw);
+                        let sub = if sub.is_empty() { vec![] } else { wrap(m, sub, SMALL, tw) };
+                        let h = (14.0 + 17.55 * label.len() as f32 + if sub.is_empty() { 0.0 } else { 2.0 + 16.2 * sub.len() as f32 }).max(42.0);
+                        b.put(*id, Rect::new(x, ry, w, h), K::Switch { label, sub, kbd, on: *on, off: *id == 0 });
+                        h
+                    }
+                    R::Seg { base, label, opts, cur } => {
+                        b.text(Rect::new(x + 10.0, ry + 9.0, w - 20.0, 16.0), *label, BODY, Tone::Ink);
+                        Self::seg(b, *base, Rect::new(x + 7.0, ry + 32.0, w - 14.0, 34.0), opts.iter().map(ToString::to_string).collect(), *cur);
+                        73.0
+                    }
+                    R::Link(id, row) => {
+                        let h = if row.sub.is_empty() { 42.0 } else { 44.0 };
+                        b.put(*id, Rect::new(x, ry, w, h), K::Row(row.clone()));
+                        h
+                    }
+                };
+                ry += h + 2.0;
+            }
+            b.items[card].r.h = ry + 2.0 - y;
+            y = ry + 2.0;
+        }
+        y
+    }
+
+    /// A page of switches: Back, the head and the category's groups (the bar's preview first on the layout page).
+    fn cat_page(&self, b: &mut B, m: Measure<'_>) -> f32 {
+        let Some(cat) = self.cats().into_iter().find(|c| c.page == self.page) else { return MAIN_H };
+        let back = t!("Назад", "Back", ja: "戻る", pt: "Voltar", zh: "返回");
+        b.put(BACK, Rect::new(PAD, PAD, 6.0 + 16.0 + 8.0 + m(back, BODY).ceil() + 10.0, 36.0), K::Back);
+        b.put(0, Rect::new(PAD, 44.0, CW, 52.0), K::PageHead { icon: cat.icon, title: cat.title, sub: cat.sub });
+        let mut y = 96.0;
+        if cat.page == Page::Layout {
+            b.put(0, Rect::new(PAD, y, CW, 112.0), K::Preview);
+            y += 112.0 + 4.0;
+        }
+        Self::groups(b, m, y, &cat.groups) + 2.0 + PAD
     }
 
     fn confirm_page(&self, b: &mut B, m: Measure<'_>, icon: &'static str, reset: bool) -> f32 {
@@ -706,44 +1049,6 @@ impl SettingsPanel {
         b.put(if reset { CANCEL } else { UNDO }, Rect::new(14.0, 176.0, 178.0, 40.0), K::Button { label: cancel.to_string(), red: false });
         b.put(if reset { YES } else { REMOVE_YES }, Rect::new(200.0, 176.0, 178.0, 40.0), K::Button { label: yes.to_string(), red: true });
         176.0 + 40.0 + 6.0 + PAD
-    }
-
-    fn adv_page(&self, b: &mut B, m: Measure<'_>) -> f32 {
-        let mut y = self.head(b, m, t!("Расширенные настройки", "Advanced settings"), t!("Оболочка, клавиши, Windows и анимации", "Shell, keys, Windows and animations"));
-        let s = self.sys;
-        let group = |b: &mut B, y: f32, name: &str| b.put(0, Rect::new(PAD, y, CW, 31.0), K::Group(name.to_string()));
-        let sw = |b: &mut B, m: Measure<'_>, y: f32, id: i32, label: &str, sub: &str, on: Option<bool>| -> f32 {
-            let subs = if sub.is_empty() { vec![] } else { wrap(m, sub, SMALL, 308.0) };
-            let lines = wrap(m, label, BODY, 308.0).len() as f32;
-            let h = (12.0 + 17.5 * lines + if subs.is_empty() { 0.0 } else { 2.0 + 16.2 * subs.len() as f32 }).max(40.0);
-            // `id` 0: not wired to a setting the bar can change, shown as the machine has it and greyed out (the installer changes it)
-            b.put(id, Rect::new(PAD, y, CW, h), K::Switch { label: label.to_string(), sub: subs, on: on.unwrap_or(false), off: id == 0 });
-            y + h
-        };
-        group(b, y, t!("Оболочка", "Shell"));
-        y += 31.0;
-        y = sw(b, m, y, 0, t!("WinRust:RE вместо Проводника как оболочка", "WinRust:RE replaces Explorer as the shell"), t!("Применится после повторного входа", "Applies after you sign in again"), Some(s.shell));
-        y = sw(b, m, y, 0, t!("Диспетчер задач остаётся в трее при закрытии", "Task Manager stays in the tray when closed"), "", s.tray);
-        group(b, y, t!("Клавиши", "Keys"));
-        y += 31.0;
-        y = sw(b, m, y, ALT_SPACE, t!("Alt+Space — поиск WinRust:RE", "Alt+Space opens WinRust:RE search"), "", Some(s.search_key));
-        y = sw(b, m, y, 0, t!("Ctrl+Shift+Esc — Диспетчер задач WinRust:RE", "Ctrl+Shift+Esc opens WinRust:RE Task Manager"), "", Some(s.taskmgr_key));
-        y = sw(b, m, y, 0, t!("Win+V — история буфера обмена", "Win+V clipboard history"), t!("Текст, хранится в памяти. Когда Проводник не оболочка", "Text, kept in memory. When Explorer is not the shell"), Some(s.clipboard));
-        group(b, y, "Windows");
-        y += 31.0;
-        y = sw(b, m, y, 0, t!("Отключить поиск Windows (WSearch)", "Turn off Windows Search (WSearch)"), t!("При удалении всё вернётся как было", "Put back when WinRust is removed"), s.wsearch_off);
-        y = sw(b, m, y, 0, t!("Скрыть панель задач Windows", "Hide the Windows taskbar"), "", Some(s.taskbar_hidden));
-        group(b, y, t!("Анимации", "Animations"));
-        y += 31.0;
-        let labels = vec![t!("Полные", "Full").to_string(), t!("Короткие", "Reduced").to_string(), t!("Выкл.", "Off").to_string()];
-        Self::seg(b, ANIM, y + 2.0, labels, style::anim() as usize);
-        y += 40.0;
-        group(b, y, t!("Диагностика", "Diagnostics"));
-        y += 31.0;
-        b.put(OPEN_LOG, Rect::new(PAD, y, CW, 44.0), K::LogRow { label: t!("Открыть журнал установки", "Open the install log").to_string(), path: "%ProgramData%\\plugin-launcher\\install.log" });
-        y += 45.0;
-        y = Self::row(b, RESTART, y, Row::new(REFRESH, t!("Перезапустить панель", "Restart the bar")));
-        y + 4.0 + PAD
     }
 
     fn upd_page(&self, b: &mut B, m: Measure<'_>) -> f32 {
@@ -796,6 +1101,10 @@ impl SettingsPanel {
             Upd::Idle => t!("Релизы на GitHub", "Releases on GitHub").to_string(),
         }
     }
+}
+
+fn updates_name() -> &'static str {
+    t!("Обновления", "Updates", ja: "更新", pt: "Atualizações", zh: "更新")
 }
 
 fn side_name(s: Side) -> &'static str {
@@ -871,7 +1180,39 @@ impl Content for SettingsPanel {
     }
 
     fn max_size(&mut self, _g: &mut Gfx) -> Option<(f32, f32)> {
-        Some((W, 760.0))
+        Some((W, 840.0)) // the layout page, with room for its notes under the switches a dock greys out
+    }
+
+    /// The main page has the search field: what is typed goes to it.
+    fn typing(&self) -> bool {
+        self.page == Page::Main
+    }
+
+    fn text(&mut self, ch: char, _cx: &mut Cx) {
+        if self.page != Page::Main {
+            return;
+        }
+        match ch {
+            '\u{8}' => _ = self.query.pop(),
+            '\u{7f}' => {
+                let end = self.query.trim_end().len();
+                self.query.truncate(self.query[..end].rfind(' ').map_or(0, |i| i + 1));
+            }
+            ch if !ch.is_control() && self.query.chars().count() < 40 => self.query.push(ch),
+            _ => {}
+        }
+    }
+
+    /// Esc empties the search field first.
+    fn escape(&mut self) -> bool {
+        let used = self.page == Page::Main && !self.query.is_empty();
+        self.query.clear();
+        used
+    }
+
+    /// The caret of the search field blinks while something is typed in it.
+    fn pulse(&self) -> u32 {
+        if self.page == Page::Main && !self.query.is_empty() { 106 } else { 0 }
     }
 
     fn resized(&mut self, g: &mut Gfx, _now: u64) -> Option<(f32, f32)> {
@@ -946,7 +1287,8 @@ impl Content for SettingsPanel {
         }
         let act = self.info.act;
         match id {
-            BACK => self.go(Page::Main, false),
+            BACK => self.go(if self.page == Page::Reset { Page::Help } else { Page::Main }, false),
+            CLEAR => self.query.clear(),
             i if (THEME..THEME + 3).contains(&i) => {
                 style::set_style(style::ALL[(i - THEME) as usize]);
                 self.relook(cx);
@@ -964,8 +1306,12 @@ impl Content for SettingsPanel {
             GO_COLORS => self.go(Page::Colors, true),
             GO_TEMPLATES => self.go(Page::Templates, true),
             GO_LANG => self.go(Page::Lang, true),
-            GO_BAR => self.go(Page::Bar, true),
-            GO_ADV => self.go(Page::Adv, true),
+            GO_LAYOUT => self.go(Page::Layout, true),
+            GO_WIDGETS => self.go(Page::Widgets, true),
+            GO_WINDOWS => self.go(Page::Windows, true),
+            GO_KEYS => self.go(Page::Keys, true),
+            GO_SYSTEM => self.go(Page::System, true),
+            GO_HELP => self.go(Page::Help, true),
             GO_UPD => self.go(Page::Upd, true),
             GO_RESET => self.go(Page::Reset, true),
             TILE => {
@@ -1027,7 +1373,7 @@ impl Content for SettingsPanel {
                 style::set_bar_size((i - SIZE) as u8);
                 self.relook(cx);
             }
-            i if (BEHAVIOR..BEHAVIOR + 5).contains(&i) => self.behavior((i - BEHAVIOR) as usize, cx),
+            i if (BEHAVIOR..BEHAVIOR + SWITCHES).contains(&i) => self.toggle((i - BEHAVIOR) as usize, cx),
             SHOW_ALL => {
                 let on = !style::bar_on_all_displays();
                 style::set_bar_on_all_displays(on);
@@ -1045,7 +1391,7 @@ impl Content for SettingsPanel {
                 style::set_other_bars(style::OtherBars::ALL[(i - OTHER_BARS) as usize]);
                 self.relook(cx);
             }
-            CANCEL => self.go(Page::Main, false),
+            CANCEL => self.go(Page::Help, false),
             YES => {
                 style::reset_all();
                 super::qs_order::reset(); // the quick settings tiles go back to the design's order too
@@ -1106,8 +1452,9 @@ impl Content for SettingsPanel {
 }
 
 impl SettingsPanel {
-    /// One of the five switches of the bar page.
-    fn behavior(&mut self, n: usize, cx: &mut Cx) {
+    /// One of the switches of the pages (`BEHAVIOR + n`); the ones the bar shows at once say so in a toast.
+    fn toggle(&mut self, n: usize, cx: &mut Cx) {
+        use style::{ALTTAB_HOVER, CPU_WIDGET, LOAD_GRAPH, PREVIEW_ON_CLICK, PRTSC_REGION, RAM_WIDGET, TRAY_OTHER_MONITORS};
         let text: &'static str = match n {
             0 => {
                 let on = !style::autohide();
@@ -1143,6 +1490,20 @@ impl SettingsPanel {
                     t!("Alt+Tab покажет окна только этого монитора", "Alt+Tab lists windows from this monitor only", ja: "Alt+Tab はこのモニターのウィンドウのみ", pt: "Alt+Tab mostra só as janelas deste monitor", zh: "Alt+Tab 仅显示此显示器的窗口")
                 } else {
                     t!("Alt+Tab покажет окна всех мониторов", "Alt+Tab lists windows from every monitor", ja: "Alt+Tab はすべてのモニターのウィンドウ", pt: "Alt+Tab mostra as janelas de todos os monitores", zh: "Alt+Tab 显示所有显示器的窗口")
+                }
+            }
+            5..=10 => {
+                let f = [&ALTTAB_HOVER, &PREVIEW_ON_CLICK, &PRTSC_REGION, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH][n - 5];
+                f.set(!f.get());
+                return self.relook(cx);
+            }
+            11 => {
+                let on = !TRAY_OTHER_MONITORS.get();
+                TRAY_OTHER_MONITORS.set(on);
+                if on {
+                    t!("Выберите значки в меню «⌃» на втором мониторе", "Pick the icons in the “⌃” menu on the second monitor", ja: "2 台目のモニターの「⌃」で選択", pt: "Escolha os ícones no “⌃” do segundo monitor", zh: "在第二台显示器的“⌃”菜单中选择图标")
+                } else {
+                    t!("На других мониторах трей скрыт", "The tray is hidden on other monitors", ja: "ほかのモニターではトレイを非表示", pt: "Bandeja oculta nos outros monitores", zh: "其他显示器上已隐藏托盘")
                 }
             }
             _ => {
