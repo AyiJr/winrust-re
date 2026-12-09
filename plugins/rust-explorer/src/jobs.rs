@@ -137,6 +137,31 @@ pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     (1..10_000).map(cand).find(|p| free(p)).unwrap_or_else(|| cand(10_000))
 }
 
+/// Creates the file `path` for writing, or "name (2).ext"... when that name is taken. The name is claimed by the creation itself
+/// (`create_new`), not by a look beforehand: a file that appeared after the name was picked is never truncated. Gives the file and
+/// the path it got.
+pub fn create_free_file(path: &Path) -> std::io::Result<(fs::File, PathBuf)> {
+    reserve(path, false, |p| fs::OpenOptions::new().write(true).create_new(true).open(p))
+}
+
+/// [`create_free_file`] for a folder (`create_dir`: the parent must exist).
+pub fn create_free_dir(path: &Path) -> std::io::Result<PathBuf> {
+    reserve(path, true, |p| fs::create_dir(p)).map(|(_, p)| p)
+}
+
+fn reserve<T>(path: &Path, is_dir: bool, make: impl Fn(&Path) -> std::io::Result<T>) -> std::io::Result<(T, PathBuf)> {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut p = path.to_path_buf();
+    for _ in 0..100 {
+        match make(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => p = free_name(dir, &name, is_dir),
+            r => return r.map(|t| (t, p)),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 /// Plain paths on a drive (not shell items like a phone or a library), and the destination not inside a source.
 pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
     to.is_dir() && to.has_root() && !from.is_empty() && from.iter().all(|p| p.has_root() && fs::symlink_metadata(p).is_ok() && !to.starts_with(p))
@@ -266,12 +291,30 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         return Err(format!("{} file(s) were not copied:\n{}{more}{kept}", errors.len(), errors[..errors.len().min(5)].join("\n")));
     }
     if then_delete {
-        for src in from {
-            let r = if fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) { fs::remove_dir_all(src) } else { fs::remove_file(src) };
-            r.map_err(|e| format!("Copied, but {} could not be removed: {e}", src.display()))?;
+        let stayed = remove_moved(&entries);
+        if !stayed.is_empty() {
+            let more = if stayed.len() > 5 { format!("\n... and {} more", stayed.len() - 5) } else { String::new() };
+            return Err(format!("Copied, but {} item(s) stayed in the source (changed or added after the move began, or could not be removed):\n{}{more}", stayed.len(), stayed[..stayed.len().min(5)].join("\n")));
         }
     }
     Ok(())
+}
+
+/// After a move across drives: deletes from the source only what was scanned and copied (a file whose size changed since the scan was
+/// copied as it was then, so it stays), and a folder only when it is empty by then. Gives what stayed, with why.
+fn remove_moved(entries: &[Entry]) -> Vec<String> {
+    let mut stayed = vec![];
+    for (src, _, size) in entries.iter().rev() { // contents before their folder
+        let r = match size {
+            Some(n) if fs::metadata(src).is_ok_and(|m| m.len() != *n) => Err(std::io::Error::other("it changed after it was scanned")),
+            Some(_) => fs::remove_file(src),
+            None => fs::remove_dir(src), // not empty = something new is in it
+        };
+        if let Err(e) = r.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+            stayed.push(format!("{}: {e}", src.display()));
+        }
+    }
+    stayed
 }
 
 // ---------- ZIP / 7z ----------
@@ -281,7 +324,7 @@ const PAR_MAX: u64 = 64 << 20;
 
 pub fn zip(h: isize, from: Vec<PathBuf>, dest: PathBuf) -> bool {
     let what = tf!("Упаковка {}", "Packing {}", ja: "{} を圧縮中", pt: "Compactando {}", zh: "正在压缩 {}", dest.file_name().unwrap_or_default().to_string_lossy());
-    spawn(h, what, move |p| zip_now(&from, &dest, p).inspect_err(|_| _ = fs::remove_file(&dest)).or_else(|e| if p.cancelled() { Ok(()) } else { Err(e) }))
+    spawn(h, what, move |p| zip_now(&from, &dest, p).or_else(|e| if p.cancelled() { Ok(()) } else { Err(e) }))
 }
 
 /// Archive name of an entry: forward slashes, as ZIP wants.
@@ -289,7 +332,14 @@ fn zip_name(rel: &Path) -> String {
     rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
+/// Packs `from` into the archive `dest`. The archive is created first, with `create_new` (a name that got taken meanwhile moves on to
+/// "name (2).zip", nothing is truncated), and a failed or cancelled pack removes that file and only that one.
 fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
+    let (file, dest) = create_free_file(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    zip_into(from, &dest, file, p).inspect_err(|_| _ = fs::remove_file(&dest))
+}
+
+fn zip_into(from: &[PathBuf], dest: &Path, file: fs::File, p: &Progress) -> Result<(), String> {
     use crate::zipx::{self, Prepared, Writer};
     let mut entries = vec![];
     for src in from {
@@ -299,7 +349,6 @@ fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
     entries.retain(|e| e.0 != dest); // packing the folder the archive is written into
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
-    let file = fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let mut w = Writer::new(std::io::BufWriter::with_capacity(1 << 20, file));
     let err = |e: &dyn std::fmt::Display, path: &Path| format!("{}: {e}", path.display());
     for (src, rel, size) in &entries {
@@ -353,20 +402,39 @@ pub fn is_archive(p: &Path) -> bool {
 /// Unpacks each archive into a new folder named after it, next to it.
 pub fn extract(h: isize, archives: Vec<PathBuf>, dir: PathBuf) -> bool {
     let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", archives.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "));
-    spawn(h, what, move |p| {
-        p.total_files.store(archives.len() as u64, Relaxed);
-        for a in &archives {
-            let stem = a.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let out = free_name(&dir, &stem, true);
-            let r = extract_with(a, &out, p);
-            if r.is_err() && p.cancelled() {
-                let _ = fs::remove_dir_all(&out); // the folder is the one just made for this archive
-                return Ok(());
-            }
-            r.map_err(|e| format!("{}: {e}", a.display()))?;
-            p.files.fetch_add(1, Relaxed);
+    spawn(h, what, move |p| extract_now(&archives, &dir, p))
+}
+
+fn extract_now(archives: &[PathBuf], dir: &Path, p: &Progress) -> Result<(), String> {
+    p.total_files.store(archives.len() as u64, Relaxed);
+    for a in archives {
+        let stem = a.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        // the folder is made here, with create_dir (a name that got taken meanwhile moves on to "name (2)"), so a cancel below removes a folder this job made
+        let out = create_free_dir(&dir.join(&stem)).map_err(|e| format!("{}: {e}", a.display()))?;
+        let r = extract_with(a, &out, p);
+        if r.is_err() && p.cancelled() {
+            let _ = fs::remove_dir_all(&out);
+            return Ok(());
         }
-        Ok(())
+        r.map_err(|e| format!("{}: {e}", a.display()))?;
+        p.files.fetch_add(1, Relaxed);
+    }
+    Ok(())
+}
+
+/// Takes the given things out of an archive that is browsed like a folder into a new folder `want` ("name (2)" if taken), as a job:
+/// its end, with any error, reaches the window like any other job's.
+pub fn extract_selected(h: isize, archive: PathBuf, names: Vec<String>, want: PathBuf) -> bool {
+    let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", archive.file_name().unwrap_or_default().to_string_lossy());
+    spawn(h, what, move |_| extract_selected_now(&archive, &names, &want))
+}
+
+fn extract_selected_now(archive: &Path, names: &[String], want: &Path) -> Result<(), String> {
+    let out = create_free_dir(want).map_err(|e| format!("{}: {e}", want.display()))?;
+    crate::zipx::extract_some(archive, names, &out).map_err(|e| {
+        // an empty folder is of no use to anybody; one with something in it is the partial result, and the message says where it is
+        let kept = if fs::remove_dir(&out).is_ok() { String::new() } else { format!("\nWhat was unpacked before the error is in {}", out.display()) };
+        format!("{}: {e}{kept}", archive.display())
     })
 }
 
@@ -494,6 +562,81 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("dst").join(back).join("file.txt")).unwrap(), "deep hello");
         assert!(!d.join("src").exists(), "the source went away");
         assert_eq!((p.files.load(Relaxed), p.total_files.load(Relaxed)), (1, 1));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Review finding: the archive name chosen before the job ran may be taken by then; packing must not truncate that file, and a failed
+    /// pack must not delete it. The same for the folder an unpack makes and a cancelled unpack removes.
+    #[test]
+    fn a_pack_and_an_unpack_leave_a_name_that_got_taken_alone() {
+        let d = tmp("taken");
+        tree(&d);
+        fs::write(d.join("out.zip"), "theirs").unwrap();
+        // a pack that fails (the source is gone): its own half-made archive is removed, theirs stays
+        assert!(zip_now(&[d.join("missing")], &d.join("out.zip"), &Progress::new(String::new())).is_err());
+        assert_eq!(fs::read_to_string(d.join("out.zip")).unwrap(), "theirs");
+        assert!(!d.join("out (2).zip").exists(), "the failed pack's file is gone");
+        // a pack that works goes to the next name
+        zip_now(&[d.join("src")], &d.join("out.zip"), &Progress::new(String::new())).unwrap();
+        assert_eq!(fs::read_to_string(d.join("out.zip")).unwrap(), "theirs");
+        assert!(fs::metadata(d.join("out (2).zip")).unwrap().len() > 100);
+        // a cancelled unpack removes the folder it made, not the folder that took its name meanwhile
+        fs::copy(d.join("out (2).zip"), d.join("pack.zip")).unwrap();
+        fs::create_dir_all(d.join("pack")).unwrap();
+        fs::write(d.join("pack/keep.txt"), "theirs").unwrap();
+        let p = Progress::new(String::new());
+        p.cancel.store(true, Relaxed);
+        extract_now(&[d.join("pack.zip")], &d, &p).unwrap(); // a cancel is not an error
+        assert_eq!(fs::read_to_string(d.join("pack/keep.txt")).unwrap(), "theirs");
+        assert!(!d.join("pack (2)").exists(), "the folder it made is gone");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Review finding: a move across drives deleted whole source folders, and with them files made there after the scan.
+    #[test]
+    fn a_move_deletes_only_what_it_scanned_and_copied() {
+        let d = tmp("late");
+        tree(&d);
+        let mut entries = vec![];
+        walk(&d.join("src"), PathBuf::from("src"), &mut entries).unwrap();
+        fs::write(d.join("src/a/late.txt"), "made after the scan").unwrap();
+        fs::write(d.join("src/one.txt"), "hello, and more than it was").unwrap(); // grew after the scan
+        let stayed = remove_moved(&entries);
+        assert_eq!(fs::read_to_string(d.join("src/a/late.txt")).unwrap(), "made after the scan");
+        assert_eq!(fs::read_to_string(d.join("src/one.txt")).unwrap(), "hello, and more than it was");
+        assert!(!d.join("src/a/two.bin").exists() && !d.join("src/a/b").exists(), "what was copied is gone, an emptied folder too");
+        assert!(d.join("src/a").is_dir(), "a folder with something left in it stays");
+        assert!(stayed.iter().any(|s| s.contains("one.txt")) && stayed.iter().any(|s| s.contains("src")), "it says what stayed: {stayed:?}");
+        // nothing new: everything goes, as before
+        let d2 = tmp("late2");
+        tree(&d2);
+        let mut e2 = vec![];
+        walk(&d2.join("src"), PathBuf::from("src"), &mut e2).unwrap();
+        assert!(remove_moved(&e2).is_empty() && !d2.join("src").exists());
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
+    }
+
+    /// Review finding: unpacking a few things from a browsed archive ran on a bare thread and its error was dropped.
+    #[test]
+    fn unpacking_selected_items_reports_its_error_and_names_the_partial_folder() {
+        let d = tmp("some");
+        tree(&d);
+        let z = d.join("t.zip");
+        zip_now(&[d.join("src")], &z, &Progress::new(String::new())).unwrap();
+        extract_selected_now(&z, &["src/one.txt".to_string()], &d.join("t")).unwrap();
+        assert_eq!(fs::read_to_string(d.join("t/one.txt")).unwrap(), "hello");
+        // a damaged archive: an error comes back, and the folder that was made is not left empty
+        fs::write(d.join("bad.zip"), b"not an archive at all").unwrap();
+        let e = extract_selected_now(&d.join("bad.zip"), &["x".to_string()], &d.join("bad")).unwrap_err();
+        assert!(e.contains("bad.zip") && !d.join("bad").exists(), "{e}");
+        // an entry that fails after something was unpacked: the error says where the partial result is
+        let mut bytes = fs::read(&z).unwrap();
+        let at = bytes.windows(4).rposition(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap(); // the last central directory entry
+        bytes[at + 16] ^= 0xff; // its checksum
+        fs::write(d.join("half.zip"), &bytes).unwrap();
+        let e = extract_selected_now(&d.join("half.zip"), &["src".to_string()], &d.join("half")).unwrap_err();
+        assert!(d.join("half").is_dir() && e.contains("is in"), "{e}");
         let _ = fs::remove_dir_all(&d);
     }
 

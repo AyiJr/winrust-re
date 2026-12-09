@@ -38,10 +38,10 @@ pub(crate) fn new_entry(dir: &Path, base: &str, folder: bool) {
 /// [`new_entry`] that says what the new item is called.
 pub(crate) fn new_entry_named(dir: &Path, base: &str, folder: bool) -> Option<String> {
     if zipx::split_zip(dir).is_some() { return None; }
-    let (stem, ext) = match base.rsplit_once('.') { Some((s, e)) if !folder => (s.to_string(), format!(".{e}")), _ => (base.to_string(), String::new()) };
-    let path = (1..).map(|n| dir.join(if n == 1 { base.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists())?;
-    let made = if folder { fs::create_dir(&path) } else { fs::File::create(&path).map(drop) };
-    made.ok().and_then(|()| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+    // the name is claimed by creating it (create_new / create_dir): a file another program made meanwhile is not truncated, the next name is tried
+    let want = dir.join(base);
+    let path = if folder { jobs::create_free_dir(&want).ok()? } else { jobs::create_free_file(&want).ok()?.1 };
+    path.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
 /// Pastes what is on the system clipboard (files copied or cut here or in any other file manager, or items with no file path that
@@ -197,6 +197,23 @@ mod tests {
         assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\a"), p(r"C:\b")], false))), "it was copied again meanwhile");
         assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\z")], true))), "something else was cut meanwhile");
         assert!(!super::clears_cut(&pending, true, None));
+    }
+
+    #[test]
+    fn a_new_file_never_truncates_a_name_that_is_taken() {
+        let d = std::env::temp_dir().join(format!("rx-newentry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("New.txt"), "theirs").unwrap();
+        // the name was free when it was looked at, and another program made the file before ours: create_new does not truncate it
+        let (_, got) = jobs::create_free_file(&d.join("New.txt")).unwrap();
+        assert_eq!(got, d.join("New (2).txt"));
+        assert_eq!(fs::read_to_string(d.join("New.txt")).unwrap(), "theirs");
+        assert_eq!(new_entry_named(&d, "New.txt", false).as_deref(), Some("New (3).txt"));
+        assert_eq!(new_entry_named(&d, "Dir", true).as_deref(), Some("Dir"));
+        assert_eq!(new_entry_named(&d, "Dir", true).as_deref(), Some("Dir (2)"));
+        assert_eq!(fs::read_to_string(d.join("New.txt")).unwrap(), "theirs");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
