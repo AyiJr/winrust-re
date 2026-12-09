@@ -416,10 +416,10 @@ pub(crate) unsafe fn desk_menu(r: &winrust_common::deskmenu::Request) -> Option<
     }
     let disk = r.drive.and_then(|d| disk_of(d));
     let term = terminal_exe().is_some();
-    let (w, h) = DeskPanel::size_for(disk.is_some(), term);
+    let (w, h) = DeskPanel::size_for(disk.is_some());
     let (at, corner) = ui::desk_menu::place(r.at, ((w * s).round() as i32, (h * s).round() as i32), room, (12.0 * s).round() as i32, s);
     let st = State { sort: r.sort, size: r.size, auto: r.auto, shown: r.shown, recording: snip::recording(), disk, term };
-    let content = DeskPanel::new(st, at, corner, |p| {
+    let content = DeskPanel::new(st, at, corner, ui::desk_menu::sub_left(at.0, room, s), |p| {
         let later = |wp: usize| {
             thread::spawn(move || {
                 thread::sleep(std::time::Duration::from_millis(160));

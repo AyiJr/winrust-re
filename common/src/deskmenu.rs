@@ -134,6 +134,14 @@ pub enum Cmd {
     Refresh,
     Disk,
     Properties,
+    /// A command prompt as administrator in the desktop folder (Windows asks: UAC).
+    AdminConsole,
+    /// Windows PowerShell as administrator in the desktop folder.
+    AdminPowerShell,
+    /// The display page of Settings (WinRust Settings when it is installed, `settings::open`).
+    Display,
+    /// The personalization page of Settings.
+    Personalize,
 }
 
 impl Cmd {
@@ -150,6 +158,10 @@ impl Cmd {
             Cmd::Refresh => (8, 0),
             Cmd::Disk => (9, 0),
             Cmd::Properties => (10, 0),
+            Cmd::AdminConsole => (11, 0),
+            Cmd::AdminPowerShell => (12, 0),
+            Cmd::Display => (13, 0),
+            Cmd::Personalize => (14, 0),
         }
     }
 
@@ -172,6 +184,10 @@ impl Cmd {
             8 => Cmd::Refresh,
             9 => Cmd::Disk,
             10 => Cmd::Properties,
+            11 => Cmd::AdminConsole,
+            12 => Cmd::AdminPowerShell,
+            13 => Cmd::Display,
+            14 => Cmd::Personalize,
             _ => return None,
         })
     }
@@ -307,6 +323,10 @@ mod tests {
             Cmd::Refresh,
             Cmd::Disk,
             Cmd::Properties,
+            Cmd::AdminConsole,
+            Cmd::AdminPowerShell,
+            Cmd::Display,
+            Cmd::Personalize,
         ];
         let mut seen = Vec::new();
         for c in all {
@@ -316,7 +336,7 @@ mod tests {
             seen.push((wp, lp));
         }
         assert_eq!(Cmd::decode(0, 0), None);
-        assert_eq!(Cmd::decode(11, 0), None);
+        assert_eq!(Cmd::decode(15, 0), None);
         assert_eq!(Cmd::decode(4, 3), None, "sort 3");
         assert_eq!(Cmd::decode(5, -1), None, "size -1");
         assert_eq!(Cmd::decode(6, 2), None, "a toggle is 0 or 1");
