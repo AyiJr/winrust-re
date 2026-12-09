@@ -518,7 +518,7 @@ unsafe fn created(pid: u32) -> Option<u64> {
     ok.then(|| (u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
 }
 
-fn exe_of_pid(pid: u32) -> Option<String> {
+pub(crate) fn exe_of_pid(pid: u32) -> Option<String> {
     use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
     // SAFETY: a query into a local buffer; a failure leaves the length untouched and is not read.
     unsafe {

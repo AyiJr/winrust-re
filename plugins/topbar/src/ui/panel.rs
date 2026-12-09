@@ -126,6 +126,8 @@ pub enum Along {
     Center,
     /// Left (or top) edges together.
     Start,
+    /// Right (or bottom) edges together, the box's this many DIPs past the button's (the load card beside a side bar).
+    End(f32),
     /// Against the far edge of the screen, `gap` from it (the mockup's `right: 12px` of quick settings and the calendar).
     ScreenEnd,
     /// Centred on the screen, this many DIPs from its top edge whatever the bar does: the search box.
@@ -1162,6 +1164,7 @@ fn place_in_monitor(a: &Anchor, (w, h): (i32, i32), p: Place, s: f32) -> (i32, i
     let along = |lo: i32, hi: i32, len: i32, screen: i32| match p.along {
         Along::Center | Along::Top(_) => (lo + hi) / 2 - len / 2,
         Along::Start => lo,
+        Along::End(past) => hi + (past * s).round() as i32 - len,
         Along::ScreenEnd => screen - gap - len,
         Along::Corner => lo,
         Along::Abs(..) => lo,

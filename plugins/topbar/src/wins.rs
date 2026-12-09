@@ -166,6 +166,21 @@ pub(crate) unsafe fn preview_open(btn: i32, calm: bool, skip: isize) -> bool {
     true
 }
 
+/// Shows a card that belongs to bar element `btn` and lives like the previews: it is there while the pointer is on the
+/// element or on the card, and goes .22 s after it has left both (the load capsule's card).
+pub(crate) unsafe fn hover_panel(btn: i32, content: Box<dyn panel::Content>, a: panel::Anchor) {
+    PV_BTN.set(btn);
+    PV_BAR.set(bars::cur().map_or(null_mut(), |b| b.hwnd));
+    PV_AWAY.set(0);
+    panel::open(content, a);
+    SetTimer(BAR.load(Relaxed) as HWND, 9, 80, None);
+}
+
+/// The bar element the open previews (or the card) belong to.
+pub(crate) fn hover_btn() -> i32 {
+    PV_BTN.get()
+}
+
 /// Timer 9, while the previews are open: they go once the pointer has been away from the button and from them for 220 ms
 /// (the mockup's `hvLeave`), and coming back to either keeps them.
 pub(crate) unsafe fn preview_tick(bar: HWND) {

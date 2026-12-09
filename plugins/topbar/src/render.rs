@@ -8,6 +8,8 @@
 //! `drag=<app>,<app>,<t>` shows an app button (0..) picked up and carried `t` (0..1) of the way to another's place.
 //! `desk=<n>` shows the buttons as they are on desktop `n` (1..) of the bar's own demo desktops (`desks_demo`): the pinned apps
 //! stay, each with the windows it has on that desktop.
+//! `cpu=<percent>` and `ram=<percent>` show the load capsule's segments (the mockup's made-up minute that ends there; 85 and
+//! more is high load), `graph` draws them as bars, `hover=cpu|ram` lights one.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -132,6 +134,8 @@ fn key_of(name: &str) -> i32 {
         "power" => POW_S,
         "clock" => CLOCK,
         "showdesk" => SHOWDESK,
+        "cpu" => MON_CPU,
+        "ram" => MON_RAM,
         n => n.parse().unwrap_or(NONE),
     }
 }
@@ -170,6 +174,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let (mut second, mut same) = (false, false); // a bar on another monitor (1920x1080): the lighter one, or with `same` the whole one
     let mut drag = None::<(usize, usize, f32)>; // `drag=<app>,<app>,<t>`: an app button carried `t` (0..1) of the way to another's place
     let mut desk = None::<usize>; // `desk=<n>`: the buttons of the demo's desktop n
+    let (mut cpu, mut ram, mut graph) = (None::<u8>, None::<u8>, false); // the load capsule's segments
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
@@ -183,12 +188,15 @@ pub(crate) unsafe fn render(args: &[String]) {
             Some(("apps", v)) => n_apps = v.parse().unwrap_or(8),
             Some(("unread", v)) => unread = v.parse().unwrap_or(0),
             Some(("rec", v)) => rec_time = Some(v.to_string()),
+            Some(("cpu", v)) => cpu = v.parse().ok(),
+            Some(("ram", v)) => ram = v.parse().ok(),
             Some(("drag", v)) => {
                 let n: Vec<f32> = v.split(',').filter_map(|n| n.parse().ok()).collect();
                 drag = (n.len() == 3).then(|| (n[0] as usize, n[1] as usize, n[2]));
             }
             _ => match a.as_str() {
                 "dnd" => dnd = true,
+                "graph" => graph = true,
                 "deskon" => desk_on = true,
                 "second" => second = true,
                 "same" => same = true,
@@ -214,6 +222,9 @@ pub(crate) unsafe fn render(args: &[String]) {
         })
         .collect();
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();
+    if cpu.is_some() || ram.is_some() {
+        load::demo(cpu.unwrap_or(14), ram.unwrap_or(48));
+    }
     let screen = if second { (1920.0, 1080.0) } else { (1440.0, 900.0) };
     let (sw, sh) = ((screen.0 * scale).round() as i32, (screen.1 * scale).round() as i32);
     let mut view = barui::View {
@@ -227,6 +238,8 @@ pub(crate) unsafe fn render(args: &[String]) {
         op,
         apps,
         tray: if second && !same { Vec::new() } else { tray_icons },
+        mon: if second { Vec::new() } else { load::segs(cpu.is_some(), ram.is_some()) },
+        mon_graph: graph,
         battery: battery.then_some((98, false)),
         vol: (72, false),
         net: Net::Wifi(85),
@@ -340,7 +353,8 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
 /// files are the machine's. `jumplist` and `preview` belong to app button `at`
 /// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
-/// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show). With
+/// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
+/// `load` is the card over a segment of the load capsule: `kind=cpu|ram`, `state=hot` (high load), `size=<0|1|2>`, `graph`. With
 /// `own`, `taskview` and `start` show the bar's own demo desktops instead (`desks_demo`; `taskview own drag=<card>,<tile>`
 /// carries a window card onto a tile, `hover=2001` shows a tile's cross, `menu=<n>` desktop n's menu of pictures, in both).
 pub(crate) unsafe fn render_panel(args: &[String]) {
@@ -445,7 +459,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         });
         demo_notes(what == "popups", notes_arg, expand, reply_text, (dnd_flag, undo_flag), pops_arg, base);
     }
-    let sandbox = what.starts_with("settings") || what == "toast" || notifying || lang_arg != "en"; // a language is the scratch folder's too
+    let sandbox = what.starts_with("settings") || what == "toast" || what == "load" || notifying || lang_arg != "en"; // a language is the scratch folder's too
     if sandbox {
         // SAFETY: single-threaded at this point; the process only ever reads these settings from its own scratch folder.
         if !benchmarking { unsafe { std::env::set_var("ProgramData", std::env::temp_dir().join("topbar-render")) }; }
@@ -479,11 +493,16 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color) }
         })
         .collect();
+    // the load capsule's card: the mockup's made-up minute, under high load with `state=hot`
+    let load_key = if kind == "ram" { MON_RAM } else { MON_CPU };
+    if what == "load" {
+        if fm_state == "hot" { load::demo(92, 88) } else { load::demo(23, 48) }
+    }
     let (sw, sh) = ((screen_w * scale).round() as i32, (screen_h * scale).round() as i32);
     let view = barui::View {
         style,
         side,
-        size: 1,
+        size: if what == "load" { bar_size } else { 1 },
         align_left: false,
         start_left: false,
         screen: (screen_w, screen_h),
@@ -491,6 +510,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         op: 0.85,
         apps,
         tray: Vec::new(),
+        mon: if what == "load" { load::segs(true, true) } else { Vec::new() },
+        mon_graph: args.iter().any(|a| a == "graph"),
         battery: None,
         vol: (72, false),
         net: Net::Wifi(85),
@@ -504,7 +525,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     };
     let lit = barui::Live {
         now: 100_000,
-        hot: if what == "tip" || what == "preview" { at } else { NONE },
+        hot: if what == "tip" || what == "preview" { at } else if what == "load" { load_key } else { NONE },
         tray: what == "tray",
         lang: what == "lang",
         start: what == "start",
@@ -598,6 +619,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         ("start", _) => 0,
         ("search", _) => SEARCH,
         ("settings" | "toast", _) => GEAR,
+        ("load", _) => load_key,
         _ => TAPP,
     };
     let r = bar.screen_rect(key).unwrap_or((0, 0, 0, 0));
@@ -718,6 +740,9 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             };
             panel.show(open_row, state, tiled, del, match dir_arg { "fwd" => Some(true), "bwd" => Some(false), _ => None });
             Box::new(panel)
+        } else if what == "load" {
+            let gap = barui::mon_tip_gap(&barui::shape(style, side, bar_size), bar_size);
+            Box::new(ui::load_card::LoadCard::new(load_key == MON_CPU, load::card, side, gap, || {}))
         } else if what == "jumplist" {
             demo_jump(side, n_wins, recent, &icon, at)
         } else if what == "preview" {

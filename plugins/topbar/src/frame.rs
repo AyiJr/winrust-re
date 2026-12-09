@@ -32,6 +32,8 @@ unsafe fn view_sig() -> u64 {
     (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
     notify::with(|s| (s.badge(), s.dnd())).hash(&mut h);
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
+    // the widgets' switches
+    (i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get(), i18n::style::LOAD_GRAPH.get()).hash(&mut h);
     h.finish()
 }
 
@@ -104,6 +106,9 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         dnd: notify::with(|s| s.dnd()),
         rec: if full { snip::rec_time() } else { None },
         desk_on: desk_on_for(bar),
+        // the load capsule is the main bar's alone
+        mon: if bar.main { load::segs(i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get()) } else { Vec::new() },
+        mon_graph: i18n::style::LOAD_GRAPH.get(),
     }
 }
 
@@ -145,6 +150,12 @@ pub(crate) unsafe fn redraw(hwnd: HWND) {
     let view = build_view(&bar);
     let Some(p) = bar.ui.borrow_mut().as_mut().map(|b| b.frame(&view, &live)) else { return };
     let shadow = bar.shadow;
+    // what pulses by itself (a segment under high load) is drawn ten times a second, not at every refresh,
+    // and not at all while the bar is slid away
+    let pulse = p.pulse && !p.gone;
+    if bar.pulse.replace(pulse) != pulse {
+        if pulse { SetTimer(hwnd, PULSE_TIMER, 100, None); } else { KillTimer(hwnd, PULSE_TIMER); }
+    }
     if p.gone {
         ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game
         ShowWindow(shadow, SW_HIDE);
@@ -170,3 +181,6 @@ pub(crate) unsafe fn redraw(hwnd: HWND) {
     }
     pacing::set(hwnd as isize, p.busy || live.press != NONE);
 }
+
+/// The timer of a bar on which something pulses by itself (see `redraw`).
+pub(crate) const PULSE_TIMER: usize = 14;

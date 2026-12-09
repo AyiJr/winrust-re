@@ -130,6 +130,8 @@ fn view(style: Style, side: Side, apps: Vec<barui::AppView>) -> View {
         dnd: false,
         rec: None,
         desk_on: false,
+        mon: Vec::new(),
+        mon_graph: false,
     }
 }
 

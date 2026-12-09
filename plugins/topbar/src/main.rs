@@ -78,6 +78,7 @@ mod jumplist;
 mod wndproc;
 mod refresh;
 mod frame;
+mod load;
 use ui::bar::{self as barui, keys::*};
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*, qs::*, wins::*, appbar::*, icons::*, pins::*, fullscreen::*, snap::*, launch::*, jumplist::*, wndproc::*, refresh::*, frame::*};
 use windows::{

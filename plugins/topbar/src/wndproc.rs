@@ -58,6 +58,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         SHOWDESK if left => show_desktop(),
         POW_R | POW_S if left => power_click(h),
         GEAR => settings_toggle(),
+        MON_CPU | MON_RAM if left => load::open_perf(),
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
             if slot == 0 {
@@ -224,7 +225,12 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == 2 => {
             KillTimer(hwnd, 2);
             let h = bars::of(hwnd).map_or(NONE, |b| b.hot.get());
-            if h != NONE && !popup_open() && !preview_for(h) {
+            if matches!(h, MON_CPU | MON_RAM) {
+                // a segment of the load capsule shows its card
+                if !popup_open() && !preview_for(h) {
+                    load::card_open(h);
+                }
+            } else if h != NONE && !popup_open() && !preview_for(h) {
                 // an app button with windows shows their live previews (#92), anything else its tip
                 if !preview_open(h, false, 0) {
                     hide_preview();
@@ -238,6 +244,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             place_if_moved(hwnd);
         }
         WM_TIMER if wp == 12 => peek_tick(hwnd),
+        WM_TIMER if wp == PULSE_TIMER => _ = InvalidateRect(hwnd, null(), 0),
         WM_TIMER if wp == drag_hover::HOVER_TIMER => drag_hover::tick(),
         WM_TIMER if wp == wins::SW_CLIP_TIMER => { ClipCursor(null()); } // the Alt+Tab switcher lets the pointer out of a game's clip (#194)
         WM_TIMER if wp == wins::SW_BACK_TIMER => sw_back(hwnd),
@@ -331,6 +338,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
+            load::tick(); // the processor and memory widgets, while one is on
             drag_hover::arm(); // the left button down: a drag from another window may be coming over the bar (#265)
             repaint_if_changed(hwnd, true);
         }
@@ -370,10 +378,18 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 hide_tip(hwnd);
                 if h != NONE {
                     let has_wins = h >= 1 && btn_at(h).is_some_and(|b| !b.1.is_empty());
-                    // the previews come after the mockup's .38 s, at once when others are open (`hvEnter`)
-                    SetTimer(hwnd, 2, if has_wins { 380 } else { 450 }, None);
+                    let seg = matches!(h, MON_CPU | MON_RAM);
+                    if seg {
+                        load::hovered();
+                    }
+                    // the previews come after the mockup's .38 s, at once when others are open (`hvEnter`); the load card after .35 s
+                    SetTimer(hwnd, 2, if seg { 350 } else if has_wins { 380 } else { 450 }, None);
                     if ui::panel::is_open(ui::panel::Id::Preview) {
-                        if has_wins {
+                        if seg {
+                            if !preview_for(h) && !popup_open() {
+                                load::card_open(h); // the other segment's card is open: this one's takes its place at once
+                            }
+                        } else if has_wins {
                             if !preview_for(h) && !popup_open() && !preview_open(h, false, 0) {
                                 hide_preview();
                             }
@@ -382,7 +398,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         }
                     }
                     // the hint comes by itself after the mockup's .25 s; an app with windows shows previews instead
-                    if !popup_open() && !has_wins {
+                    if !popup_open() && !has_wins && !seg {
                         key_tip(h, tip_text(h), 250, None);
                     }
                 }
