@@ -901,22 +901,6 @@ fn claude_is_found_by_its_address_for_the_user_or_the_machine_or_by_its_package_
     assert!(!results::has_claude(|_| false, &[app(r"C:\Tools\Claude notes.lnk")]), "an app that is only called Claude is not it");
 }
 
-/// What this machine says about Claude (reads only; run it by name: `cargo test ... -- --ignored claude_on_this_machine --nocapture`).
-#[test]
-#[ignore = "reads this machine's registry and app list"]
-fn claude_on_this_machine() {
-    for key in [r"HKCU\Software\Classes\claude\shell\open\command", r"HKLM\SOFTWARE\Classes\claude\shell\open\command", r"HKCR\claude\shell\open\command", r"HKCR\claude"] {
-        println!("{key}: {} {:?}", winrust_common::reg::exists(key, None), winrust_common::reg::get_text(key, ""));
-    }
-    apps::load();
-    let all = apps::all();
-    for a in all.iter().filter(|a| key_of(a).to_lowercase().contains("claude") || a.name.to_lowercase().contains("claude")) {
-        println!("app: {:?} = {:?}", a.name, key_of(a));
-    }
-    println!("has_claude: {}", results::has_claude(|key| winrust_common::reg::exists(key, None), &all));
-    println!("https handler: {:?}", apps::https_handler());
-}
-
 #[test]
 fn tab_goes_round_the_filters_and_escape_clears_the_query_and_the_filter() {
     const VK_TAB: u32 = 0x09;

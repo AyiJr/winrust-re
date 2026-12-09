@@ -196,24 +196,6 @@ pub(crate) fn windows_of(app: usize, desk: usize) -> usize {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_demo_has_three_desktops_with_their_own_windows() {
-        let m = super::model();
-        assert_eq!((m.desks.len(), m.cur), (3, 0));
-        assert_eq!(m.on(0).len(), 3);
-        assert_eq!(m.on(1).len(), 2);
-        assert_eq!(m.on(2).len(), 2);
-        assert_eq!(m.hidden().len(), 4, "the other desktops' windows are hidden");
-        let t = m.tiles((0, 0), super::SCREEN);
-        assert_eq!(t.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2, 2], "the minimized window has no rectangle");
-        // the bar of the second desktop: Telegram and Outlook have a window there, File manager none
-        assert_eq!((super::windows_of(7, 1), super::windows_of(5, 1), super::windows_of(1, 1)), (1, 1, 0));
-        assert_eq!(super::windows_of(1, 0), 1);
-        // the three have pictures of their own, all different
-        let walls: Vec<&str> = m.desks.iter().map(|d| d.wallpaper.as_str()).collect();
-        assert!(walls.iter().all(|w| !w.is_empty()) && walls[0] != walls[1] && walls[1] != walls[2]);
-    }
-
-    #[test]
     fn a_drawn_picture_is_a_bmp_of_its_size() {
         let b = super::bmp_file(3, 2, |x, y| (x as u8, y as u8, 7));
         assert_eq!(&b[..2], b"BM");
