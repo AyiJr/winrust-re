@@ -325,7 +325,8 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// `hide=<tiles>` (tiles the machine has nothing for) and `drag=<tile>,<slot>,<t>` (that tile picked up and carried `t`,
 /// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
 ///
-/// `settings` takes a page (main, colors, templates, lang, bar, reset, adv, upd, rollback) and, besides the above, `lang=<en|ru|ja|pt|zh>`,
+/// `settings` takes a page (main, colors, templates, lang, layout, widgets, windows, keys, system, help, reset, upd, rollback) and, besides
+/// the above, `q=<text>` (typed in the main page's search), `lang=<en|ru|ja|pt|zh>`,
 /// `open=<colour row>`, `upd=busy|done`, `tpl=<n>` sample templates, `tiled`, `del`, `size=<0|1|2>`, `op=<percent>`, `hide`,
 /// `alignl`, `accent=<blue|teal|lilac|amber|rose>`, `dir=fwd|bwd` (the page has just arrived: `t` is the time since); `toast` takes `text=<words>`. Both run on a scratch `%ProgramData%`: the
 /// settings and the language are theirs, the machine's own are never read or written.
@@ -461,6 +462,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         i18n::style::set_bar_on_all_displays(!one_display);
         i18n::style::set_apps_on(i18n::style::AppsOn::parse(&apps_on));
         i18n::style::set_other_bars(i18n::style::OtherBars::parse(&other_bars));
+        i18n::style::FLAGS.iter().for_each(|f| f.reset()); // the switches of the settings pages as a new machine has them
         if !t_given && what == "toast" {
             t = 800;
         }
@@ -708,7 +710,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 wallpaper: || r"C:\Windows\Web\Wallpaper\Windows\img19.jpg".into(),
                 system: || System { shell: false, tray: None, search_key: true, taskmgr_key: true, clipboard: true, wsearch_off: Some(true), taskbar_hidden: true },
             };
-            let mut panel = SettingsPanel::new(info, themes, page);
+            let mut panel = SettingsPanel::new(info, themes, page).typed(&query);
             let state = match upd {
                 "busy" => Upd::Busy(Some(0)),
                 "done" => Upd::Done(0),

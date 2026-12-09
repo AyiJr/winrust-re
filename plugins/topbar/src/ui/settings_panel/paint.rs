@@ -143,20 +143,113 @@ pub(super) fn draw_item(c: &mut Canvas<'_>, f: &mut Frame<'_>, it: &Item, d: &Dc
         }
         K::Seg { labels, cur, base } => draw_seg(c, f, r, labels, *cur, *base),
         K::Hit => {}
-        K::Switch { label, sub, on, off } => {
+        K::Switch { label, sub, kbd, on, off } => {
             let hot = if *off { 0.0 } else { f.hover(it.id, 140, SPRING) };
             c.faded(if *off { 0.45 } else { 1.0 }, |c| {
-                c.fill(r, 10.0, Rgba::white(0.09 * hot));
-                let mut y = r.y + 6.0;
-                c.text(label, Rect::new(r.x + 10.0, y, 308.0, 17.5), BODY, INK, Align::Start);
-                y += 17.5 + 2.0;
+                c.fill(r, 11.0, Rgba::white(0.09 * hot));
+                // the label and the line under it, in the middle of the row (lines of 1.35)
+                let h = 17.55 * label.len() as f32 + if sub.is_empty() { 0.0 } else { 2.0 + 16.2 * sub.len() as f32 };
+                let mut y = r.cy() - h / 2.0;
+                for l in label {
+                    c.text(l, Rect::new(r.x + 10.0, y, r.w - 66.0, 17.55), BODY, INK, Align::Start);
+                    y += 17.55;
+                }
+                y += 2.0;
                 for l in sub {
-                    c.text(l, Rect::new(r.x + 10.0, y, 308.0, 16.2), SMALL, DIM, Align::Start);
+                    c.text(l, Rect::new(r.x + 10.0, y, r.w - 66.0, 16.2), SMALL, DIM, Align::Start);
                     y += 16.2;
                 }
-                switch(c, f, it.id, (r.x + r.w - 10.0 - 36.0, r.cy() - 10.0), *on, d.accent);
+                let at = r.x + r.w - 10.0 - 36.0;
+                switch(c, f, it.id, (at, r.cy() - 10.0), *on, d.accent);
+                // the keys of the shortcut (`.bkb`), 10 px before the switch and 3 px apart
+                let mut x = at - 10.0;
+                for k in kbd.iter().rev() {
+                    let w = c.measure(k, KBD) + 12.0;
+                    let key = Rect::new(x - w, r.cy() - 11.0, w, 22.0);
+                    c.fill(key, 6.0, Rgba::white(0.07));
+                    c.clipped(Rect::new(key.x, key.y + 21.0, w, 1.0), |c| c.fill(key, 6.0, Rgba::white(0.12)));
+                    c.ring(key, 6.0, 1.0, Rgba::white(0.07));
+                    c.text(k, key, KBD, SOFT, Align::Center);
+                    x -= w + 3.0;
+                }
             });
         }
+        K::Search(q) => {
+            // `.bsq`; once something is typed the field shows its focus (`:focus-within`), the caret and the cross
+            let on = !q.is_empty();
+            c.fill(r, 11.0, Rgba::white(if on { 0.08 } else { 0.06 }));
+            if on {
+                c.ring(r, 11.0, 1.5, d.accent.fade(0.65));
+            } else {
+                c.ring(r, 11.0, 1.0, Rgba::white(0.06));
+            }
+            c.icon(SEARCH, (r.x + 11.0 + 7.5, r.cy()), 15.0, 2.0, DIM, 0.0);
+            let tx = Rect::new(r.x + 34.0, r.y, r.w - 34.0 - 38.0, r.h);
+            if on {
+                let w = c.measure(q, BODY);
+                let shown = Rect::new(tx.x - (w - tx.w + 2.0).max(0.0), tx.y, w.max(tx.w), tx.h);
+                c.clipped(tx, |c| c.text(q, shown, BODY, INK, Align::Start));
+                if (d.now / 530).is_multiple_of(2) {
+                    c.fill(Rect::new(tx.x + w.min(tx.w - 2.0) + 1.0, r.cy() - 8.0, 1.0, 16.0), 0.0, INK);
+                }
+                let x = Rect::new(r.x + r.w - 30.0, r.y + 6.0, 24.0, 24.0);
+                c.fill(x, 7.0, Rgba::white(0.08).mix(Rgba::white(0.14), f.hover(CLEAR, 140, SPRING)));
+                c.icon(CROSS, (x.cx(), x.cy()), 11.0, 2.6, SOFT, 0.0);
+            } else {
+                c.text(t!("Поиск настроек", "Search settings", ja: "設定を検索", pt: "Pesquisar configurações", zh: "搜索设置"), tx, BODY, DIM, Align::Start);
+            }
+        }
+        K::Tile { icon, label, sum, dots } => {
+            // `.bt`: the icon on a 32 px tile, the page's name and under it what the page holds
+            let hot = f.hover(it.id, 160, EASE);
+            let press = f.tween(it.id, 3, if f.press == Some(it.id) { 0.98 } else { 1.0 }, 160, SNAP);
+            c.transformed(r.cx(), r.cy(), press, 0.0, 0.0, |c| {
+                c.fill(r, 14.0, Rgba::white(0.045).mix(Rgba::white(0.1), hot));
+                let tile = Rect::new(r.x + 10.0, r.cy() - 16.0, 32.0, 32.0);
+                c.fill(tile, 10.0, Rgba::white(0.07));
+                c.icon(icon, (tile.cx(), tile.cy()), 17.0, 1.8, INK, 0.0);
+                let (x, w) = (r.x + 52.0, r.w - 62.0);
+                if *dots {
+                    c.text_fit(label, Rect::new(x, r.cy() - 15.0, w, 16.0), MEDIUM, INK, Align::Start);
+                    let p = pal();
+                    for (k, col) in [p.bg, p.accent, p.text].into_iter().enumerate() {
+                        let cx = x + 5.0 + k as f32 * 13.0;
+                        c.circle(cx, r.cy() + 10.0, 4.5, Rgba::colorref(col));
+                        c.ring(Rect::new(cx - 4.75, r.cy() + 5.25, 9.5, 9.5), 4.75, 0.5, Rgba::white(0.2));
+                    }
+                } else {
+                    c.text_fit(label, Rect::new(x, r.cy() - 16.5, w, 16.0), MEDIUM, INK, Align::Start);
+                    c.text_fit(sum, Rect::new(x, r.cy() + 1.5, w, 15.0), SMALL, DIM, Align::Start);
+                }
+            });
+        }
+        K::Foot { icon, label, version } => {
+            let hot = f.hover(it.id, 140, SPRING);
+            c.fill(r, 12.0, Rgba::white(0.09 * hot));
+            c.icon(icon, (r.x + 12.0 + 8.5, r.cy()), 17.0, 1.8, SOFT, 0.0);
+            let right = r.x + r.w - 12.0;
+            let end = match version {
+                Some(v) => {
+                    let tw = c.measure(v, SMALL);
+                    c.text(v, Rect::new(right - tw - 4.0, r.cy() - 7.5, tw + 4.0, 15.0), SMALL, DIM, Align::End);
+                    c.circle(right - tw - 6.0 - 3.5, r.cy(), 3.5, GREEN);
+                    right - tw - 13.0
+                }
+                None => {
+                    c.icon(CHEVRON, (right - 7.0, r.cy()), 14.0, 2.4, DIM, 0.0);
+                    right - 14.0
+                }
+            };
+            c.text_fit(label, Rect::new(r.x + 39.0, r.y, end - 10.0 - r.x - 39.0 + 4.0, r.h), BODY, INK, Align::Start);
+        }
+        K::PageHead { icon, title, sub } => {
+            let tile = Rect::new(r.x + 10.0, r.y + 4.0, 36.0, 36.0);
+            c.fill(tile, 11.0, d.accent.fade(0.2));
+            c.icon(icon, (tile.cx(), tile.cy()), 18.0, 1.8, d.accent.accent_text(), 0.0);
+            c.text(title, Rect::new(r.x + 58.0, r.y + 4.0, r.w - 68.0, 19.0), Font::new(15.0, 600), INK, Align::Start);
+            c.text(sub, Rect::new(r.x + 58.0, r.y + 25.0, r.w - 68.0, 15.0), SMALL, DIM, Align::Start);
+        }
+        K::Grp => c.fill(r, 14.0, Rgba::white(0.035)),
         K::Preview => draw_preview(c, f, r, d),
         K::Template { name, sub, th, del } => {
             let hot = f.hover(it.id, 140, SPRING);
@@ -269,15 +362,6 @@ pub(super) fn draw_item(c: &mut Canvas<'_>, f: &mut Frame<'_>, it: &Item, d: &Dc
             c.icon(TRASH, (x + 7.0, r.cy()), 14.0, 2.0, BAD, 0.0);
             c.text(label, Rect::new(x + 22.0, r.y, tw + 4.0, r.h), SMALL, BAD, Align::Start);
         }
-        K::Group(s) => c.text(s, Rect::new(r.x + 10.0, r.y + 12.0, 340.0, 15.0), LABEL, DIM, Align::Start),
-        K::LogRow { label, path } => {
-            let hot = f.hover(it.id, 140, SPRING);
-            c.fill(r, 10.0, Rgba::white(0.09 * hot));
-            c.icon(FILE, (r.x + 19.0, r.cy()), 18.0, 1.8, SOFT, 0.0);
-            c.text(label, Rect::new(r.x + 40.0, r.y + 6.0, 280.0, 16.0), BODY, INK, Align::Start);
-            c.text(path, Rect::new(r.x + 40.0, r.y + 24.0, 290.0, 14.0), Font::new(11.0, 400), DIM, Align::Start);
-            c.icon(CHEVRON, (r.x + r.w - 17.0, r.cy()), 14.0, 2.4, DIM, 0.0);
-        }
     }
 }
 
@@ -307,10 +391,15 @@ fn draw_row(c: &mut Canvas<'_>, f: &mut Frame<'_>, it: &Item, row: &Row, d: &Dc<
     let r = it.r;
     let hot = f.hover(it.id, 140, SPRING);
     let hov = if row.danger { Rgba::css(229, 72, 77, 0.14) } else { Rgba::white(0.09) };
-    c.fill(r, 10.0, hov.fade(hot));
+    c.fill(r, if r.h > 40.0 { 11.0 } else { 10.0 }, hov.fade(hot)); // a row of a group is 42 high with corners of 11
     let ink = if row.danger { BAD } else { INK };
     c.icon(row.icon, (r.x + 19.0, r.cy()), 18.0, 1.8, if row.danger { BAD } else { SOFT }, 0.0);
-    c.text(&row.label, Rect::new(r.x + 40.0, r.y, r.w - 50.0, r.h), BODY, ink, Align::Start);
+    if row.sub.is_empty() {
+        c.text(&row.label, Rect::new(r.x + 40.0, r.y, r.w - 50.0, r.h), BODY, ink, Align::Start);
+    } else {
+        c.text(&row.label, Rect::new(r.x + 40.0, r.cy() - 16.0, r.w - 76.0, 16.0), BODY, ink, Align::Start);
+        c.text_fit(row.sub, Rect::new(r.x + 40.0, r.cy() + 2.0, r.w - 76.0, 14.0), Font::new(11.5, 400), DIM, Align::Start);
+    }
     let mut right = r.x + r.w - 10.0;
     if row.chevron {
         c.icon(CHEVRON, (right - 7.0, r.cy()), 14.0, 2.4, DIM, 0.0);
@@ -323,19 +412,6 @@ fn draw_row(c: &mut Canvas<'_>, f: &mut Frame<'_>, it: &Item, row: &Row, d: &Dc<
     match &row.val {
         Val::None => {}
         Val::Text(s) => c.text(s, Rect::new(right - 200.0, r.cy() - 7.5, 200.0, 15.0), SMALL, DIM, Align::End),
-        Val::Palette => {
-            let p = pal();
-            for (k, col) in [p.bg, p.accent, p.text].into_iter().enumerate() {
-                let cx = right - 36.0 + 5.0 + k as f32 * 13.0;
-                c.circle(cx, r.cy(), 4.5, Rgba::colorref(col));
-                c.ring(Rect::new(cx - 4.75, r.cy() - 4.75, 9.5, 9.5), 4.75, 0.5, Rgba::white(0.2));
-            }
-        }
-        Val::Version(v) => {
-            let tw = c.measure(v, SMALL).ceil();
-            c.text(v, Rect::new(right - tw - 4.0, r.cy() - 7.5, tw + 4.0, 15.0), SMALL, DIM, Align::End);
-            c.circle(right - tw - 6.0 - 3.5, r.cy(), 3.5, GREEN);
-        }
     }
 }
 
@@ -355,7 +431,7 @@ fn draw_seg(c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect, labels: &[String], c
     }
 }
 
-/// The Appearance control (`apRow`): Light, Dark and Auto in a 232×32 trough, the chosen one on a `--segOn` thumb that glides
+/// The Appearance control (`apRow`): Light, Dark and Auto in a 262×32 trough, the chosen one on a `--segOn` thumb that glides
 /// (`.3s`); each option an icon and a label, `--t1` when chosen and `--t2` otherwise.
 fn draw_appearance(c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect) {
     const SUN: &str = "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4";
@@ -364,7 +440,7 @@ fn draw_appearance(c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect) {
     c.fill(r, 10.0, Rgba::white(0.07));
     let cur = ModePref::ALL.iter().position(|&p| p == style::mode_pref()).unwrap_or(2);
     let pos = f.tween(APPEARANCE, 7, cur as f32, 300, SNAP);
-    let thumb = Rect::new(r.x + 2.0 + pos * 76.0, r.y + 2.0, 76.0, 28.0);
+    let thumb = Rect::new(r.x + 2.0 + pos * AP_W, r.y + 2.0, AP_W, 28.0);
     c.outside(thumb, 8.0, |c| c.shadow(thumb, 8.0, 1.0, 3.0, Rgba::css(0, 0, 0, 0.18)));
     c.fill(thumb, 8.0, if style::light() { Rgba::pure_white(1.0) } else { Rgba::pure_white(0.14) }); // `--segOn`
     c.ring(thumb, 8.0, 0.5, Rgba::white(0.08));
@@ -372,11 +448,11 @@ fn draw_appearance(c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect) {
     for (k, (icon, label)) in options.into_iter().enumerate() {
         let sel = f.tween(APPEARANCE + k as i32, 8, f32::from(k == cur), 200, EASE);
         let col = SOFT.mix(INK, sel);
-        let b = Rect::new(r.x + 2.0 + k as f32 * 76.0, r.y + 2.0, 76.0, 28.0);
+        let b = Rect::new(r.x + 2.0 + k as f32 * AP_W, r.y + 2.0, AP_W, 28.0);
         let tw = c.measure(label, LABEL).ceil();
-        let x = b.cx() - (14.0 + 6.0 + tw) / 2.0;
+        let x = b.cx() - (14.0 + 5.0 + tw) / 2.0;
         c.icon(icon, (x + 7.0, b.cy()), 14.0, 2.0, col, 0.0);
-        c.text(label, Rect::new(x + 20.0, b.y, tw + 4.0, b.h), LABEL, col, Align::Start);
+        c.text(label, Rect::new(x + 19.0, b.y, tw + 4.0, b.h), LABEL, col, Align::Start);
     }
 }
 
