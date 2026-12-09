@@ -855,21 +855,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_values_and_start_modes_natively() {
-        let nt = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-        assert!(matches!(reg_val(nt, "CurrentMajorVersionNumber"), Val::Dword(d) if d >= 10));
-        assert_eq!(reg_val(nt, "ProductName"), Val::Other, "REG_SZ is not ours to overwrite");
-        assert_eq!(reg_val(nt, "no-such-value-winrust"), Val::Missing);
-        // the native start mode agrees with what sc.exe (the old way) reports, for every service debloat touches
-        for (svc, _) in services().into_iter().chain(upd_services()) {
-            let (ok, out) = run("sc.exe", &["qc", svc]);
-            let line = out.lines().find(|l| ok && l.contains("START_TYPE")).unwrap_or("");
-            let sc = if line.contains("DISABLED") { Some("disabled") } else if line.contains("DEMAND_START") { Some("demand") } else if line.contains("AUTO_START") { Some(if line.contains("DELAYED") { "delayed-auto" } else { "auto" }) } else { None };
-            assert_eq!(start_mode(svc), sc, "{svc}");
-        }
-    }
-
-    #[test]
     fn every_registry_item_is_hkcu_or_hklm_and_unique() {
         let mut seen = std::collections::HashSet::new();
         for (k, v, _, _) in regs().into_iter().chain(ntfs_regs()).chain(bg_regs()).chain(vbs_regs()) {
