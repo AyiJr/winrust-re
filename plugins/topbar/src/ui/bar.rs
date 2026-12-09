@@ -41,6 +41,8 @@ pub mod keys {
     /// The two segments of the load capsule: the processor's and the memory's.
     pub const MON_CPU: i32 = -20;
     pub const MON_RAM: i32 = -21;
+    /// A lighter bar's own arrow and the tray icons chosen for it: `TAPP2 + slot`, like `TAPP`.
+    pub const TAPP2: i32 = -2000;
 }
 use keys::*;
 
@@ -214,6 +216,10 @@ pub struct View {
     pub mon: Vec<MonSeg>,
     /// The segments draw the last minute as bars instead of the ring (a vertical bar always draws the ring).
     pub mon_graph: bool,
+    /// A lighter bar shows the tray icons chosen for the other monitors (`tray`) and an arrow before its clock.
+    pub tray2: bool,
+    /// Which of `tray` are blinking (a lighter bar's: the icon flickers on a glow); shorter than `tray` = the rest are not.
+    pub blink: Vec<bool>,
 }
 
 /// The pointer and the panels that are open.
@@ -401,6 +407,14 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
             cell.ma = if i + 1 == v.mon.len() { 2.0 } else { 0.0 };
             right.push(cell);
         }
+        right.push(rsep());
+    }
+    if !v.full && v.tray2 {
+        // a lighter bar with the other monitors' tray: the chosen icons (`.ti`, 34 wide), the arrow, a rule, then the clock
+        for i in 0..v.tray.len() {
+            right.push(b(Kind::Tray, TAPP2 + i as i32 + 1, i, 34.0, 40.0, 36.0));
+        }
+        right.push(b(Kind::Chevron, TAPP2, 0, 32.0, 40.0, 36.0));
         right.push(rsep());
     }
     if v.full {
@@ -727,7 +741,7 @@ pub struct Placement {
     pub gone: bool,
     /// Another frame is needed (something is moving).
     pub busy: bool,
-    /// Something on the bar pulses by itself (a segment under high load): a frame is wanted every 100 ms.
+    /// Something on the bar pulses by itself (a segment under high load, a blinking tray icon): a frame is wanted every 100 ms.
     pub pulse: bool,
 }
 
@@ -956,7 +970,7 @@ impl Bar {
             shadow_alpha,
             gone: hide >= 0.999 && live.hidden,
             busy: self.motion.running(now),
-            pulse: style::anim() == style::Anim::Full && v.mon.iter().any(|s| s.pct >= MON_HOT),
+            pulse: style::anim() == style::Anim::Full && (v.mon.iter().any(|s| s.pct >= MON_HOT) || (v.tray2 && v.blink.contains(&true))),
         };
         self.place = place;
         place

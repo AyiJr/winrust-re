@@ -24,6 +24,8 @@ fn view(apps: usize) -> View {
         desk_on: false,
         mon: Vec::new(),
         mon_graph: false,
+        tray2: false,
+        blink: Vec::new(),
     }
 }
 
@@ -502,4 +504,53 @@ fn the_arc_glides_to_a_new_reading_and_only_a_segment_under_high_load_keeps_aski
     assert!(p.pulse && !p.busy, "a pulse ten times a second, not a frame at every refresh");
     assert!(!b.frame(&View { mon: segs(84, 84), ..view(3) }, &live(50_000)).pulse);
     assert!(!b.frame(&view(3), &live(60_000)).pulse, "no widget: nothing pulses");
+}
+
+#[test]
+fn a_lighter_bar_shows_the_chosen_tray_icons_and_an_arrow_before_its_clock_when_asked() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: COM for WIC on the test thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+    let mut g = Gfx::new(1.0).expect("the renderer");
+    let sh = shape(Style::Classic, Side::Bottom, 1);
+    let icons = |n: usize| vec![HICON(std::ptr::null_mut()); n];
+    let lighter = |tray2: bool, n: usize| View { full: false, tray2, tray: icons(n), screen: (1920.0, 1080.0), ..view(3) };
+    let lay = layout(&mut g, &lighter(true, 3), &sh, sh.thick, Some(1920.0), 0.0);
+    let x = |k: i32| lay.rect_of(k).unwrap_or_else(|| panic!("{k}")).x;
+    let (a, arrow, clock) = (lay.rect_of(TAPP2 + 1).unwrap(), lay.rect_of(TAPP2).unwrap(), lay.rect_of(CLOCK).unwrap());
+    assert_eq!((a.w, a.h, arrow.w, arrow.h), (34.0, 40.0, 32.0, 40.0), "`.ti` and the arrow");
+    assert!(x(TAPP2 + 1) < x(TAPP2 + 2) && x(TAPP2 + 2) < x(TAPP2 + 3) && x(TAPP2 + 3) < arrow.x && arrow.x < clock.x, "icons, arrow, clock");
+    assert!((x(TAPP2 + 2) - x(TAPP2 + 1) - 36.0).abs() < 0.01, "2 px apart");
+    assert!((clock.x - (arrow.x + arrow.w) - (2.0 + 6.0 + 1.0 + 6.0 + 2.0)).abs() < 0.01, "a rule between the arrow and the clock");
+    assert_eq!((lay.hit(a.cx(), a.cy()), lay.hit(arrow.cx(), arrow.cy())), (TAPP2 + 1, TAPP2));
+    assert!(lay.rect_of(TAPP).is_none() && lay.rect_of(LANG).is_none(), "still the lighter bar: no main tray, no language");
+    // nothing chosen: only the arrow
+    let none = layout(&mut g, &lighter(true, 0), &sh, sh.thick, Some(1920.0), 0.0);
+    assert!(none.rect_of(TAPP2).is_some() && none.rect_of(TAPP2 + 1).is_none());
+    assert_eq!(none.rect_of(TAPP2).map(|r| r.x), Some(arrow.x), "the arrow keeps its place, the icons grow to its left");
+    // the switch off: neither the icons nor the arrow, and the clock where it always was
+    let off = layout(&mut g, &lighter(false, 3), &sh, sh.thick, Some(1920.0), 0.0);
+    assert!(off.items.iter().all(|i| !matches!(i.kind, Kind::Tray | Kind::Chevron)));
+    assert_eq!(off.rect_of(CLOCK).map(|r| r.x), Some(clock.x));
+    // the whole bar is not touched by the switch: its own tray, under its own keys
+    let full = layout(&mut g, &View { tray2: true, tray: icons(2), ..view(3) }, &sh, sh.thick, Some(1440.0), 0.0);
+    assert!(full.rect_of(TAPP2).is_none() && full.rect_of(TAPP + 2).is_some());
+    // a vertical lighter bar: the same, one under the other
+    let vsh = shape(Style::Classic, Side::Left, 1);
+    let v = layout(&mut g, &View { side: Side::Left, ..lighter(true, 2) }, &vsh, vsh.thick, Some(1080.0), 0.0);
+    let (i1, i2, ar, cl) = (v.rect_of(TAPP2 + 1).unwrap(), v.rect_of(TAPP2 + 2).unwrap(), v.rect_of(TAPP2).unwrap(), v.rect_of(CLOCK).unwrap());
+    assert!(i1.y < i2.y && i2.y < ar.y && ar.y < cl.y);
+}
+
+#[test]
+fn a_blinking_icon_of_a_lighter_bar_asks_for_the_slow_pulse() {
+    if style::anim() != style::Anim::Full {
+        return; // nothing flickers under reduced motion
+    }
+    let mut b = bar();
+    let v = View { full: false, tray2: true, tray: vec![HICON(std::ptr::null_mut()); 2], blink: vec![false, true], ..view(3) };
+    b.frame(&v, &live(0));
+    assert!(b.frame(&v, &live(10_000)).pulse);
+    assert!(!b.frame(&View { blink: vec![false, false], ..v.clone() }, &live(20_000)).pulse, "it stopped blinking");
+    assert!(!b.frame(&View { tray2: false, ..v }, &live(30_000)).pulse, "the switch is off: the icon is not shown");
 }

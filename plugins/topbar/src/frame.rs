@@ -32,8 +32,12 @@ unsafe fn view_sig() -> u64 {
     (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
     notify::with(|s| (s.badge(), s.dnd())).hash(&mut h);
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
-    // the widgets' switches
-    (i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get(), i18n::style::LOAD_GRAPH.get()).hash(&mut h);
+    // the widgets and the other monitors' tray: their switches, and the programs chosen for that tray
+    {
+        use i18n::style::{CPU_WIDGET, LOAD_GRAPH, RAM_WIDGET, TRAY_OTHER_MONITORS};
+        let tray2 = TRAY_OTHER_MONITORS.get();
+        (CPU_WIDGET.get(), RAM_WIDGET.get(), LOAD_GRAPH.get(), tray2, tray2.then(picks)).hash(&mut h);
+    }
     h.finish()
 }
 
@@ -70,11 +74,14 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         })
     };
     let full = bar.full();
-    let tray = if full {
-        let idx = bar_idx();
-        TAPPS.with_borrow(|t| idx.iter().map(|&i| wicon(t[i].icon)).collect())
+    // a lighter bar shows the icons chosen for the other monitors, when the settings say so
+    let tray2 = !full && i18n::style::TRAY_OTHER_MONITORS.get();
+    let (tray, blink) = if full || tray2 {
+        let idx = if full { bar_idx() } else { tray2_idx() };
+        let tick = windows_sys::Win32::System::SystemInformation::GetTickCount();
+        TAPPS.with_borrow(|t| (idx.iter().map(|&i| wicon(t[i].icon)).collect(), idx.iter().map(|&i| tray2 && blinks(t[i].changed, tick)).collect()))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let (time, date) = clock_texts();
     let (bat, ac) = BAT.get();
@@ -109,6 +116,8 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         // the load capsule is the main bar's alone
         mon: if bar.main { load::segs(i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get()) } else { Vec::new() },
         mon_graph: i18n::style::LOAD_GRAPH.get(),
+        tray2,
+        blink,
     }
 }
 
@@ -150,7 +159,7 @@ pub(crate) unsafe fn redraw(hwnd: HWND) {
     let view = build_view(&bar);
     let Some(p) = bar.ui.borrow_mut().as_mut().map(|b| b.frame(&view, &live)) else { return };
     let shadow = bar.shadow;
-    // what pulses by itself (a segment under high load) is drawn ten times a second, not at every refresh,
+    // what pulses by itself (a segment under high load, a blinking tray icon) is drawn ten times a second, not at every refresh,
     // and not at all while the bar is slid away
     let pulse = p.pulse && !p.gone;
     if bar.pulse.replace(pulse) != pulse {

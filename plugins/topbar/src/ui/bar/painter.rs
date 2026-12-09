@@ -201,6 +201,19 @@ fn mon(c: &mut Canvas<'_>, it: &Item, seg: &MonSeg, v: &View, m: &Motion, now: u
     c.text(if seg.key == MON_CPU { "CPU" } else { "RAM" }, Rect::new(tx, top + nh + 1.0, d.text + 8.0, lh), label, T3, Align::Start);
 }
 
+/// A tray icon on a lighter bar (`.ti`): 19 px. A blinking one flickers with a period of a second (whole, 35 % for the middle
+/// half, whole again: `steps(2, jump-none)`) over a soft glow of the accent that breathes with it.
+fn tray2_icon(c: &mut Canvas<'_>, r: Rect, icon: HICON, blink: bool, pal: &Palette, now: u64) {
+    let mut op = 1.0;
+    if blink {
+        c.fill(Rect::new(r.x + 3.0, r.y + 6.0, r.w - 6.0, r.h - 12.0), 9.0, pal.accent.alpha(0.26 * breathe(now, 1000, 0.0)));
+        if style::anim() == style::Anim::Full && (250..750).contains(&(now % 1000)) {
+            op = 0.35;
+        }
+    }
+    c.hicon(icon, Rect::new(r.cx() - 9.5, r.cy() - 9.5, 19.0, 19.0), op);
+}
+
 /// The show-desktop button (`.shd`): a glow from the outer edge (ink 13 %, or the accent's 24 % while "on") and, in the middle, a
 /// pill of 3 x 16 that grows to 26 on hover; "on" it is the accent with a 12 px glow of its own.
 #[allow(clippy::too_many_arguments)]
@@ -264,7 +277,11 @@ fn button(c: &mut Canvas<'_>, it: &Item, lay: &Layout, v: &View, live: &Live, m:
         Kind::Chevron => c.icon(icons::CHEVRON, (cx, cy), 15.0, 2.2, ink, m.val(it.key, TURN, now)),
         Kind::Tray => {
             if let Some(&i) = v.tray.get(it.idx) {
-                c.hicon(i, Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), 1.0);
+                if v.tray2 && !v.full {
+                    tray2_icon(c, r, i, v.blink.get(it.idx).copied().unwrap_or(false), pal, now);
+                } else {
+                    c.hicon(i, Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), 1.0);
+                }
             }
         }
         Kind::Lang => {

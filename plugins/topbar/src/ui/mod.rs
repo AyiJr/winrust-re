@@ -31,5 +31,6 @@ pub mod start_panel;
 pub mod taskview;
 pub mod tip;
 pub mod toast;
+pub mod tray_pick;
 pub mod tray_popup;
 pub mod winx;

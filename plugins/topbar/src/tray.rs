@@ -105,7 +105,7 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                         if (n == "explorer.exe" && own_icon(&guid)) || n == "topbar.exe" || (n == "onedrive.exe" && hide_onedrive()) {
                             return; // the system's own icons are drawn by the bar itself
                         }
-                        t.push(TIcon { hwnd: h, uid, guid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string() });
+                        t.push(TIcon { hwnd: h, uid, guid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string(), exe: exe.clone(), changed: [0; 3] });
                         t.len() - 1
                     }
                 };
@@ -118,6 +118,7 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                     if !ic.is_null() {
                         if !x.icon.is_null() {
                             destroy_icon(x.icon);
+                            x.changed = [x.changed[1], x.changed[2], windows_sys::Win32::System::SystemInformation::GetTickCount()];
                         }
                         x.icon = ic;
                     }
@@ -207,12 +208,14 @@ unsafe fn icon_rect(q: &IconQuery) -> Option<(i32, i32, i32, i32)> {
         let i = t.iter().position(|x| if by_guid { x.guid == q.guid } else { x.hwnd == q.hwnd && x.uid == q.uid })?;
         Some((i, t[i].hwnd, t[i].uid))
     })?;
+    // clicked last in the panel or on another monitor's bar: there
+    let (h, u, r) = PANEL_CLICK.get();
+    if h == hwnd as usize && u == uid {
+        return Some(r);
+    }
     let key = match bar_idx().iter().position(|&b| b == i) {
         Some(slot) => TAPP + slot as i32 + 1, // the same key click() works out for the button
-        None => match PANEL_CLICK.get() {
-            (h, u, r) if h == hwnd as usize && u == uid => return Some(r),
-            _ => TAPP,
-        },
+        None => TAPP,
     };
     anchor(key).map(|a| a.button)
 }
@@ -336,6 +339,131 @@ pub(crate) fn toggle_shown(key: &str) {
     SHOWN.set(Some(cur));
 }
 
+// ---------- the tray on the other monitors: the chosen icons beside an arrow on every lighter bar ----------
+
+thread_local! {
+    /// The programs whose icons the lighter bars show (exe name, full path), four at most: one list for all of them, kept in
+    /// `%ProgramData%\WinRust\tray-other-monitors-icons.txt` beside the switch that turns the feature on. `None`: not read yet.
+    static SHOWN2: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+    /// The icons of chosen programs that have closed, by path: read from the file once.
+    static AWAY_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new());
+}
+
+/// The list as its file holds it: a line for each program, `exe name<TAB>full path`.
+pub(crate) fn parse_picks(text: &str) -> Vec<(String, String)> {
+    let line = |l: &str| l.split_once('\t').map_or_else(|| (l.trim().to_string(), String::new()), |(k, p)| (k.trim().to_string(), p.trim().to_string()));
+    text.lines().map(line).filter(|p| !p.0.is_empty()).take(ui::tray_pick::MAX).collect()
+}
+
+/// Switches a program on the list (`path`: its exe, for when it has closed). false = it is not on it and the list is full.
+pub(crate) fn toggle_pick(list: &mut Vec<(String, String)>, key: &str, path: &str) -> bool {
+    match list.iter().position(|p| p.0 == key) {
+        Some(i) => drop(list.remove(i)),
+        None if list.len() < ui::tray_pick::MAX => list.push((key.to_string(), path.to_string())),
+        None => return false,
+    }
+    true
+}
+
+/// An icon is blinking: its program has changed its picture three times in a row no more than .8 s apart (a messenger's unread
+/// flicker is about half a second), the last time no longer than 1.2 s ago. An icon that redraws itself once a second (a
+/// network meter, a clock) is not.
+pub(crate) fn blinks(changed: [u32; 3], now: u32) -> bool {
+    changed[0] != 0 && now.wrapping_sub(changed[2]) <= 1200 && changed[2].wrapping_sub(changed[1]) <= 800 && changed[1].wrapping_sub(changed[0]) <= 800
+}
+
+/// The programs chosen for the lighter bars.
+pub(crate) fn picks() -> Vec<(String, String)> {
+    SHOWN2.with_borrow_mut(|s| s.get_or_insert_with(|| i18n::data_file("tray-other-monitors-icons.txt").and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_picks(&t)).unwrap_or_default()).clone())
+}
+
+/// Indices into TAPPS of the icons a lighter bar shows: those of the chosen programs, four at most.
+pub(crate) fn tray2_idx() -> Vec<usize> {
+    let picks = picks();
+    TAPPS.with_borrow(|t| t.iter().enumerate().filter(|(_, x)| !x.hidden && picks.iter().any(|p| p.0 == x.key)).map(|(i, _)| i).take(ui::tray_pick::MAX).collect())
+}
+
+/// A row of the menu was clicked: the program's icons come to the lighter bars or leave them.
+fn tray2_pick(key: &str) {
+    let mut list = picks();
+    let path = TAPPS.with_borrow(|t| t.iter().find(|x| x.key == key).map(|x| x.exe.clone())).unwrap_or_default();
+    if !toggle_pick(&mut list, key, &path) {
+        return;
+    }
+    if let Some(f) = i18n::data_file("tray-other-monitors-icons.txt") {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, list.iter().map(|(k, p)| format!("{k}\t{p}\n")).collect::<String>());
+    }
+    SHOWN2.set(Some(list));
+    // SAFETY: invalidating our own bar windows.
+    unsafe { bars::invalidate_all() };
+}
+
+/// A fifth icon was asked for.
+fn tray2_refuse() {
+    let text = t!(
+        "Здесь помещается до 4 значков. Сначала выключите один.",
+        "Up to 4 icons fit here. Turn one off first.",
+        ja: "ここに置けるのは 4 個までです。先に 1 つオフにしてください。",
+        pt: "Cabem até 4 ícones aqui. Desative um primeiro.",
+        zh: "这里最多放 4 个图标。请先关闭一个。"
+    );
+    // SAFETY: a toast over the bar the menu came from.
+    unsafe { say(text) };
+}
+
+/// The menu's rows, read afresh while it is open: every program with a tray icon (its icons are one choice), then the chosen
+/// ones that are not running.
+fn tray2_rows() -> Vec<ui::tray_pick::Row> {
+    use ui::tray_pick::Row;
+    let picks = picks();
+    let on = |key: &str| picks.iter().any(|p| p.0 == key);
+    let mut rows: Vec<Row> = Vec::new();
+    TAPPS.with_borrow(|t| {
+        for x in t.iter().filter(|x| !x.hidden) {
+            if rows.iter().any(|r| r.key == x.key) {
+                continue;
+            }
+            let name = if x.exe.is_empty() { x.key.clone() } else { notify::app_name(&x.exe) };
+            let sub = x.tip.lines().next().filter(|l| !l.trim().is_empty()).map_or_else(|| x.key.clone(), str::to_string);
+            rows.push(Row { key: x.key.clone(), name, sub, icon: wicon(x.icon), on: on(&x.key), away: false });
+        }
+    });
+    for (key, path) in picks.iter().filter(|p| !rows.iter().any(|r| r.key == p.0)).cloned().collect::<Vec<_>>() {
+        let name = if path.is_empty() { key.clone() } else { notify::app_name(&path) };
+        let sub = t!("Закрыто · вернётся при запуске", "Closed · returns when it starts", ja: "終了 · 起動すると戻ります", pt: "Fechado · volta ao iniciar", zh: "已关闭 · 启动后恢复").to_string();
+        // SAFETY: the shell reads the file's icon; the handle lives as long as the bar.
+        let icon = AWAY_ICONS.with_borrow_mut(|m| *m.entry(path.clone()).or_insert_with(|| if path.is_empty() { null_mut() } else { unsafe { item_icon(&path, 32) } }));
+        rows.push(Row { key, name, sub, icon: wicon(icon), on: true, away: true });
+    }
+    rows
+}
+
+/// The arrow of a lighter bar was clicked: its menu of tray icons opens, or closes.
+pub(crate) unsafe fn tray2_toggle() {
+    ui::panel::toggle(ui::panel::Id::Tray, || {
+        let a = anchor(TAPP2)?;
+        let scale = bars::cur().map_or(SCALE.get(), |b| b.scale.get());
+        let room = if a.side == Side::Bottom { a.bar.1 - a.origin.1 } else { a.screen.1 } as f32 / scale - 24.0;
+        Some((Box::new(ui::tray_pick::TrayPick::new(tray2_rows, tray2_pick, tray2_refuse, room)), a))
+    });
+}
+
+/// A click on icon `slot` (0..) of a lighter bar: it goes to the program as a click in the main tray does.
+pub(crate) unsafe fn tray2_click(slot: usize, left: bool) {
+    let Some(t) = tray2_idx().get(slot).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| (x.hwnd, x.uid, x.cb, x.ver)))) else { return };
+    // before the click: the program asks where its icon is as it opens its menu, and it is here, not on the main bar
+    if let Some(a) = anchor(TAPP2 + slot as i32 + 1) {
+        PANEL_CLICK.set((t.0 as usize, t.1, a.button));
+    }
+    tray_click(t, left);
+}
+
+/// A click on an icon of the main bar: it is where the program will find it (not where it was clicked last elsewhere).
+pub(crate) fn forget_click() {
+    PANEL_CLICK.set((0, 0, (0, 0, 0, 0)));
+}
+
 // ---------- the hidden icons panel (the chevron): every icon, clicks work as in the real tray ----------
 
 /// The icons the panel shows, read afresh while it is open (programs add and drop their icons any time).
@@ -404,6 +532,28 @@ mod tests {
         assert!(autohide_needed(ABS_ALWAYSONTOP as usize), "the user's own mode: ours is to be set");
         assert!(autohide_needed(0));
         assert!(!autohide_needed(ABS_AUTOHIDE as usize) && !autohide_needed((ABS_AUTOHIDE | ABS_ALWAYSONTOP) as usize));
+    }
+
+    #[test]
+    fn the_other_monitors_list_holds_four_programs_by_exe_and_a_fifth_is_refused() {
+        let mut list = parse_picks("telegram.exe\tc:\\apps\\telegram.exe\r\n\r\nonedrive.exe\n");
+        assert_eq!(list, [("telegram.exe".to_string(), r"c:\apps\telegram.exe".to_string()), ("onedrive.exe".to_string(), String::new())]);
+        assert!(toggle_pick(&mut list, "discord.exe", r"c:\d\discord.exe") && toggle_pick(&mut list, "spotify.exe", ""));
+        assert!(!toggle_pick(&mut list, "steam.exe", ""), "the fifth");
+        assert_eq!(list.len(), 4);
+        assert!(toggle_pick(&mut list, "telegram.exe", ""), "one of the four can always be switched off");
+        assert!(toggle_pick(&mut list, "steam.exe", "") && list.last().unwrap().0 == "steam.exe");
+        assert_eq!(parse_picks("a\nb\nc\nd\ne\n").len(), 4, "a file with more lines than fit");
+        assert!(parse_picks("").is_empty());
+    }
+
+    #[test]
+    fn an_icon_blinks_when_its_picture_changes_fast_and_not_when_it_is_redrawn_once_a_second() {
+        assert!(blinks([1000, 1500, 2000], 2400), "a messenger's flicker");
+        assert!(!blinks([1000, 1500, 2000], 3300), "it stopped");
+        assert!(!blinks([1000, 2000, 3000], 3100), "a meter that redraws itself every second");
+        assert!(!blinks([0, 1500, 2000], 2100) && !blinks([0; 3], 5), "two changes are not a blink yet");
+        assert!(blinks([u32::MAX - 600, u32::MAX - 100, 400], 900), "the tick count wraps");
     }
 
     #[test]

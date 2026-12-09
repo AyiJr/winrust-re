@@ -132,6 +132,8 @@ fn view(style: Style, side: Side, apps: Vec<barui::AppView>) -> View {
         desk_on: false,
         mon: Vec::new(),
         mon_graph: false,
+        tray2: false,
+        blink: Vec::new(),
     }
 }
 

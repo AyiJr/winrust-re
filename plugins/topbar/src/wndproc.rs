@@ -59,6 +59,9 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         POW_R | POW_S if left => power_click(h),
         GEAR => settings_toggle(),
         MON_CPU | MON_RAM if left => load::open_perf(),
+        // a lighter bar's own arrow and the icons chosen for the other monitors
+        TAPP2 if left => tray2_toggle(),
+        TAPP2..=-1900 if h > TAPP2 && !mid => tray2_click((h - TAPP2 - 1) as usize, left),
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
             if slot == 0 {
@@ -71,6 +74,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 }
             } else {
                 let ti = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| (x.hwnd, x.uid, x.cb, x.ver))));
+                forget_click();
                 ti.into_iter().for_each(|ti| tray_click(ti, left));
             }
         }
