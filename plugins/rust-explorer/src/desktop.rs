@@ -282,6 +282,8 @@ mod view_tests {
         assert_eq!(ps_cd("a’b'c"), "Set-Location -LiteralPath 'a’’b''c'"); // the console output below is ASCII only
         let d = env::temp_dir().join(format!("rx {} a&b'c;d%PATH%e (f)^g!h$i`j", std::process::id()));
         fs::create_dir_all(&d).unwrap();
+        // the consoles print the long name: a temp dir given in 8.3 form (RUNNER~1 on CI) is spelled out first
+        let d = PathBuf::from(fs::canonicalize(&d).unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
         let sys = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32");
         let ds = d.to_string_lossy().into_owned();
         let out = std::process::Command::new(sys.join("cmd.exe")).raw_arg(format!("{} && cd", cmd_args(&ds))).stdin(std::process::Stdio::null()).output().unwrap();
