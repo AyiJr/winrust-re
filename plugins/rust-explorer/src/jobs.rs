@@ -422,6 +422,22 @@ fn extract_now(archives: &[PathBuf], dir: &Path, p: &Progress) -> Result<(), Str
     Ok(())
 }
 
+/// Takes the given things out of an archive that is browsed like a folder into a new folder `want` ("name (2)" if taken), as a job:
+/// its end, with any error, reaches the window like any other job's.
+pub fn extract_selected(h: isize, archive: PathBuf, names: Vec<String>, want: PathBuf) -> bool {
+    let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", archive.file_name().unwrap_or_default().to_string_lossy());
+    spawn(h, what, move |_| extract_selected_now(&archive, &names, &want))
+}
+
+fn extract_selected_now(archive: &Path, names: &[String], want: &Path) -> Result<(), String> {
+    let out = create_free_dir(want).map_err(|e| format!("{}: {e}", want.display()))?;
+    crate::zipx::extract_some(archive, names, &out).map_err(|e| {
+        // an empty folder is of no use to anybody; one with something in it is the partial result, and the message says where it is
+        let kept = if fs::remove_dir(&out).is_ok() { String::new() } else { format!("\nWhat was unpacked before the error is in {}", out.display()) };
+        format!("{}: {e}{kept}", archive.display())
+    })
+}
+
 /// Entry names that would land outside `out` are refused (zip-slip).
 #[cfg(test)]
 fn extract_one(archive: &Path, out: &Path) -> Result<(), String> {
@@ -599,6 +615,29 @@ mod tests {
         assert!(remove_moved(&e2).is_empty() && !d2.join("src").exists());
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&d2);
+    }
+
+    /// Review finding: unpacking a few things from a browsed archive ran on a bare thread and its error was dropped.
+    #[test]
+    fn unpacking_selected_items_reports_its_error_and_names_the_partial_folder() {
+        let d = tmp("some");
+        tree(&d);
+        let z = d.join("t.zip");
+        zip_now(&[d.join("src")], &z, &Progress::new(String::new())).unwrap();
+        extract_selected_now(&z, &["src/one.txt".to_string()], &d.join("t")).unwrap();
+        assert_eq!(fs::read_to_string(d.join("t/one.txt")).unwrap(), "hello");
+        // a damaged archive: an error comes back, and the folder that was made is not left empty
+        fs::write(d.join("bad.zip"), b"not an archive at all").unwrap();
+        let e = extract_selected_now(&d.join("bad.zip"), &["x".to_string()], &d.join("bad")).unwrap_err();
+        assert!(e.contains("bad.zip") && !d.join("bad").exists(), "{e}");
+        // an entry that fails after something was unpacked: the error says where the partial result is
+        let mut bytes = fs::read(&z).unwrap();
+        let at = bytes.windows(4).rposition(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap(); // the last central directory entry
+        bytes[at + 16] ^= 0xff; // its checksum
+        fs::write(d.join("half.zip"), &bytes).unwrap();
+        let e = extract_selected_now(&d.join("half.zip"), &["src".to_string()], &d.join("half")).unwrap_err();
+        assert!(d.join("half").is_dir() && e.contains("is in"), "{e}");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
