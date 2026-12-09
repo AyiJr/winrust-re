@@ -267,7 +267,7 @@ impl Os for Demo {
         self.with(|s| {
             s.adapters
                 .iter()
-                .map(|a| net::Adapter { name: a.name.clone(), desc: a.desc.clone(), wifi: a.wifi, up: a.up, speed: a.speed, ipv4: a.ipv4.clone(), ipv6: a.ipv6.clone(), gateway: a.gateway.clone(), dns: a.dns.clone(), mac: a.mac.clone(), dhcp: a.dhcp, internet: a.internet })
+                .map(|a| net::Adapter { name: a.name.clone(), desc: a.desc.clone(), wifi: a.wifi, up: a.up, speed: a.speed, ipv4: a.ipv4.clone(), ipv6: a.ipv6.clone(), gateway: a.gateway.clone(), dns: a.dns.clone(), mac: a.mac.clone(), traffic: a.traffic, dhcp: a.dhcp, internet: a.internet })
                 .collect()
         })
     }

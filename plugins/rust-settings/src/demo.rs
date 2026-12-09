@@ -128,6 +128,7 @@ fn adapter(name: &str, desc: &str, wifi: bool, up: bool, speed: u64, ip: Option<
         gateway: ip.map(|_| vec!["192.168.1.1".into()]).unwrap_or_default(),
         dns: if ip.is_some() { vec!["1.1.1.1".into(), "8.8.8.8".into()] } else { Vec::new() },
         mac: if wifi { "A4:C3:F0:5B:19:7E".into() } else { "00:E0:4C:68:02:11".into() },
+        traffic: if up { (3_400_000_000, 210_000_000) } else { (0, 0) },
         dhcp: true,
         internet: ip.map(|_| true),
     }
