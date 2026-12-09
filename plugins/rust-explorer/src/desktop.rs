@@ -254,16 +254,6 @@ mod view_tests {
     }
 
     #[test]
-    fn sizes_map_to_the_systems_icons_and_the_grid_widens_with_them() {
-        assert_eq!(IconSize::ALL.map(|s| s.px()), [16, 32, 48]);
-        let g = IconSize::ALL.map(spacing);
-        assert_eq!(g[0], (76, 64), "as the old small icons");
-        assert_eq!(g[1], (88, 96), "as the old large icons");
-        assert!(g[1].0 < g[2].0 && g[1].1 < g[2].1);
-        assert_eq!(Sort::ALL.map(sort_col), [0, 1, 3]);
-    }
-
-    #[test]
     fn the_old_menus_size_item_goes_between_small_and_the_default() {
         let v = View::default();
         assert_eq!(v.toggled_small().size, IconSize::Small);

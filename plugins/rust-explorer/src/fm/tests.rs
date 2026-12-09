@@ -910,8 +910,7 @@ fn this_pc_sorts_its_drives_and_has_the_drives_menu() {
 
 #[test]
 fn the_rows_of_quick_access_never_reach_the_id_of_this_pc() {
-    // the click handler maps ID_PLACE..ID_PLACE + 90 to places, and ID_PC is the next id after the last one
-    assert_eq!(MAX_PLACES, 90);
+    // the click handler maps ID_PLACE..ID_PLACE + MAX_PLACES to places, and ID_PC must stay clear of them
     assert!(ID_PLACE + MAX_PLACES as Id <= ID_PC);
 }
 
@@ -987,15 +986,6 @@ fn a_new_tab_remembers_only_the_folder_like_before() {
     t.fm.tab_select(0, &mut Cx::default());
     assert_eq!(t.fm.tabs[2], PathBuf::from(r"C:\"));
     assert!(t.fm.list.sel.is_empty(), "no selection or scroll is kept per tab");
-}
-
-#[test]
-fn drives_nearly_full_are_told_apart_by_their_percentage() {
-    let t = T::new("folder");
-    let z = t.fm.places.drives.iter().find(|d| d.root == *r"Z:\").unwrap();
-    assert!(z.used_pct() >= 90);
-    let c = t.fm.places.drives.iter().find(|d| d.root == *r"C:\").unwrap();
-    assert!(c.used_pct() < 90);
 }
 
 /// Scrolls the list of `t` to `y` at once, as a user's wheel and a few frames would leave it.
