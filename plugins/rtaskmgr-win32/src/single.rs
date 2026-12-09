@@ -26,6 +26,20 @@ const MUTEX: &str = "Local\\WinRustTaskMgr.Window";
 pub const RELAUNCHED: &str = "--relaunched";
 /// `wp` of [`MSG_TRAY_SHOW`] from a second start that asked for the startup page (`taskmgr /0 /startup`, from Settings).
 pub const SHOW_STARTUP: usize = 1;
+/// The same for the Performance page (`taskmgr /performance`, from the bar's processor and memory widgets).
+pub const SHOW_PERFORMANCE: usize = 2;
+
+/// The page a start in place of taskmgr.exe asks for in its arguments: [`SHOW_STARTUP`], [`SHOW_PERFORMANCE`], or 0 for none.
+pub fn asked(args: &str) -> usize {
+    let a = args.to_lowercase();
+    if a.contains("/startup") {
+        SHOW_STARTUP
+    } else if a.contains("/performance") {
+        SHOW_PERFORMANCE
+    } else {
+        0
+    }
+}
 
 /// The window of a Task Manager already running. When one is starting (it holds the mutex) but has no window yet, this waits for
 /// the window a few seconds.
@@ -70,14 +84,14 @@ pub fn hold() {
 }
 
 /// Asks the running copy to show its window. We were started by a key or a click, so the foreground is ours to give: it may raise
-/// its window.
-pub fn bring(h: isize, startup: bool) {
+/// its window. `page`: what [`asked`] found, the page to show it on.
+pub fn bring(h: isize, page: usize) {
     // SAFETY: plain calls on a window of the Task Manager.
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(h as HWND, &mut pid);
         AllowSetForegroundWindow(pid);
-        PostMessageW(h as HWND, MSG_TRAY_SHOW, if startup { SHOW_STARTUP } else { 0 }, 0);
+        PostMessageW(h as HWND, MSG_TRAY_SHOW, page, 0);
     }
 }
 
@@ -124,7 +138,8 @@ mod tests {
             assert!(!h.is_null());
             accept(h as isize);
             assert_eq!(running(), Some(h as isize), "the window is found though it is hidden");
-            bring(h as isize, true);
+            assert_eq!((asked("/0 /Startup"), asked("/performance"), asked("/0"), asked("")), (SHOW_STARTUP, SHOW_PERFORMANCE, 0, 0));
+            bring(h as isize, asked("/0 /startup"));
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 DispatchMessageW(&msg);
