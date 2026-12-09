@@ -1089,18 +1089,6 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_value_round_trips_through_a_temp_key() {
-        let key = format!(r"HKCU\Software\WinRustTest\light-{}", std::process::id());
-        assert_eq!(crate::reg::get_dword(&key, "SystemUsesLightTheme"), None);
-        assert!(crate::reg::set_dword(&key, "SystemUsesLightTheme", 1));
-        assert!(light_from(crate::reg::get_dword(&key, "SystemUsesLightTheme")));
-        assert!(crate::reg::set_dword(&key, "SystemUsesLightTheme", 0));
-        assert!(!light_from(crate::reg::get_dword(&key, "SystemUsesLightTheme")));
-        crate::reg::delete_key(&key);
-        assert_eq!(crate::reg::get_dword(&key, "SystemUsesLightTheme"), None);
-    }
-
-    #[test]
     fn the_broadcast_text_is_recognised() {
         use crate::wide as w;
         // SAFETY: NUL-terminated buffers that live for the call

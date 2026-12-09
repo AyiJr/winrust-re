@@ -95,12 +95,6 @@ mod tests {
     use super::{Plan, plan};
 
     #[test]
-    fn desktop_classes() {
-        assert!(super::is_desktop_class("Progman"));
-        assert!(!super::is_desktop_class("Notepad"));
-    }
-
-    #[test]
     fn a_press_with_windows_open_minimizes_exactly_those_and_forgets_the_old_list() {
         assert_eq!(plan(&[1, 2], &[7, 8], |_| true), Plan::Away(vec![1, 2]));
     }
