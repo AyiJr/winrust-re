@@ -160,9 +160,29 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     Ok(format!("{} {}.{note}", p.name, if was { t!("обновлён", "updated", ja: "更新済み", pt: "atualizado", zh: "已更新") } else { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装") }))
 }
 
+/// rust-explorer is what switched Explorer off: topbar is the session's only bar until it is gone (`rollback` keeps this order too).
+fn check_uninstall_dependency(name: &str, explorer_installed: bool) -> Result<(), String> {
+    if name == "topbar" && explorer_installed {
+        return Err(t!("сначала удалите rust-explorer: без topbar после отключения Explorer не будет панели", "remove rust-explorer first: without topbar there will be no bar while Explorer is disabled", ja: "先に rust-explorer を削除してください。topbar がないとエクスプローラーが無効の間バーがなくなります", pt: "remova o rust-explorer primeiro: sem a topbar não haverá barra enquanto o Explorer estiver desativado", zh: "请先移除 rust-explorer：没有 topbar，Explorer 被禁用时将没有任务栏").into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::check_uninstall_dependency;
+    #[test]
+    fn topbar_requires_explorer_to_be_removed_first() {
+        assert!(check_uninstall_dependency("topbar", true).is_err());
+        assert!(check_uninstall_dependency("topbar", false).is_ok());
+        assert!(check_uninstall_dependency("rust-explorer", true).is_ok());
+    }
+}
+
 pub(crate) fn uninstall_plugin(i: usize) -> Result<String, String> {
     let p = &PLUGINS[i];
     let (_, uninst) = p.actions;
+    check_uninstall_dependency(p.name, rx_dir().join("rust-explorer.exe").is_file())?;
     WARN.lock().unwrap().clear();
     init_soft();
     uninst().inspect_err(|e| log(&tf!("{}: ОШИБКА удаления {e}", "{}: uninstall ERROR {e}", ja: "{}: アンインストール エラー {e}", pt: "{}: ERRO ao desinstalar {e}", zh: "{}：卸载错误 {e}", p.name)))?;
