@@ -137,6 +137,31 @@ pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     (1..10_000).map(cand).find(|p| free(p)).unwrap_or_else(|| cand(10_000))
 }
 
+/// Creates the file `path` for writing, or "name (2).ext"... when that name is taken. The name is claimed by the creation itself
+/// (`create_new`), not by a look beforehand: a file that appeared after the name was picked is never truncated. Gives the file and
+/// the path it got.
+pub fn create_free_file(path: &Path) -> std::io::Result<(fs::File, PathBuf)> {
+    reserve(path, false, |p| fs::OpenOptions::new().write(true).create_new(true).open(p))
+}
+
+/// [`create_free_file`] for a folder (`create_dir`: the parent must exist).
+pub fn create_free_dir(path: &Path) -> std::io::Result<PathBuf> {
+    reserve(path, true, |p| fs::create_dir(p)).map(|(_, p)| p)
+}
+
+fn reserve<T>(path: &Path, is_dir: bool, make: impl Fn(&Path) -> std::io::Result<T>) -> std::io::Result<(T, PathBuf)> {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut p = path.to_path_buf();
+    for _ in 0..100 {
+        match make(&p) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => p = free_name(dir, &name, is_dir),
+            r => return r.map(|t| (t, p)),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 /// Plain paths on a drive (not shell items like a phone or a library), and the destination not inside a source.
 pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
     to.is_dir() && to.has_root() && !from.is_empty() && from.iter().all(|p| p.has_root() && fs::symlink_metadata(p).is_ok() && !to.starts_with(p))
