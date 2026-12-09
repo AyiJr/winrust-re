@@ -236,6 +236,34 @@ fn a_file_that_fails_while_extracting_is_not_left_half_written_and_cannot_outgro
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Review finding: a file already in the target folder was truncated by the entry of the same name, and removed if that entry failed.
+#[test]
+fn extracting_never_overwrites_or_removes_a_file_that_is_already_there() {
+    let d = tmp("exists");
+    fs::write(d.join("a.txt"), sample(1000, 6)).unwrap();
+    let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+    w.add_prepared(prepare("a.txt".into(), &d.join("a.txt")).unwrap()).unwrap();
+    w.finish().unwrap();
+    let good = fs::read(d.join("o.zip")).unwrap();
+    let mut bad = good.clone();
+    let at = good.windows(4).rposition(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
+    bad[at + 16] ^= 0xff; // a wrong checksum: this entry would fail after it was written
+    fs::write(d.join("bad.zip"), &bad).unwrap();
+    for z in ["o.zip", "bad.zip"] {
+        fs::create_dir_all(d.join("out")).unwrap();
+        fs::write(d.join("out/a.txt"), "theirs").unwrap();
+        let e = extract(&d.join(z), &d.join("out"), |_| {}, |_| true).unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        assert_eq!(fs::read_to_string(d.join("out/a.txt")).unwrap(), "theirs", "{z}");
+        fs::remove_dir_all(d.join("out")).unwrap();
+    }
+    // into a new folder it still works, and a failing entry still removes its own half file
+    extract(&d.join("o.zip"), &d.join("new"), |_| {}, |_| true).unwrap();
+    assert_eq!(fs::read(d.join("new/a.txt")).unwrap(), sample(1000, 6));
+    assert!(extract(&d.join("bad.zip"), &d.join("new2"), |_| {}, |_| true).is_err() && !d.join("new2/a.txt").exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn browses_an_archive_like_folders() {
     let d = tmp("browse");
