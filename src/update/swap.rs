@@ -38,6 +38,21 @@ pub(crate) fn restore_missing(t: &Path) -> bool {
     found.into_iter().any(|(_, _, p)| fs::rename(p, t).is_ok())
 }
 
+/// Keep recovery copies when the executable is still missing; the next update can retry.
+pub(crate) fn sweep_target(t: &Path) -> Result<(), String> {
+    let (Some(dir), Some(name)) = (t.parent(), t.file_name().map(|n| n.to_string_lossy().to_lowercase())) else { return Ok(()) };
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if n.starts_with(&format!("{name}.old")) || n == format!("{name}.new") {
+            if !t.is_file() {
+                return Err(format!("{}: recovery failed; retained update files for retry", t.display()));
+            }
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn swap_all(new: &Path, targets: &[PathBuf]) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     for t in targets {
@@ -118,6 +133,21 @@ mod tests {
         fs::write(d.join("b.exe.new"), "new").unwrap();
         assert!(restore_missing(&b) && fs::read_to_string(&b).unwrap() == "new");
         assert!(!restore_missing(&d.join("c.exe")), "nothing to restore");
+    }
+
+    #[test]
+    fn sweep_keeps_recovery_files_when_target_is_missing() {
+        let d = dir("sweep-missing");
+        let a = d.join("a.exe");
+        let old = d.join("a.exe.old");
+        let new = d.join("a.exe.new");
+        fs::write(&old, "old").unwrap();
+        fs::write(&new, "new").unwrap();
+        assert!(sweep_target(&a).is_err());
+        assert!(old.exists() && new.exists());
+        fs::write(&a, "restored").unwrap();
+        sweep_target(&a).unwrap();
+        assert!(!old.exists() && !new.exists());
     }
 
     #[test]
