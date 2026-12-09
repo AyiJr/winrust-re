@@ -69,7 +69,8 @@ pub(crate) fn install() -> Result<(), String> {
 
 pub(crate) fn uninstall() -> Result<(), String> {
     // Restore Windows Search before removing the launcher. An error leaves the plugin available for a retry.
-    journal()?.undo()?;
+    let j = journal()?;
+    j.restore()?;
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
     let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
     let _ = run("schtasks", &["/delete", "/tn", "rs-launcher", "/f"]);
@@ -81,8 +82,33 @@ pub(crate) fn uninstall() -> Result<(), String> {
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
     // rs.exe --uninstall is what unregisters the boot tasks that run the installed rs.exe: when it failed the folder stays, or
     // they would fail at every boot against a deleted exe, and the plugin would stop showing as installed, so no retry
-    if files.is_ok() {
-        let _ = fs::remove_dir_all(prog_dir());
+    finish_uninstall(files, &prog_dir(), || j.remove())
+}
+
+fn finish_uninstall(files: Result<(), String>, dir: &Path, remove_journal: impl FnOnce()) -> Result<(), String> {
+    files?;
+    match fs::remove_dir_all(dir) {
+        Ok(()) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
     }
-    files
+    remove_journal();
+    Ok(())
+}
+
+#[cfg(test)]
+mod uninstall_tests {
+    use super::*;
+    #[test]
+    fn failed_uninstall_keeps_the_original_journal() {
+        let dir = std::env::temp_dir().join(format!("winrust-search-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("journal");
+        fs::write(&journal, "original settings").unwrap();
+        assert!(finish_uninstall(Err("uninstall failed".into()), &dir.join("plugin"), || { let _ = fs::remove_file(&journal); }).is_err());
+        assert_eq!(fs::read_to_string(&journal).unwrap(), "original settings");
+        assert!(finish_uninstall(Ok(()), &dir.join("plugin"), || { let _ = fs::remove_file(&journal); }).is_ok());
+        assert!(!journal.exists(), "the journal goes only after the whole uninstall succeeded");
+        let _ = fs::remove_dir_all(dir);
+    }
 }
