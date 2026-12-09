@@ -52,20 +52,12 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
 
 /// Leftovers of earlier swaps whose program has exited since.
 fn sweep() {
-    let names = PAYLOAD.iter().map(|(n, _)| *n).chain(["WinRust.exe"]);
-    // first: an exe that a cut-short swap left missing comes back, before the loop below deletes the copy kept aside
-    for t in names.clone().flat_map(targets) {
+    for t in PAYLOAD.iter().map(|(n, _)| *n).chain(["WinRust.exe"]).flat_map(targets) {
         if swap::restore_missing(&t) {
             log(&format!("autoupdate: {} was missing after an interrupted update, the previous copy is back", t.display()));
         }
-    }
-    let dirs: Vec<PathBuf> = names.flat_map(targets).filter_map(|t| t.parent().map(Path::to_path_buf)).collect();
-    for d in dirs {
-        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().to_lowercase();
-            if n.contains(".exe.old") || n.ends_with(".exe.new") {
-                let _ = fs::remove_file(e.path());
-            }
+        if let Err(e) = swap::sweep_target(&t) {
+            log(&format!("autoupdate: {e}"));
         }
     }
 }

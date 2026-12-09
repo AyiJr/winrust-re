@@ -207,6 +207,10 @@ pub(crate) fn rx_install() -> Result<(), String> {
     })
 }
 
+fn is_our_folder_handler(query: Result<String, String>) -> bool {
+    query.is_ok_and(|c| c.to_lowercase().contains("rust-explorer"))
+}
+
 pub(crate) fn rx_uninstall() -> Result<(), String> {
     // a service that would not go back must not stop the shell from coming back: its error is reported below, with the files kept
     let services = restore_service_trim();
@@ -218,7 +222,10 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     let _ = run("reg", &["delete", RX_SWITCH, "/f"]);
     let mut failed = Vec::new();
     for (i, k) in RX_FOLDERS.iter().enumerate() {
-        let _ = run("reg", &["delete", k, "/f"]); // only our HKCU override; the system's verbs under HKLM stay
+        let ours = is_our_folder_handler(out("reg", &["query", &format!(r"{k}\command"), "/ve"]));
+        if ours {
+            let _ = run("reg", &["delete", k, "/f"]); // leave unrelated handlers alone
+        }
         let bak = rx_folders_bak(i);
         if bak.is_file() && let Err(e) = run("reg", &["import", &bak.display().to_string()]) {
             failed.push(format!("{}: {e}", tf!("привязка папок {k} не возвращена", "folder verbs {k} were not restored", ja: "フォルダー動詞 {k} を復元できませんでした", pt: "os verbos de pasta {k} não foram restaurados", zh: "文件夹菜单命令 {k} 未恢复")));
@@ -248,4 +255,16 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     let _ = fs::remove_dir_all(rx_dir());
     let _ = run("reg", &["delete", RX_STATE, "/f"]);
     Ok(())
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::is_our_folder_handler;
+
+    #[test]
+    fn only_our_handler_is_removed() {
+        assert!(!is_our_folder_handler(Ok("C:\\OtherManager\\open.exe".into())));
+        assert!(!is_our_folder_handler(Err("query failed".into())));
+        assert!(is_our_folder_handler(Ok("C:\\rust-explorer\\rust-explorer.exe".into())));
+    }
 }

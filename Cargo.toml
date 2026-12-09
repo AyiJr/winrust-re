@@ -30,6 +30,11 @@ path = "src/update/swap.rs"
 [[test]]
 name = "install-disk-move"
 path = "src/install/disk_move.rs"
+# The installer's own code (install/, update/, selection, the Terminal download) as a test target: the [[bin]] has test = false, and a test
+# target gets no admin manifest from build.rs. Run the network test of terminal.rs with `cargo test --release --test installer-bin -- --ignored downloads`.
+[[test]]
+name = "installer-bin"
+path = "src/main.rs"
 
 [dependencies]
 winrust-common = { path = "common" }

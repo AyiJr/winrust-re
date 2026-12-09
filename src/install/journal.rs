@@ -91,15 +91,18 @@ impl Journal {
         run("sc.exe", &["config", name, "start=", mode])
     }
 
-    /// Puts everything back, newest first. The journal is deleted only when every entry was restored, so a retry can finish.
-    pub(crate) fn undo(&self) -> Result<(), String> {
+    /// Restores entries newest first; the caller removes the journal after uninstall succeeds.
+    pub(crate) fn restore(&self) -> Result<(), String> {
         let errs: Vec<String> = self.entries()?.iter().rev().filter_map(|e| restore(e).err()).collect();
         if !errs.is_empty() {
             return Err(errs.join("; "));
         }
+        Ok(())
+    }
+
+    pub(crate) fn remove(&self) {
         let _ = fs::remove_file(&self.0);
         let _ = fs::remove_dir(self.0.parent().unwrap()); // only when empty
-        Ok(())
     }
 }
 

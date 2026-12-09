@@ -243,7 +243,7 @@ pub(crate) fn term_refresh() -> Result<String, String> {
 mod tests {
     use super::*;
 
-    /// The real download, into a Program Files of its own: `cargo test --bin plugin-launcher -- --ignored downloads`.
+    /// The real download, into a Program Files of its own: `cargo test --release --test installer-bin -- --ignored downloads`.
     #[test]
     #[ignore = "network: downloads the latest release (150 MB)"]
     fn downloads_the_latest_release() {
