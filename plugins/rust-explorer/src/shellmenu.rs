@@ -1029,6 +1029,7 @@ mod tests {
     /// shell's top level has Open as the default item and Properties, by their verbs, and every submenu is a handle until it is
     /// asked for. The test never waits longer than 30 s: a shell that hangs fails it instead of hanging the run.
     #[test]
+    #[ignore = "loads this machine's shell extensions (registry and third-party DLLs): run by hand with --ignored"]
     fn a_real_menu_of_a_temp_file_is_read_and_nothing_is_run() {
         crate::sh::init();
         let d = std::env::temp_dir().join(format!("wr-filemenu-test-{}", std::process::id()));

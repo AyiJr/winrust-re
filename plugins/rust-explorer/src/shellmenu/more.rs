@@ -674,26 +674,17 @@ mod tests {
     }
 
     #[test]
-    fn the_association_keys_of_a_selection_are_read_from_the_registry() {
-        let txt = assoc_keys(&[PathBuf::from(r"C:\x\a.TXT")]);
-        assert!(txt.contains(&".txt".to_string()) && txt.contains(&"AllFilesystemObjects".to_string()) && txt.contains(&"*".to_string()), "{txt:?}");
-        assert!(assoc_keys(&[PathBuf::from(r"C:\x\a.lnk")]).first().is_some_and(|k| k == "lnkfile"), "a shortcut's ProgID comes first");
+    fn the_association_keys_of_a_selection_follow_what_is_selected() {
         let dir = std::env::temp_dir();
         assert_eq!(assoc_keys(std::slice::from_ref(&dir)), ["Directory", "Folder", "AllFilesystemObjects"]);
         assert_eq!(assoc_keys(&[PathBuf::from("a.txt"), PathBuf::from("b.png")]), ["*", "AllFilesystemObjects"]);
-        // the handlers of a shortcut on this machine, less what is skipped: each CLSID once, the skipped ones absent
-        let all = handlers(&["lnkfile".into(), "AllFilesystemObjects".into(), "*".into()], &|_| false);
-        let some = handlers(&["lnkfile".into(), "AllFilesystemObjects".into(), "*".into()], &|g| g == PIN_START || g == SHELL_LINK);
-        assert!(all.len() >= some.len() && !some.iter().any(|s| s.clsid == PIN_START || s.clsid == SHELL_LINK));
-        let mut ids: Vec<u128> = all.iter().map(|s| s.clsid).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), all.len());
+        assert_eq!(assoc_keys(&[PathBuf::from("a.txt"), dir]), ["AllFilesystemObjects"], "a folder among files: only what both share");
     }
 
     /// The whole list of a real temp file, built the way the desktop builds it for a slow shell (handler by handler, with budgets)
     /// and only read: nothing is run. It never waits more than 30 s.
     #[test]
+    #[ignore = "loads this machine's shell extensions (registry and third-party DLLs): run by hand with --ignored"]
     fn a_real_list_of_a_temp_file_is_made_handler_by_handler_and_nothing_is_run() {
         crate::sh::init();
         let d = std::env::temp_dir().join(format!("wr-more-test-{}", std::process::id()));

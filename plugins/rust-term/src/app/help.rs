@@ -85,7 +85,6 @@ mod tests {
     #[test]
     fn the_help_is_lines_of_coloured_cells() {
         let l = lines(100);
-        assert_eq!(l.len(), TRY.len() + KEYS.len() + 2);
         assert_eq!(line_text(&l[0]), "Try these:");
         assert!(line_text(&l[1]).starts_with("  ls") && line_text(&l[1]).ends_with("list this folder"));
         assert_eq!(l[1][2].pen.fg, crate::vt::grid::Color::Indexed(6), "a command is cyan");

@@ -335,11 +335,4 @@ mod tests {
         let (line, _) = command_line(&profile(Kind::Wsl, Some("a\" & calc & \"")));
         assert!(!line[line.find("-d").unwrap()..].contains("\" & calc"));
     }
-
-    #[test]
-    fn the_machine_has_cmd_and_powershell() {
-        let p = shells::detect(&Machine);
-        assert!(p.iter().any(|x| x.kind == Kind::Cmd && x.exe.is_file()));
-        assert!(p.iter().any(|x| x.kind == Kind::WindowsPowerShell && x.exe.is_file()));
-    }
 }

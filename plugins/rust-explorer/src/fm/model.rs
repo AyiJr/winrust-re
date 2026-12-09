@@ -1051,6 +1051,8 @@ mod hist_tests {
         assert_eq!(h.forward(), None);
         assert_eq!(h.back(), Some("b".into()));
         h.visit("x".into()); h.visit("x".into()); // same folder twice is one step
-        assert_eq!(h.v.len(), 3);
+        assert_eq!(h.back(), Some("b".into()));
+        assert_eq!(h.back(), Some("a".into()));
+        assert_eq!(h.back(), None);
     }
 }

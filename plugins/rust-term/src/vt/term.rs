@@ -1065,19 +1065,6 @@ mod tests {
         t.feed(b"\x1b[H");
         assert_eq!(kinds(&mut t), [MarkKind::Screen], "after the repaint, the cursor above the output is the command's again");
     }
-    #[test]
-    #[ignore]
-    fn throughput() {
-        let mut t = Term::new(100, 30);
-        let chunk = b"\x1b[32mCompiling\x1b[0m example package v0.1.0\r\n";
-        let iterations = 20_000_000 / chunk.len();
-        let start = std::time::Instant::now();
-        for _ in 0..iterations {
-            t.feed(chunk);
-        }
-        let mb = iterations as f64 * chunk.len() as f64 / 1_000_000.0;
-        println!("throughput: {:.2} MB/s", mb / start.elapsed().as_secs_f64());
-    }
 }
 
 #[cfg(test)]

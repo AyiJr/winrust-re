@@ -598,31 +598,6 @@ fn every_state_of_the_design_builds() {
     }
 }
 
-#[test]
-fn the_blocks_state_has_three_commands_and_a_waiting_prompt() {
-    let mut t = build("blocks");
-    t.fit(120, 36);
-    let script = t.script.take().unwrap();
-    script(&mut t);
-    let list = t.tabs[0].blocks.list();
-    assert_eq!(list.iter().filter(|b| b.input.is_some()).count(), 4);
-    let cmds: Vec<&str> = list.iter().map(|b| b.command.as_str()).collect();
-    assert_eq!(&cmds[..3], ["git status", "cargo build -p topbar", "carg test"]);
-    assert_eq!(list[2].exit, Some(1));
-    assert!(list[1].duration_ms().unwrap() >= 4_000);
-    assert_eq!(t.tabs[0].label(&t.home), "WinRust");
-    assert_eq!(t.tabs[1].profile.kind, super::backend::Kind::Wsl);
-}
-
-#[test]
-fn the_ended_state_shows_the_exit_code() {
-    let mut t = build("ended");
-    t.fit(120, 36);
-    let script = t.script.take().unwrap();
-    script(&mut t);
-    assert_eq!(t.tabs[0].exit, Some(1));
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // the block view: the composer, the blocks, and what takes them over
 

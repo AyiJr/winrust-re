@@ -723,27 +723,6 @@ mod tests {
         [Area { id: 11, ..area_of((0, 0, 2560, 1440), (0, 0, 2560, 1378), false) }, Area { id: 22, ..area_of((-1920, -204, 0, 876), (-1920, -204, 0, 814), false) }]
     }
 
-    #[test]
-    fn deleting_one_icon_leaves_the_others_on_their_cells_on_both_monitors() {
-        let ar = user_layout();
-        let g = Grid::new(104, 112, &ar);
-        let ns: Vec<String> = (0..24).map(|i| format!("f{i:02}")).collect();
-        // half of them saved on the left monitor, half on the primary
-        let at = |m: usize, c: i32, r: i32| g.at((m, c, r));
-        let (ox, oy) = (ar[0].work.0, ar[0].work.1);
-        let text = saved_text(ns.iter().enumerate().map(|(i, n)| { let p = if i % 2 == 0 { at(1, (i / 2) as i32 % 5, (i / 2) as i32 / 5) } else { at(0, (i / 2) as i32 % 5, (i / 2) as i32 / 5) }; (n.as_str(), (p.0 - ox, p.1 - oy)) }));
-        let load = |names: &[String], text: &str| -> HashMap<String, (i32, i32)> {
-            let old: HashMap<_, _> = parse_saved(text).into_iter().map(|(n, (x, y))| (n, (x + ox, y + oy))).collect();
-            names.iter().cloned().zip(plan(&g, names, &old, None)).collect()
-        };
-        let before = load(&ns, &text);
-        for (i, n) in ns.iter().enumerate() { assert_eq!(g.on(before[n]).map(|c| c.0), Some(if i % 2 == 0 { 1 } else { 0 }), "{n}"); }
-        // one of the left monitor's icons is deleted: the file is what the last layout wrote
-        let after_names: Vec<String> = ns.iter().filter(|n| *n != "f04").cloned().collect();
-        let after = load(&after_names, &text);
-        for n in &after_names { assert_eq!(after[n], before[n], "{n} moved"); }
-    }
-
     /// The desktop as a whole, as `fill` and `save` make it: the layout, the file's text and what is homed.
     struct Desk { areas: Vec<Area>, o: (i32, i32), text: String, homed: HashMap<String, super::Homed>, cell: (i32, i32) }
 

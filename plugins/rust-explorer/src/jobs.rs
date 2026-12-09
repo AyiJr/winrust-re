@@ -613,46 +613,6 @@ mod tests {
         assert_eq!(bad, 0);
     }
 
-    /// Old path (IFileOperation, Explorer's engine) against ours on the same data. By hand:
-    /// `set RX_BENCH=<empty dir on the disk to test>` and `cargo test -p rust-explorer --release bench -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn bench() {
-        let Some(root) = std::env::var_os("RX_BENCH").map(PathBuf::from) else { return };
-        let small = root.join("small");
-        fs::create_dir_all(&small).unwrap();
-        for i in 0..5000 {
-            fs::write(small.join(format!("f{i}.bin")), vec![(i % 251) as u8; 4096 + (i * 37) % 60_000]).unwrap();
-        }
-        let big = root.join("big");
-        fs::create_dir_all(&big).unwrap();
-        let chunk: Vec<u8> = (0..1u32 << 20).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
-        let mut f = fs::File::create(big.join("1gb.bin")).unwrap();
-        for _ in 0..1024 {
-            std::io::Write::write_all(&mut f, &chunk).unwrap();
-        }
-        drop(f);
-        super::super::sh::init();
-        for src in [&small, &big] {
-            let dst_old = root.join("out-old");
-            let dst_new = root.join("out-new");
-            let _ = fs::remove_dir_all(&dst_old);
-            let _ = fs::remove_dir_all(&dst_new);
-            fs::create_dir_all(&dst_old).unwrap();
-            fs::create_dir_all(&dst_new).unwrap();
-            let t = Instant::now();
-            super::super::sh::fileop(std::ptr::null_mut(), super::super::sh::Op::Copy, std::slice::from_ref(src), &dst_old).unwrap();
-            let old = t.elapsed();
-            let t = Instant::now();
-            copy_now(std::slice::from_ref(src), &dst_new, false, &Progress::new(String::new())).unwrap();
-            let new = t.elapsed();
-            println!("BENCH copy {}: IFileOperation {:.2} s, ours {:.2} s", src.file_name().unwrap().to_string_lossy(), old.as_secs_f64(), new.as_secs_f64());
-        }
-        let t = Instant::now();
-        zip_now(std::slice::from_ref(&small), &root.join("ours.zip"), &Progress::new(String::new())).unwrap();
-        println!("BENCH zip small: ours {:.2} s", t.elapsed().as_secs_f64());
-    }
-
     #[test]
     fn write_probe_keeps_existing_files() {
         let d = tmp("probe");

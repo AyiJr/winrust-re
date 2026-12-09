@@ -443,13 +443,4 @@ mod live {
         assert_eq!(night_arg("warm"), 0, "nonsense switches it off rather than on");
         assert!(NIGHT_STEPS[1..].contains(&night_arg("on")));
     }
-
-    #[test]
-    #[ignore] // prints this machine's VPNs, programs and proxy: cargo test -p rust-settings live -- --ignored --nocapture
-    fn print_system() {
-        println!("vpns: {:?}", vpns());
-        println!("proxy: {} | pac: {}", proxy_text(), pac_text());
-        println!("programs: {}", programs().len());
-        println!("bin: {} bytes, night: {}", bin_bytes(), night_text());
-    }
 }

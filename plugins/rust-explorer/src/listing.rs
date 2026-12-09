@@ -177,47 +177,4 @@ mod tests {
         assert_eq!(all(&d).len(), 1500);
         let _ = fs::remove_dir_all(&d);
     }
-
-    /// `cargo test --release -p rust-explorer -- --ignored --nocapture listing_bench`: this against read_dir + metadata on System32.
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn listing_bench_system32() {
-        use std::time::Instant;
-        let dir = Path::new(r"C:\Windows\System32");
-        let old = || {
-            let mut rows = Vec::new();
-            for e in fs::read_dir(dir).unwrap().flatten() {
-                let m = e.metadata().ok();
-                rows.push(crate::row(e.file_name().to_string_lossy().into_owned(), m.as_ref()));
-            }
-            rows
-        };
-        let new = || {
-            let mut rows = Vec::new();
-            list_dir(dir, |i| rows.push(crate::row_of(i))).unwrap();
-            rows
-        };
-        let n = old().len();
-        assert_eq!(n, new().len());
-        // warm both (the first read of a cold folder is the disk's), then alternate so neither gets the better cache
-        let (mut a, mut b) = (vec![], vec![]);
-        for _ in 0..3 {
-            old();
-            new();
-        }
-        for _ in 0..25 {
-            let t = Instant::now();
-            std::hint::black_box(old());
-            a.push(t.elapsed().as_secs_f64() * 1000.0);
-            let t = Instant::now();
-            std::hint::black_box(new());
-            b.push(t.elapsed().as_secs_f64() * 1000.0);
-        }
-        let stat = |v: &mut Vec<f64>| {
-            v.sort_by(f64::total_cmp);
-            (v[0], v[v.len() / 2])
-        };
-        let (a, b) = (stat(&mut a), stat(&mut b));
-        println!("System32: {n} entries; read_dir+metadata min {:.2} ms median {:.2} ms; FindFirstFileExW large fetch min {:.2} ms median {:.2} ms", a.0, a.1, b.0, b.1);
-    }
 }

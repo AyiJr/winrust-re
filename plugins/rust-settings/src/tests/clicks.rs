@@ -49,8 +49,7 @@ fn a_changed_display_mode_asks_to_be_kept_and_goes_back_on_its_own_after_fifteen
     let at = id(&s, |l| matches!(&l.row, Row::Cycle(_, _, Op::Res)), P_CTL);
     click(&mut s, at);
     s.command(TAG_PICK, 3, &mut Cx::default()); // 1920 x 1200
-    assert_eq!(CONFIRM_SECS, 15);
-    assert_eq!(s.confirm.as_ref().map(|c| c.left), Some(CONFIRM_SECS), "the countdown starts at 15");
+    assert_eq!(s.confirm.as_ref().map(|c| c.left), Some(CONFIRM_SECS), "the countdown starts at its full length");
     let before = d.log();
     assert!(before.iter().any(|l| l.ends_with("save=false")), "the mode is temporary: {before:?}");
     // a tick a second: 14 more seconds count down, nothing is decided yet

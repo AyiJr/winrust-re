@@ -252,13 +252,4 @@ mod tests {
         assert_eq!(guid_of("{12345678-9ABC-DEF0-1234-56789ABCDEF0}"), Some(windows::core::GUID::from_u128(0x12345678_9abc_def0_1234_56789abcdef0)));
         assert_eq!(guid_of("junk"), None);
     }
-
-    #[test]
-    #[ignore] // prints this machine's adapters: cargo test -p rust-settings -- --ignored --nocapture
-    fn print_adapters() {
-        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().ok() };
-        for a in adapters() {
-            println!("{} | {} | {} | {:?}", a.name, a.status(), a.summary(), a.details());
-        }
-    }
 }
