@@ -220,15 +220,4 @@ mod tests {
             Hidden { entry: h, position: at }
         }
     }
-
-    #[test]
-    #[ignore = "puts a temp file in the real Recycle Bin: run with --ignored"]
-    fn commits_temp_file_to_recycle_bin() {
-        let dir = dir_with(&["recycle.png"], "bin");
-        let file = dir.join("recycle.png");
-        let mut folder = Folder::open(&file).unwrap();
-        Folder::commit(&folder.hide_current().unwrap()).unwrap();
-        assert!(!file.exists());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }

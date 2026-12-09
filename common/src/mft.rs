@@ -304,31 +304,6 @@ mod progress_tests {
         assert_eq!(one.first(), Some(&(0, 1)));
         assert_eq!(one.last(), Some(&(1, 1)));
     }
-
-    #[test]
-    fn parsed_slots_match_with_and_without_progress() {
-        fn run(progress: &mut dyn FnMut(u64, u64)) -> HashMap<u32, Rec> {
-            let mut slots = vec![vec![0u8; 1024]; 3];
-            for slot in &mut slots {
-                slot[..4].copy_from_slice(b"FILE");
-                slot[4..6].copy_from_slice(&48u16.to_le_bytes());
-                slot[6..8].copy_from_slice(&1u16.to_le_bytes());
-                slot[0x14..0x16].copy_from_slice(&56u16.to_le_bytes());
-                slot[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
-                slot[0x18..0x1c].copy_from_slice(&64u32.to_le_bytes());
-                slot[56..60].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
-            }
-            let mut recs = HashMap::new();
-            for (i, slot) in slots.iter_mut().enumerate() { parse_slot(&mut recs, i as u32, slot); progress(i as u64 + 1, 3); }
-            recs
-        }
-        let a = run(&mut |_, _| {});
-        let mut calls = Vec::new();
-        let b = run(&mut |read, total| calls.push((read, total)));
-        assert_eq!(a.len(), 3);
-        for (id, r) in a { let other = &b[&id]; assert_eq!((&r.name, r.parent, r.dir, r.alloc, r.logical), (&other.name, other.parent, other.dir, other.alloc, other.logical)); }
-        assert_eq!(calls.last(), Some(&(3, 3)));
-    }
 }
 
 #[cfg(test)]

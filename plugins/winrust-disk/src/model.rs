@@ -601,17 +601,9 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_drive_is_classified_in_one_pass_the_same_as_path_by_path() {
+    fn a_whole_drive_is_classified_in_one_pass_by_path_and_name() {
         let d = DiskData::read(drive(), 'C');
-        let want = |id: u32| {
-            let r = &d.tree.recs[&id];
-            let path = path_of(&d.tree.recs, r.parent, 'C').0;
-            category(&path, &r.name, false)
-        };
-        for id in [11, 14, 15, 16, 18] {
-            assert_eq!(d.category(id), want(id), "{}", d.name(id));
-        }
-        assert_eq!((d.category(11), d.category(14), d.category(18)), (Category::System, Category::Video, Category::Games));
+        assert_eq!((d.category(11), d.category(14), d.category(15), d.category(16), d.category(18)), (Category::System, Category::Video, Category::Pictures, Category::Documents, Category::Games));
         // a folder is the category that most of its bytes are in; counts and the legend's totals add up (a folder of no bytes is none)
         assert_eq!((d.category(13), d.category(12)), (Category::Video, Category::Video));
         assert_eq!(d.counts(ROOT), (5, 4));

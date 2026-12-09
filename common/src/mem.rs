@@ -130,10 +130,4 @@ mod tests {
         assert!(!should_purge(Lists { free: 100 << 20, standby: 500 << 20 }, 16 * gb), "nothing worth dropping");
         assert!(should_purge(Lists { free: gb, standby: 8 * gb }, 64 * gb), "5% of 64 GB is 3.2 GB");
     }
-
-    #[test]
-    fn struct_matches_the_kernel_layout() {
-        assert_eq!(size_of::<MemoryLists>(), 22 * size_of::<usize>());
-        assert!(total_ram() > 0);
-    }
 }

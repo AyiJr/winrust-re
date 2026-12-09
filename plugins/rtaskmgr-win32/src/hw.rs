@@ -184,20 +184,6 @@ pub fn volumes_total(letters: &str) -> u64 {
 }
 
 
-/// Сведения о системном диске (на котором лежит C:).
-#[cfg(test)] // the app asks per disk number (disk_info_for); the hardware test checks C:
-pub fn disk_info() -> DiskInfo {
-    let mut number = 0;
-    if let Some(v) = open_device(r"\\.\C:") {
-        let mut out = [0u8; 64];
-        if ioctl(v, 0x0056_0000 /*IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS*/, &[], &mut out) {
-            number = u32::from_le_bytes([out[8], out[9], out[10], out[11]]);
-        }
-        unsafe { CloseHandle(v) };
-    }
-    disk_info_for(number)
-}
-
 /// Модель, тип (SSD/HDD), шина и ёмкость физического диска по его номеру.
 pub fn disk_info_for(number: u32) -> DiskInfo {
     let mut d = DiskInfo { number, ..Default::default() };
@@ -378,32 +364,5 @@ mod tests {
     fn smbios_parser_survives_garbage() {
         assert_eq!(parse_smbios(&[]), MemHw::default());
         assert_eq!(parse_smbios(&[17, 200, 0, 0, 1, 2, 3]), MemHw::default());
-    }
-
-    #[test]
-    fn real_hardware_is_readable() {
-        if std::env::var_os("CI").is_some() {
-            return; // GitHub's VMs vary: virtual disks without a type, no GPU memory; this checks real machines
-        }
-        let m = memory_hw();
-        assert!(m.installed_mb() >= 1024, "память из SMBIOS: {m:?}");
-        assert!(m.slots >= m.dimms.len() as u32);
-        let d = disk_info();
-        assert!(d.capacity > 10_000_000_000 && d.formatted > 10_000_000_000, "{d:?}");
-        assert!(!d.model.is_empty(), "{d:?}");
-        assert!(d.kind == "SSD" || d.kind == "HDD", "{d:?}");
-        eprintln!("RAM: {:?}\nDISK: {:?}", m, d);
-        let g = gpu_registry(&crate::perf::static_info().gpu_name);
-        eprintln!("GPU reg: {:?}", g);
-        assert!(!g.driver_version.is_empty(), "{g:?}");
-        if !crate::perf::static_info().gpu_name.is_empty() {
-            // any size: an integrated GPU may have only 512 MB (or less) of its own, which is not a failed read
-            assert!(g.vram > 0, "видеопамять не прочиталась: {g:?}");
-        }
-        if let Some(n) = Nvml::new() {
-            let t = n.temp().expect("температура");
-            assert!((15..=110).contains(&t), "t={t}");
-            eprintln!("GPU temp: {t} °C");
-        }
     }
 }

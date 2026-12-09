@@ -365,19 +365,6 @@ mod tests {
         manifest(&root, 8, "Twice", 4, true); // another app with the same name stays a separate game
         assert_eq!(games_in(&root).len(), 5);
     }
-    /// `cargo test -p winrust-common --release --offline -- --ignored --nocapture steam_live`: read-only, prints this machine's Steam.
-    #[test]
-    #[ignore]
-    fn steam_live() {
-        let Some(root) = root() else { println!("steam: not installed"); return };
-        println!("root: {}", root.display());
-        for l in libraries(&root) { println!("library: {}", l.display()); }
-        let games = games_in(&root);
-        for g in &games {
-            println!("{:>8}  {}  | dir {} | icon {} | size {} | played {}", g.appid, g.name, g.dir.display(), g.icon.as_ref().map_or("-".into(), |p| p.display().to_string()), g.size, g.last_played);
-        }
-        println!("games: {}", games.len());
-    }
     #[test]
     fn the_games_program_is_found_when_the_games_are_read() {
         // read once here, where the library is read: the bar's own thread never walks a game's folder for it

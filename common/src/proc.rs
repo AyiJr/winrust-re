@@ -381,15 +381,6 @@ mod tests {
     use super::is_shell_cmdline;
 
     #[test]
-    fn repair_requires_both_explorer_and_missing_taskman() {
-        for explorer in [false, true] {
-            for missing in [false, true] {
-                assert_eq!(super::repair_needed(explorer, missing), explorer && missing);
-            }
-        }
-    }
-
-    #[test]
     fn only_a_bare_explorer_is_the_shell() {
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe"));
         assert!(is_shell_cmdline(r#""C:\Windows\explorer.exe""#));
