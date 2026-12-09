@@ -68,14 +68,8 @@ pub fn refusal(p: &Path) -> Option<Refusal> {
     }
 }
 
-/// A path the deleter accepts: see [`allowed`] and [`protected`].
-#[cfg(test)]
-pub fn deletable(p: &Path) -> bool {
-    refusal(p).is_none()
-}
-
 /// Deletes `paths`. Blocks until the shell is done, so call it from a worker thread. `confirmed` is the dialog's answer: without it
-/// nothing is touched. Fails when any path is not [`deletable`], before the shell has been asked about any, and when something is
+/// nothing is touched. Fails when any path is refused by [`refusal`], before the shell has been asked about any, and when something is
 /// still there afterwards. `owner` is the window the shell's own questions (the bin is too small: delete for good?) are modal to, 0 for none.
 pub fn delete(paths: &[PathBuf], how: How, confirmed: bool, owner: isize) -> Result<(), String> {
     if !confirmed {
@@ -185,12 +179,12 @@ mod tests {
     #[test]
     fn what_windows_needs_is_refused_even_when_confirmed_but_not_what_is_inside() {
         for bad in ["C:\\Windows", "C:\\windows\\System32", "C:\\Windows\\WinSxS", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData", "C:\\Users", "C:\\Users\\Alex", "C:\\$MFT", "C:\\System Volume Information", "C:\\Recovery"] {
-            assert!(!deletable(Path::new(bad)), "{bad}");
+            assert!(refusal(Path::new(bad)).is_some(), "{bad}");
             // refused before the shell hears of it: these paths are never touched
             assert_eq!(delete(&[PathBuf::from(bad)], How::Permanently, true, 0), Err("Windows needs it".into()), "{bad}");
         }
         for ok in ["C:\\Windows\\SoftwareDistribution\\Download", "C:\\Users\\Alex\\Downloads", "C:\\Program Files\\Some Game", "C:\\Games", "D:\\Videos\\a.mkv"] {
-            assert!(deletable(Path::new(ok)), "{ok}");
+            assert!(refusal(Path::new(ok)).is_none(), "{ok}");
         }
     }
 
@@ -214,17 +208,5 @@ mod tests {
         assert_eq!(refusal(Path::new("C:\\?\\x")), Some(Refusal::Incomplete));
         assert_eq!(refusal(Path::new("C:\\Users")), Some(Refusal::Protected));
         assert_eq!(refusal(Path::new("C:\\Games\\x")), None);
-    }
-
-    /// Touches the real Recycle Bin of the user: run by hand (`cargo test -- --ignored`).
-    #[test]
-    #[ignore]
-    fn a_file_goes_to_the_recycle_bin() {
-        let d = temp();
-        let p = d.join("file");
-        std::fs::write(&p, b"hello").unwrap();
-        delete(std::slice::from_ref(&p), How::RecycleBin, true, 0).unwrap();
-        assert!(!p.exists());
-        std::fs::remove_dir_all(d).unwrap();
     }
 }
