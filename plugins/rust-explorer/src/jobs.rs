@@ -306,7 +306,7 @@ const PAR_MAX: u64 = 64 << 20;
 
 pub fn zip(h: isize, from: Vec<PathBuf>, dest: PathBuf) -> bool {
     let what = tf!("Упаковка {}", "Packing {}", ja: "{} を圧縮中", pt: "Compactando {}", zh: "正在压缩 {}", dest.file_name().unwrap_or_default().to_string_lossy());
-    spawn(h, what, move |p| zip_now(&from, &dest, p).inspect_err(|_| _ = fs::remove_file(&dest)).or_else(|e| if p.cancelled() { Ok(()) } else { Err(e) }))
+    spawn(h, what, move |p| zip_now(&from, &dest, p).or_else(|e| if p.cancelled() { Ok(()) } else { Err(e) }))
 }
 
 /// Archive name of an entry: forward slashes, as ZIP wants.
@@ -314,7 +314,14 @@ fn zip_name(rel: &Path) -> String {
     rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
+/// Packs `from` into the archive `dest`. The archive is created first, with `create_new` (a name that got taken meanwhile moves on to
+/// "name (2).zip", nothing is truncated), and a failed or cancelled pack removes that file and only that one.
 fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
+    let (file, dest) = create_free_file(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    zip_into(from, &dest, file, p).inspect_err(|_| _ = fs::remove_file(&dest))
+}
+
+fn zip_into(from: &[PathBuf], dest: &Path, file: fs::File, p: &Progress) -> Result<(), String> {
     use crate::zipx::{self, Prepared, Writer};
     let mut entries = vec![];
     for src in from {
@@ -324,7 +331,6 @@ fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
     entries.retain(|e| e.0 != dest); // packing the folder the archive is written into
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
-    let file = fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let mut w = Writer::new(std::io::BufWriter::with_capacity(1 << 20, file));
     let err = |e: &dyn std::fmt::Display, path: &Path| format!("{}: {e}", path.display());
     for (src, rel, size) in &entries {
@@ -378,21 +384,24 @@ pub fn is_archive(p: &Path) -> bool {
 /// Unpacks each archive into a new folder named after it, next to it.
 pub fn extract(h: isize, archives: Vec<PathBuf>, dir: PathBuf) -> bool {
     let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", archives.iter().map(|a| a.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "));
-    spawn(h, what, move |p| {
-        p.total_files.store(archives.len() as u64, Relaxed);
-        for a in &archives {
-            let stem = a.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let out = free_name(&dir, &stem, true);
-            let r = extract_with(a, &out, p);
-            if r.is_err() && p.cancelled() {
-                let _ = fs::remove_dir_all(&out); // the folder is the one just made for this archive
-                return Ok(());
-            }
-            r.map_err(|e| format!("{}: {e}", a.display()))?;
-            p.files.fetch_add(1, Relaxed);
+    spawn(h, what, move |p| extract_now(&archives, &dir, p))
+}
+
+fn extract_now(archives: &[PathBuf], dir: &Path, p: &Progress) -> Result<(), String> {
+    p.total_files.store(archives.len() as u64, Relaxed);
+    for a in archives {
+        let stem = a.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        // the folder is made here, with create_dir (a name that got taken meanwhile moves on to "name (2)"), so a cancel below removes a folder this job made
+        let out = create_free_dir(&dir.join(&stem)).map_err(|e| format!("{}: {e}", a.display()))?;
+        let r = extract_with(a, &out, p);
+        if r.is_err() && p.cancelled() {
+            let _ = fs::remove_dir_all(&out);
+            return Ok(());
         }
-        Ok(())
-    })
+        r.map_err(|e| format!("{}: {e}", a.display()))?;
+        p.files.fetch_add(1, Relaxed);
+    }
+    Ok(())
 }
 
 /// Entry names that would land outside `out` are refused (zip-slip).
@@ -519,6 +528,33 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("dst").join(back).join("file.txt")).unwrap(), "deep hello");
         assert!(!d.join("src").exists(), "the source went away");
         assert_eq!((p.files.load(Relaxed), p.total_files.load(Relaxed)), (1, 1));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Review finding: the archive name chosen before the job ran may be taken by then; packing must not truncate that file, and a failed
+    /// pack must not delete it. The same for the folder an unpack makes and a cancelled unpack removes.
+    #[test]
+    fn a_pack_and_an_unpack_leave_a_name_that_got_taken_alone() {
+        let d = tmp("taken");
+        tree(&d);
+        fs::write(d.join("out.zip"), "theirs").unwrap();
+        // a pack that fails (the source is gone): its own half-made archive is removed, theirs stays
+        assert!(zip_now(&[d.join("missing")], &d.join("out.zip"), &Progress::new(String::new())).is_err());
+        assert_eq!(fs::read_to_string(d.join("out.zip")).unwrap(), "theirs");
+        assert!(!d.join("out (2).zip").exists(), "the failed pack's file is gone");
+        // a pack that works goes to the next name
+        zip_now(&[d.join("src")], &d.join("out.zip"), &Progress::new(String::new())).unwrap();
+        assert_eq!(fs::read_to_string(d.join("out.zip")).unwrap(), "theirs");
+        assert!(fs::metadata(d.join("out (2).zip")).unwrap().len() > 100);
+        // a cancelled unpack removes the folder it made, not the folder that took its name meanwhile
+        fs::copy(d.join("out (2).zip"), d.join("pack.zip")).unwrap();
+        fs::create_dir_all(d.join("pack")).unwrap();
+        fs::write(d.join("pack/keep.txt"), "theirs").unwrap();
+        let p = Progress::new(String::new());
+        p.cancel.store(true, Relaxed);
+        extract_now(&[d.join("pack.zip")], &d, &p).unwrap(); // a cancel is not an error
+        assert_eq!(fs::read_to_string(d.join("pack/keep.txt")).unwrap(), "theirs");
+        assert!(!d.join("pack (2)").exists(), "the folder it made is gone");
         let _ = fs::remove_dir_all(&d);
     }
 
