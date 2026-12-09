@@ -494,6 +494,8 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let data = if c.p.is_null() { &[][..] } else { std::slice::from_raw_parts(c.p as *const u16, c.cb as usize / 2) };
             return desks_wall::offered(&winrust_common::deskwall::offered_path(data)) as LRESULT;
         }
+        // WinRust Settings set the main background: the current desktop shows it
+        WM_COPYDATA if lp != 0 && (*(lp as *const Cds)).dw == winrust_common::deskwall::MAIN => return desks_wall::to_main() as LRESULT,
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {

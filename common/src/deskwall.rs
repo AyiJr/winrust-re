@@ -20,6 +20,9 @@ use windows_sys::Win32::{
 pub const MSG: &str = "WinRustDeskWallpaper";
 /// The `dwData` of the photo viewer's WM_COPYDATA to the bar ("WRDW"); the data is the picture's path in UTF-16.
 pub const OFFER: usize = 0x5752_4457;
+/// The `dwData` of WinRust Settings' WM_COPYDATA to the bar ("WRDM", no data): the user set the main background, so the current
+/// desktop shows it (a picture of its own would hide the change).
+pub const MAIN: usize = 0x5752_444d;
 
 use crate::wide;
 
@@ -110,6 +113,21 @@ pub fn offer_to_bar(path: &Path) -> bool {
             return false;
         }
         let cds = CopyData { dw: OFFER, cb: (data.len() * 2) as u32, p: data.as_ptr() };
+        let mut answer = 0usize;
+        let ok = SendMessageTimeoutW(bar, WM_COPYDATA, 0 as WPARAM, &cds as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut answer);
+        ok != 0 && answer == 1
+    }
+}
+
+/// Asks the bar to show the main background on the current desktop (WinRust Settings set a new one). True when the bar did.
+pub fn main_to_bar() -> bool {
+    // SAFETY: as in offer_to_bar; no data travels.
+    unsafe {
+        let bar = FindWindowW(wide("topbar").as_ptr(), std::ptr::null());
+        if bar.is_null() {
+            return false;
+        }
+        let cds = CopyData { dw: MAIN, cb: 0, p: std::ptr::null() };
         let mut answer = 0usize;
         let ok = SendMessageTimeoutW(bar, WM_COPYDATA, 0 as WPARAM, &cds as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut answer);
         ok != 0 && answer == 1

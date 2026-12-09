@@ -175,6 +175,36 @@ fn current_path() -> Option<String> {
     })
 }
 
+/// `%LOCALAPPDATA%\WinRust\wallpapers\picture.txt`: the user's own picture last set, so its tile stays after a preset is chosen.
+fn remembered_file() -> Option<PathBuf> {
+    Some(dir()?.join("picture.txt"))
+}
+
+/// The user's own picture last set, while it is still there (never a preset).
+fn remembered() -> Option<String> {
+    let p = std::fs::read_to_string(remembered_file()?).ok()?.lines().next()?.trim().to_string();
+    (!p.is_empty() && std::path::Path::new(&p).is_file() && preset_of(&p).is_none()).then_some(p)
+}
+
+/// Keeps `path` as the user's own picture (a preset is not kept).
+pub fn remember(path: &str) {
+    if path.is_empty() || preset_of(path).is_some() || remembered().as_deref() == Some(path) {
+        return;
+    }
+    if let Some(f) = remembered_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap_or(&f));
+        let _ = std::fs::write(f, format!("{path}\r\n"));
+    }
+}
+
+/// The picture tile: the user's own picture that is the wallpaper now (on), else the one last set (off, a click sets it again).
+fn picture_tile(cur: Option<&str>) -> Option<(String, bool)> {
+    match cur {
+        Some(p) if preset_of(p).is_none() => Some((p.to_string(), true)),
+        _ => remembered().map(|p| (p, false)),
+    }
+}
+
 /// Which preset the file at `path` is.
 fn preset_of(path: &str) -> Option<usize> {
     PRESETS.iter().position(|(id, ..)| preset_file(id).is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(path)))
@@ -206,17 +236,21 @@ pub fn walls() -> Vec<Wall> {
     let cur = current_path();
     let on_preset = cur.as_deref().and_then(preset_of);
     let mut v = Vec::new();
-    if let (Some(p), None) = (&cur, on_preset) {
-        let pic = cache().lock().ok().and_then(|c| c.get(&stamp(p)).cloned().flatten());
-        v.push(Wall { label: p.rsplit('\\').next().unwrap_or_default().into(), fill: Fill::Solid(0x22232a), on: true, pic });
+    if let Some((p, on)) = picture_tile(cur.as_deref()) {
+        let pic = cache().lock().ok().and_then(|c| c.get(&stamp(&p)).cloned().flatten());
+        v.push(Wall { label: p.rsplit('\\').next().unwrap_or_default().into(), fill: Fill::Solid(0x22232a), on, pic });
     }
     v.extend(PRESETS.iter().enumerate().map(|(i, (_, name, stops))| Wall { label: (*name).into(), fill: fill_of(stops), on: on_preset == Some(i), pic: None }));
     v
 }
 
-/// Decodes the thumbnail of the current wallpaper off the window's thread; `done` says it is there.
+/// Decodes the thumbnail of the picture tile off the window's thread; `done` says it is there. The user's own picture that is the
+/// wallpaper now is remembered, so its tile stays after a preset is chosen.
 pub fn prepare(done: Ping) {
-    let Some(p) = current_path().filter(|p| preset_of(p).is_none()) else { return };
+    let Some((p, on)) = picture_tile(current_path().as_deref()) else { return };
+    if on {
+        remember(&p);
+    }
     let key = stamp(&p);
     if cache().lock().is_ok_and(|c| c.contains_key(&key)) {
         return;
@@ -231,10 +265,43 @@ pub fn prepare(done: Ping) {
     });
 }
 
-/// Picks tile `k` of `walls()`: a preset is drawn (once) and set; the picture itself is already the wallpaper.
+/// Sets `file` as the wallpaper ("fill") and has the bar's current desktop show it. False when Windows refused it.
+fn set_wallpaper(file: &str) -> bool {
+    // "fill": the picture covers the display; what the desktop was set to before (centred, tiled) would show a frame
+    sys::set_hkcu_string(DESKTOP, "WallpaperStyle", "10");
+    sys::set_hkcu_string(DESKTOP, "TileWallpaper", "0");
+    let mut path = wide(file);
+    // SAFETY: the same call the picker makes; the desktop reads the new file on SPIF_SENDCHANGE.
+    let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, path.as_mut_ptr().cast(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) } != 0;
+    if ok {
+        winrust_common::deskwall::main_to_bar(); // a desktop of the bar's with a picture of its own would hide the change
+    }
+    ok
+}
+
+/// Picks tile `k` of `walls()`: a preset is drawn (once) and set; the user's own picture is set again (it is kept when a preset
+/// replaces it).
 pub fn select(k: usize, done: Note) {
-    let cur_is_picture = current_path().is_some_and(|p| preset_of(&p).is_none());
-    let Some(i) = k.checked_sub(usize::from(cur_is_picture)).filter(|&i| i < PRESETS.len()) else { return };
+    let cur = current_path();
+    let tile = picture_tile(cur.as_deref());
+    if let Some((p, on)) = &tile {
+        if *on {
+            remember(p);
+        }
+        if k == 0 {
+            let (p, on) = (p.clone(), *on);
+            std::thread::spawn(move || {
+                let name = p.rsplit('\\').next().unwrap_or_default().to_string();
+                let ok = on || set_wallpaper(&p);
+                if on {
+                    winrust_common::deskwall::main_to_bar();
+                }
+                done(if ok { tf!("Фон: {}", "Background: {}", name) } else { t!("Windows не приняла картинку", "Windows did not take the picture").into() });
+            });
+            return;
+        }
+    }
+    let Some(i) = k.checked_sub(usize::from(tile.is_some())).filter(|&i| i < PRESETS.len()) else { return };
     std::thread::spawn(move || {
         let (id, name, stops) = PRESETS[i];
         let Some(file) = preset_file(id) else { return done(t!("Не удалось сохранить картинку", "Could not save the picture").into()) };
@@ -246,12 +313,7 @@ pub fn select(k: usize, done: Note) {
                 return done(t!("Не удалось сохранить картинку", "Could not save the picture").into());
             }
         }
-        // "fill": the picture covers the display; what the desktop was set to before (centred, tiled) would show a frame
-        sys::set_hkcu_string(DESKTOP, "WallpaperStyle", "10");
-        sys::set_hkcu_string(DESKTOP, "TileWallpaper", "0");
-        let mut path = wide(&file.to_string_lossy());
-        // SAFETY: the same call the picker makes; the desktop reads the new file on SPIF_SENDCHANGE.
-        let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, path.as_mut_ptr().cast(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) } != 0;
+        let ok = set_wallpaper(&file.to_string_lossy());
         done(if ok { tf!("Фон: {}", "Background: {}", name) } else { t!("Windows не приняла картинку", "Windows did not take the picture").into() });
     });
 }

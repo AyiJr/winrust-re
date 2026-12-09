@@ -230,6 +230,16 @@ pub(crate) unsafe fn offered(path: &Path) -> bool {
     set(id, Some(path))
 }
 
+/// WinRust Settings set the main background (`winrust_common::deskwall::main_to_bar`): the current desktop drops a picture of its own,
+/// so the change is seen where the user is.
+pub(crate) unsafe fn to_main() -> bool {
+    if !vdesk::own() {
+        return false;
+    }
+    let (id, own) = desks_win::with(|m| (m.cur_id(), !m.desks[m.cur].wallpaper.is_empty()));
+    !own || set(id, None)
+}
+
 /// The bar starts with its own desktops in use: the current desktop's picture, and the conversions still to do.
 pub(crate) unsafe fn start() {
     if vdesk::own() {

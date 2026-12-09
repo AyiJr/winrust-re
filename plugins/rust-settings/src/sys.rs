@@ -95,5 +95,11 @@ pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
     }
     // SPI_SETDESKWALLPAPER writes the registry value and tells the desktop (rust-explorer follows it like explorer)
     let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, file.as_mut_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
-    if ok != 0 { Ok(()) } else { Err(()) }
+    if ok == 0 {
+        return Err(());
+    }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    crate::wall::remember(&String::from_utf16_lossy(&file[..n]));
+    winrust_common::deskwall::main_to_bar(); // a desktop of the bar's with a picture of its own would hide it
+    Ok(())
 }
