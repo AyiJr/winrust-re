@@ -62,6 +62,7 @@ pub const ID_IDENTIFY: Id = 510;
 pub const ID_HERO: Id = 511;
 pub const ID_GACT: Id = 520; // + the group
 pub const ID_WALL: Id = 540; // + the picture; the last one is "Choose..."
+pub const ID_MENU_TAB: Id = 640; // + what the Right-click menu page's picture is of (File, Folder, Background, Drive)
 pub const ID_ROW: Id = 1000; // + 32 per line, + the part
 pub const ID_HIT: Id = 100_000; // + the hit of a search
 
@@ -219,6 +220,10 @@ pub struct Settings {
     pub wall_pics: Vec<(usize, winrust_ui::gfx::Picture)>,
     /// The size of the window, DIPs (the picture of the arrangement is mapped from it).
     pub win: (f32, f32),
+    /// The Right-click menu page: a switch was flipped since the page was opened ("Saved. ..." under the description).
+    pub menu_dirty: bool,
+    /// The extension that was just shown again, and when: its line of the picture is lit for a moment.
+    pub menu_new: Option<(String, u64)>,
 }
 
 const REFRESH_MS: u64 = 4000;
@@ -282,6 +287,8 @@ impl Settings {
             wu_chip: None,
             wall_pics: Vec::new(),
             win: (1000.0, 720.0),
+            menu_dirty: false,
+            menu_new: None,
         };
         s.read_page();
         s
@@ -289,7 +296,7 @@ impl Settings {
 
     /// Starts with `q` in the Apps (or Default apps) page's own search box, as when it was typed there.
     pub fn search_apps(&mut self, q: &str) {
-        if q.trim().is_empty() || ![crate::APPS_PAGE, crate::DEFAULTS_PAGE].contains(&self.page) {
+        if q.trim().is_empty() || ![crate::APPS_PAGE, crate::MENU_PAGE, crate::DEFAULTS_PAGE].contains(&self.page) {
             return;
         }
         self.aq.set_text(q);
@@ -319,7 +326,8 @@ impl Settings {
         }
         (self.open, self.armed, self.field_err) = (None, None, String::new());
         if i != self.page {
-            // the page's own search box starts empty (the Apps and Default apps pages share it)
+            // the page's own search box starts empty (the Apps, Right-click menu and Default apps pages share it)
+            (self.menu_dirty, self.menu_new) = (false, None);
             self.aq.set_text("");
             crate::set_app_query("");
             more::set_ext_query("");
@@ -814,6 +822,16 @@ impl Settings {
             }
             GAct::WuOpt => crate::wupage::flip_optional(),
             GAct::WuHist => crate::wupage::flip_history(),
+            GAct::MenuShowAll => {
+                let n = crate::menupage::show_all();
+                (self.menu_dirty, self.menu_new) = (true, None);
+                let m = if n == 1 {
+                    t!("Расширение снова в меню", "1 extension is back in the menu", ja: "1 個の拡張機能がメニューに戻りました", pt: "1 extensão voltou ao menu", zh: "1 个扩展已回到菜单").to_string()
+                } else {
+                    tf!("Снова в меню: {}", "{} extensions are back in the menu", ja: "{} 個の拡張機能がメニューに戻りました", pt: "{} extensões voltaram ao menu", zh: "{} 个扩展已回到菜单", n)
+                };
+                self.say(m, cx);
+            }
             GAct::Cmd(c) => self.run_cmd("", "", c, cx),
             GAct::Copy => {
                 // every fact of the page: the name (its line holds the button), the values, the build
@@ -874,6 +892,7 @@ impl Settings {
             Hidden,
             WuToggle(String, bool),
             WuKb(String),
+            Ext(String, bool, crate::menu::Lock),
         }
         let seg = (P_SEG..P_SEG + 8).contains(&part);
         let act = match (&line.row, part) {
@@ -898,6 +917,7 @@ impl Settings {
             (Row::Item(_, _, Cmd::Rename), P_ACT) => Do::RenameSave,
             (Row::Item(_, _, Cmd::Rename), p) if p == P_ACT + 1 => Do::RenameCancel,
             (Row::Item(_, _, cmd), P_CTL) if !line.busy && !(matches!(cmd, Cmd::BtPair(_)) && self.pair.is_some()) => Do::Cmd(cmd.clone()),
+            (Row::Ext(_, id, lock), P_BODY | P_CTL) => Do::Ext(id.clone(), line.on == Some(true), *lock),
             (Row::Adapter(a, _), P_BODY) => Do::Adapter(a.name.clone()),
             (Row::Wifi(..), P_BODY) => Do::Toggle,
             (Row::Wifi(n, _), P_ACT) if n.connected => Do::Disconnect(n.iface),
@@ -947,6 +967,17 @@ impl Settings {
             Do::Hidden => self.connect_hidden(cx),
             Do::WuToggle(id, on) => {
                 crate::wupage::toggle(&id, on);
+                self.read_page();
+            }
+            Do::Ext(id, on, lock) => {
+                if lock != crate::menu::Lock::Free {
+                    self.say(crate::menupage::lock_text(lock), cx);
+                } else if os().menu_set(&id, !on) {
+                    self.menu_dirty = true;
+                    self.menu_new = (!on).then(|| (id, anim::now_ms()));
+                } else {
+                    self.say(denied(), cx);
+                }
                 self.read_page();
             }
             Do::WuKb(kb) => os().open_link(&format!("https://support.microsoft.com/help/{}", kb.trim_start_matches("KB"))),
@@ -1088,6 +1119,9 @@ pub fn page_sig(pg: &Page) -> String {
             }
             crate::Extra::Walls(w) => {
                 let _ = write!(s, "|{}", w.iter().map(|w| format!("{}{}", w.label, w.on)).collect::<String>());
+            }
+            crate::Extra::Menu(m) => {
+                let _ = write!(s, "|{}{:?}{}", m.title, m.tab, m.items.iter().map(|i| format!("{}{}", i.label, i.on)).collect::<String>());
             }
             _ => {}
         }

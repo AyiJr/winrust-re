@@ -1,5 +1,5 @@
 //! Everything the window reads from or does to the system, behind one trait. The window only ever talks to [`os()`]: the real one
-//! ([`Live`], thin calls into display.rs, audio.rs, bt.rs, power.rs, sys.rs, wu.rs, net.rs, ext.rs and wifi.rs) or the demo one
+//! ([`Live`], thin calls into display.rs, audio.rs, bt.rs, power.rs, sys.rs, wu.rs, net.rs, ext.rs, menu.rs and wifi.rs) or the demo one
 //! (`demo::Demo`: the mockup's data, changes kept in memory, every call written to a log). `--render`, `--bench`, `--selftest` and the
 //! tests run on the demo one, so none of them can change a setting or read anything of the machine.
 //!
@@ -7,7 +7,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crate::{
-    audio, bt, display, ext,
+    audio, bt, display, ext, menu,
     more::{Assoc, Cap, Consent, DefApp, DefKind, Flag, Gauge, Layout, NotifyApp, Opt, Security},
     net, power, sys, sysx, wifi, wu,
 };
@@ -155,6 +155,12 @@ pub trait Os {
     fn restart_apps(&self) -> Vec<String>;
     /// Opens an address (a web page, a shell location, an ms-settings: page) the way the shell does.
     fn open_link(&self, target: &str);
+
+    // ---- the right-click menu
+    /// The extensions programs have added to the right-click menu; None while they are still being read.
+    fn menu_exts(&self) -> Option<Vec<menu::Entry>>;
+    /// Shows (true) or hides an extension for this user; false when nothing was changed (it is not ours to change).
+    fn menu_set(&self, clsid: &str, on: bool) -> bool;
 
     // ---- personalization, about
     fn night_kelvin(&self) -> u32;
@@ -517,6 +523,13 @@ impl Os for Live {
     }
     fn wu_install(&self, ids: Vec<String>, done: Ping) {
         wu::install(ids, done);
+    }
+
+    fn menu_exts(&self) -> Option<Vec<menu::Entry>> {
+        Some(menu::entries())
+    }
+    fn menu_set(&self, clsid: &str, on: bool) -> bool {
+        menu::set(clsid, on)
     }
 
     fn night_kelvin(&self) -> u32 {

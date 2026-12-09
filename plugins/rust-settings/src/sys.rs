@@ -18,6 +18,11 @@ pub fn string(root: HKEY, key: &str, name: &str) -> Option<String> {
     (rc == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..(n as usize / 2).saturating_sub(1)]))
 }
 
+/// Whether `root\key` has a value `name`, of any type.
+pub fn has_value(root: HKEY, key: &str, name: &str) -> bool {
+    unsafe { RegGetValueW(root, wide(key).as_ptr(), wide(name).as_ptr(), RRF_RT_ANY, null_mut(), null_mut(), null_mut()) == ERROR_SUCCESS }
+}
+
 /// Writes a REG_DWORD under HKCU (the key is created when missing).
 pub fn set_hkcu_dword(key: &str, name: &str, v: u32) -> bool {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), REG_DWORD, &v as *const u32 as _, 4) == ERROR_SUCCESS }

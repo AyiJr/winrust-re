@@ -82,7 +82,19 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
     // what the night-light switch left for the user: its autostart value and its setting
     let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WinRustNightLight", "/f"]);
     let _ = run("reg", &["delete", r"HKCU\Software\WinRust\NightLight", "/f"]);
+    // what the Right-click menu page hid (values with the data "WinRust") comes back; the user's own blocks stay
+    const BLOCKED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
+    if let Ok(list) = out("reg", &["query", BLOCKED]) {
+        for id in blocked_by_us(&list) {
+            let _ = run("reg", &["delete", BLOCKED, "/v", id, "/f"]);
+        }
+    }
     removed
+}
+
+/// The CLSIDs of `reg query`'s list of the Blocked values whose data is exactly "WinRust": the ones WinRust Settings wrote.
+fn blocked_by_us(list: &str) -> Vec<&str> {
+    list.lines().filter_map(|l| l.trim().strip_suffix("WinRust")?.trim_end().strip_suffix("REG_SZ")).map(str::trim).filter(|id| id.len() == 38 && id.starts_with('{') && id.ends_with('}')).collect()
 }
 
 pub(crate) const TERM_EXE: &str = winrust_common::terminal::OLD_EXE;
@@ -196,4 +208,21 @@ pub(crate) fn pu_install() -> Result<(), String> {
 
 pub(crate) fn pu_uninstall() -> Result<(), String> {
     tool_remove("purge.exe", &pu_dir(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_blocks_winrust_wrote_are_taken_back() {
+        let list = concat!(
+            "\r\n",
+            r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked",
+            "\r\n",
+            "    {23170F69-40C1-278A-1000-000100020000}    REG_SZ    WinRust\r\n",
+            "    {B41DB860-64E4-11D2-9906-E49FADC173CA}    REG_SZ    \r\n",
+            "    {09A47860-11B0-4DA5-AFA5-26D86198A780}    REG_SZ    NotWinRust\r\n",
+            "    WinRust    REG_SZ    WinRust\r\n",
+        );
+        assert_eq!(super::blocked_by_us(list), ["{23170F69-40C1-278A-1000-000100020000}"]);
+    }
 }

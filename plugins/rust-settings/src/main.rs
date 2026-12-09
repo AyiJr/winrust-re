@@ -3,7 +3,8 @@
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan, drives, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget; VPN; proxy), Bluetooth (radio,
-// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Notifications (the master switch, Do not disturb, how long a
+// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Right-click menu (the extensions programs add to it: a
+// switch hides one for this user), Notifications (the master switch, Do not disturb, how long a
 // pop-up stays, a sound, how each app notifies), Windows Update (check, install), Personalization, Privacy & security (who uses the camera,
 // microphone and location, what Windows Security says, a quick scan, what each app may use), Keyboard & mouse (layouts, the key that switches
 // them, key repeat, pointer speed and precision, the main button, the wheel), Date & time (12/24 hours, date format, first day of the week,
@@ -15,6 +16,7 @@
 // Safety: only documented Win32/WinRT calls (the one undocumented piece is the default-device switch of the sound panel, see audio.rs);
 // written are the HKCU values in `pages()`, the proxy values, the display mode and layout, the audio volume/mute/default device,
 // Wi-Fi profiles through the WLAN API (a password typed here goes only into the profile Windows stores), the night-light setting; for the
+// Right-click menu page: values of `HKCU\...\Shell Extensions\Blocked` with the data "WinRust" (menu.rs); for the
 // new pages (sysx.rs): the notification and consent-store values of `HKCU`, the keyboard, mouse and international values, the bar's own
 // dnd.txt, and with administrator rights the time service's type and the PC-wide permission; `tzutil /s`, `w32tm /resync` and Defender's
 // `MpCmdRun -Scan -ScanType 1` are started with fixed arguments;
@@ -39,6 +41,8 @@ mod draw;
 mod ext;
 mod identify;
 mod look;
+mod menu;
+mod menupage;
 mod more;
 mod net;
 mod os;
@@ -85,13 +89,15 @@ pub enum Row {
     Gauge(String, more::Gauge),
     /// A switch of a yes/no that is not one DWORD of `HKCU` (Do not disturb, a permission, pointer precision); a click flips it.
     Flag(String, more::Flag),
+    /// An extension of the right-click menu (its name, its CLSID, who decides): a click on the line or its switch hides or shows it.
+    Ext(String, String, menu::Lock),
 }
 
 impl Row {
     #[must_use]
     pub fn label(&self) -> &str {
         match self {
-            Row::Toggle { label, .. } | Row::Info(label, _) | Row::Cycle(label, ..) | Row::Slider(label, _) | Row::Item(label, ..) | Row::Switch(label, ..) | Row::Gauge(label, _) | Row::Flag(label, _) => label,
+            Row::Toggle { label, .. } | Row::Info(label, _) | Row::Cycle(label, ..) | Row::Slider(label, _) | Row::Item(label, ..) | Row::Switch(label, ..) | Row::Gauge(label, _) | Row::Flag(label, _) | Row::Ext(label, ..) => label,
             Row::Upd(u) => &u.upd.title,
             Row::Adapter(a, _) => &a.name,
             Row::Wifi(n, _) => &n.ssid,
@@ -281,7 +287,7 @@ impl Line {
             Row::Toggle { key, name, on_when, default, .. } => l.on = Some(is_on(os().reg_dword(key, name), *on_when, *default)),
             Row::Slider(_, src) => l.vol = os().audio_volume(*src),
             Row::Item(_, value, _) | Row::Info(_, value) => l.val = value.clone(),
-            Row::Adapter(..) | Row::Wifi(..) => {}
+            Row::Adapter(..) | Row::Wifi(..) | Row::Ext(..) => {}
         }
         l
     }
@@ -344,6 +350,8 @@ pub enum Extra {
     Search(String),
     /// The Windows Update page's status card.
     WuCard(Box<wupage::WuCard>),
+    /// The Right-click menu page's card: what the page says and the picture of a menu.
+    Menu(Box<menupage::MenuCard>),
 }
 
 /// A big status card (the Network page).
@@ -405,6 +413,8 @@ pub enum GAct {
     WuSel(bool),
     WuOpt,
     WuHist,
+    /// The Right-click menu page: every extension hidden there shows again.
+    MenuShowAll,
 }
 
 pub struct Group {
@@ -481,13 +491,14 @@ pub fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 14] = [
+const PAGE_KEYS: [&[&str]; 15] = [
     &["display"],
     &["sound"],
     &["power", "battery", "storage"],
     &["network", "wifi", "ethernet"],
     &["bluetooth", "airplane"],
     &["apps"],
+    &["contextmenu", "rightclick", "right-click"],
     &["defaultapps"],
     &["notification"],
     &["personal", "color", "theme"],
@@ -806,14 +817,15 @@ fn pac_text() -> String {
 pub const NET_PAGE: usize = 3;
 pub const BT_PAGE: usize = 4;
 pub const APPS_PAGE: usize = 5;
-pub const DEFAULTS_PAGE: usize = 6;
-pub const NOTIFY_PAGE: usize = 7;
-pub const PERSONAL_PAGE: usize = 8;
-pub const PRIVACY_PAGE: usize = 9;
-pub const KEYBOARD_PAGE: usize = 10;
-pub const TIME_PAGE: usize = 11;
-pub const WU_PAGE: usize = 12;
-pub const ABOUT_PAGE: usize = 13;
+pub const MENU_PAGE: usize = 6;
+pub const DEFAULTS_PAGE: usize = 7;
+pub const NOTIFY_PAGE: usize = 8;
+pub const PERSONAL_PAGE: usize = 9;
+pub const PRIVACY_PAGE: usize = 10;
+pub const KEYBOARD_PAGE: usize = 11;
+pub const TIME_PAGE: usize = 12;
+pub const WU_PAGE: usize = 13;
+pub const ABOUT_PAGE: usize = 14;
 pub const POWER_PAGE: usize = 2;
 
 /// The titles of the pages, in the order of the sidebar.
@@ -826,6 +838,7 @@ pub fn page_title(i: usize) -> String {
         3 => t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络"),
         4 => "Bluetooth",
         5 => t!("Приложения", "Apps", ja: "アプリ", pt: "Apps", zh: "应用"),
+        MENU_PAGE => t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单"),
         DEFAULTS_PAGE => t!("Приложения по умолчанию", "Default apps", ja: "既定のアプリ", pt: "Apps padrão", zh: "默认应用"),
         NOTIFY_PAGE => t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知"),
         PERSONAL_PAGE => t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"),
@@ -846,7 +859,7 @@ pub fn page(i: usize) -> Page {
     page_with(i, &APP_QUERY.with_borrow(Clone::clone))
 }
 
-/// Page `i` with `apps` in the Apps page's own search box.
+/// Page `i` with `apps` in the page's own search box (the Apps and the Right-click menu pages have one).
 fn page_with(i: usize, apps: &str) -> Page {
     let groups = match i {
         0 => display_rows(),
@@ -855,6 +868,7 @@ fn page_with(i: usize, apps: &str) -> Page {
         NET_PAGE => network_rows(),
         BT_PAGE => bt_rows(),
         APPS_PAGE => apps_rows(apps),
+        MENU_PAGE => menupage::menu_rows(apps),
         DEFAULTS_PAGE => more::defaults_rows(),
         NOTIFY_PAGE => more::notify_rows(),
         PERSONAL_PAGE => personal_rows(),

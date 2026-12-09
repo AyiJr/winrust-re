@@ -17,7 +17,7 @@ use crate::{
     Box4, Cmd, Drive, Extra, Fill, Hero, Hue, Line, Op, Row, Tile, Tone, WU_PAGE, is_seg, wupage,
     pair::{self, Fail, Left, Stage},
     app::{
-        Fid, ID_FIRST_SELECT, ID_ARR, ID_BACK, ID_DLG_KEEP, ID_DLG_REVERT, ID_DLG_SCRIM, ID_GACT, ID_HERO, ID_HIT, ID_IDENTIFY, ID_NAV, ID_PAIR_DLG, ID_PAIR_PIN, ID_PAIR_PRI, ID_PAIR_SCRIM, ID_PAIR_SEC, ID_PROFILE, ID_SCROLL, ID_SEARCH, ID_WALL, ID_AQ, ID_RD_NO, ID_RD_OK, ID_RD_SCRIM, P_ACT, P_BODY, P_CTL, P_FIELD, P_MUTE, P_SEG, Settings, row_id,
+        Fid, ID_FIRST_SELECT, ID_ARR, ID_BACK, ID_DLG_KEEP, ID_DLG_REVERT, ID_DLG_SCRIM, ID_GACT, ID_HERO, ID_HIT, ID_IDENTIFY, ID_MENU_TAB, ID_NAV, ID_PAIR_DLG, ID_PAIR_PIN, ID_PAIR_PRI, ID_PAIR_SCRIM, ID_PAIR_SEC, ID_PROFILE, ID_SCROLL, ID_SEARCH, ID_WALL, ID_AQ, ID_RD_NO, ID_RD_OK, ID_RD_SCRIM, P_ACT, P_BODY, P_CTL, P_FIELD, P_MUTE, P_SEG, Settings, row_id,
         style_search,
     },
     look::{self, AMBER, CARD, GREEN, RED, SIDE, T1, T2, T3, T4, WIN, acc, acc_at, ink},
@@ -25,9 +25,11 @@ use crate::{
     PAGES,
 };
 
+mod menu; // the Right-click menu page's card
 mod pairing; // the Bluetooth pairing dialog, and the device's row while it runs
 mod parts; // rich text, tiles, the hero card, the battery, the drives, the wallpapers, the radar
 mod wu; // the Windows Update card, the rows of updates, the "Restart now?" dialog
+use menu::menu_card_height;
 use parts::*;
 use wu::*;
 #[cfg(test)]
@@ -133,8 +135,8 @@ pub struct Lay {
     pub h: f32,
 }
 
-/// The height of the extra of a group.
-fn extra_height(e: &Extra) -> f32 {
+/// The height of the extra of a group, in a column `vw` wide.
+fn extra_height(e: &Extra, vw: f32) -> f32 {
     match e {
         Extra::None => 0.0,
         Extra::Arrange => 228.0,
@@ -144,6 +146,7 @@ fn extra_height(e: &Extra) -> f32 {
         Extra::Walls(_) => 88.0,
         Extra::Search(_) => 52.0,
         Extra::WuCard(w) => wu_card_height(w),
+        Extra::Menu(m) => menu_card_height(m, vw),
     }
 }
 
@@ -248,16 +251,17 @@ impl Settings {
     fn layout(&self) -> Lay {
         let mut y = 4.0; // the scroll area's padding
         let mut groups = Vec::new();
+        let vw = VIEW_W.min((self.win.0 - SIDE_W - 64.0 - BAR_W).max(0.0)); // the column, as `paint_content` places it beside a scrollbar
         for (gi, g) in self.pg.groups.iter().enumerate() {
             let head = !g.title.is_empty() || g.act.is_some();
             let top = y;
             let mut at = if head { 22.0 + 8.0 } else { 0.0 };
             let card_y = top + at;
-            let extra_h = extra_height(&g.extra);
+            let extra_h = extra_height(&g.extra, vw);
             let mut rows = Vec::new();
             let mut cy = extra_h;
             for (ri, l) in g.rows.iter().enumerate() {
-                let first = ri == 0 && extra_h == 0.0;
+                let first = ri == 0 && (extra_h == 0.0 || matches!(g.extra, Extra::Search(_))); // no hairline under a search box
                 let sep = if first { 0.0 } else { 1.0 };
                 let flat_exp = self.expansion(l);
                 let h = row_height(l);
@@ -364,7 +368,7 @@ impl Settings {
         let searching = !self.q.text.trim().is_empty();
         let wu_count = self.wu_badge;
         for i in 0..PAGES {
-            let y = 122.0 + 36.0 * i as f32 + 10.0 * [5, 10, 12].iter().filter(|&&g| i >= g).count() as f32;
+            let y = 122.0 + 36.0 * i as f32 + 10.0 * [5, 11, 13].iter().filter(|&&g| i >= g).count() as f32;
             let r = Rect::new(10.0, y, 215.0, 34.0);
             let cur = !searching && i == self.page;
             let hot = f.focusable(ID_NAV + i as Id, r);
@@ -510,6 +514,10 @@ impl Settings {
                         let count = count.clone();
                         me.paint_app_search(c, f, ex, &count);
                     }
+                    Extra::Menu(m) => {
+                        let m = m.clone();
+                        me.paint_menu_card(c, f, ex, &m);
+                    }
                 }
                 for ri in 0..me.pg.groups[gi].rows.len() {
                     me.paint_line(c, f, view, gi, ri, card, lay);
@@ -549,11 +557,11 @@ impl Settings {
         let g = &self.pg.groups[gi];
         let l = &g.rows[ri];
         let r = Rect::new(card.x, y, card.w, rl.h);
-        let first = ri == 0 && lay.groups[gi].extra_h == 0.0;
+        let first = ri == 0 && (lay.groups[gi].extra_h == 0.0 || matches!(g.extra, Extra::Search(_)));
         if !first {
             c.fill(Rect::new(card.x, y - 1.0, card.w, 1.0), 0.0, ink(0.06));
         }
-        let clickable = matches!(l.row, Row::Wifi(..) | Row::Adapter(..)) || matches!(l.row, Row::Cycle(_, _, Op::Hidden)) || matches!(l.row, Row::Item(_, _, Cmd::BtUnpair(_) | Cmd::NotifyApp(_) | Cmd::PrivGo(_) | Cmd::OpenSecurity | Cmd::WuUninstall | Cmd::WuAdvanced));
+        let clickable = matches!(l.row, Row::Wifi(..) | Row::Adapter(..) | Row::Ext(..)) || matches!(l.row, Row::Cycle(_, _, Op::Hidden)) || matches!(l.row, Row::Item(_, _, Cmd::BtUnpair(_) | Cmd::NotifyApp(_) | Cmd::PrivGo(_) | Cmd::OpenSecurity | Cmd::WuUninstall | Cmd::WuAdvanced));
         let mut hover = 0.0;
         if clickable {
             let hot = f.item(row_id(flat, P_BODY), r);
@@ -624,8 +632,10 @@ impl Settings {
         c.text_fit(&label, Rect::new(lx, top, fit, 16.0), font, ink_label, Align::Start);
         if let (Some(b), Some((_, tone))) = (badge, &l.badge) {
             let br = Rect::new(lx + fit + 8.0, top - 1.0, badge_w, 18.0);
-            c.fill(br, 5.0, tone_ink(*tone).alpha(0.16));
-            c.text(&b, br, Font::new(11.0, 500), tone_ink(*tone), Align::Center);
+            // the Right-click menu page's badges are the mockup's quiet ones: `rgba(var(--ink),.08)` and `--t2`
+            let (bg, fg) = if matches!(l.row, Row::Ext(..)) { (ink(0.08), T2) } else { (tone_ink(*tone).alpha(0.16), tone_ink(*tone)) };
+            c.fill(br, 5.0, bg);
+            c.text(&b, br, Font::new(11.0, 500), fg, Align::Center);
         }
         if has_sub {
             let tone = self.sub_tone(l);
@@ -672,6 +682,12 @@ impl Settings {
         match &l.row {
             Row::Upd(_) => {}
             Row::Toggle { .. } | Row::Switch(..) | Row::Flag(..) => v.push(RItem::Switch(l.on, l.dis)),
+            Row::Ext(..) => {
+                if !l.val.is_empty() {
+                    v.push(RItem::Val(l.val.clone()));
+                }
+                v.push(RItem::Switch(l.on, l.dis));
+            }
             Row::Gauge(..) => v.push(RItem::Slider { w: 260.0, v: l.vol, mute: None }),
             Row::Cycle(_, _, Op::Try) => {}
             Row::Cycle(_, _, Op::Accent) => v.push(RItem::Swatches(l.opts.len(), l.cur.unwrap_or(usize::MAX))),
@@ -1026,7 +1042,7 @@ impl Settings {
         }
         let st = winrust_ui::widgets::field::FieldStyle { font: BODY, icon: Some(look::SEARCH), clear: false, bare: true, radius: 10.0, pad: 0.0 };
         let fr = Rect::new(b.x + 12.0, b.y, (right - b.x - 12.0).max(40.0), b.h);
-        field_with(c, f, ID_AQ, fr, &mut self.aq, if self.page == crate::DEFAULTS_PAGE { t!("Найти тип файла, например .webp или .mkv", "Look up a file type, like .webp or .mkv") } else { t!("Поиск приложений по названию или издателю", "Search apps by name or publisher", ja: "名前または発行元でアプリを検索", pt: "Pesquisar apps por nome ou editor", zh: "按名称或发布者搜索应用") }, &st);
+        field_with(c, f, ID_AQ, fr, &mut self.aq, if self.page == crate::DEFAULTS_PAGE { t!("Найти тип файла, например .webp или .mkv", "Look up a file type, like .webp or .mkv") } else if self.page == crate::MENU_PAGE { t!("Поиск по приложению или пункту меню", "Search by app or menu item", ja: "アプリまたはメニュー項目で検索", pt: "Pesquisar por app ou item do menu", zh: "按应用或菜单项搜索") } else { t!("Поиск приложений по названию или издателю", "Search apps by name or publisher", ja: "名前または発行元でアプリを検索", pt: "Pesquisar apps por nome ou editor", zh: "按名称或发布者搜索应用") }, &st);
     }
 
     fn paint_arrange(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, ex: Rect) {

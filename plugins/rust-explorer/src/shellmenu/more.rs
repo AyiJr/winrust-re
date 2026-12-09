@@ -115,12 +115,13 @@ fn fmt_guid(g: u128) -> String {
     format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", g >> 96, (g >> 80) & 0xFFFF, (g >> 64) & 0xFFFF, (g >> 48) & 0xFFFF, g & 0xFFFF_FFFF_FFFF)
 }
 
-/// Whether Windows has blocked the handler (Shell Extensions\Blocked).
+/// Whether the handler is blocked (Shell Extensions\Blocked): for every user of the PC, or for this one (the list the
+/// Right-click menu page of WinRust Settings writes).
 fn blocked(g: u128) -> bool {
     let name = w16(&fmt_guid(g));
     let sub = w16(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked");
     // SAFETY: NUL-terminated names; only whether the value is there is asked.
-    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_ANY, None, None, None) }.is_ok()
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().any(|root| unsafe { RegGetValueW(root, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_ANY, None, None, None) }.is_ok())
 }
 
 fn explorer_running() -> bool {
