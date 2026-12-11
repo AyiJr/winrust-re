@@ -15,7 +15,7 @@ static AUTO: AtomicU8 = AtomicU8::new(0);
 /// The gear was clicked: open the settings panel above it, or close it.
 pub(crate) unsafe fn settings_toggle() {
     ui::panel::toggle(ui::panel::Id::Bar, || {
-        let a = anchor(GEAR)?;
+        let a = anchor(0)?;
         thread::spawn(auto_update_read); // Task Scheduler is slow to answer: the panel shows the switch when it knows
         Some((Box::new(SettingsPanel::new(info(), i18n::style::themes(), Page::Main)), a))
     });
