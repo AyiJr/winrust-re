@@ -43,7 +43,7 @@ enum Act {
 /// Disk, purge) are left out, so the action goes with its row instead of being found again by position.
 fn ctx_rows() -> Vec<(Item, Act)> {
     let mut rows = vec![
-        (Item::new(GEAR, "Bar settings"), Act::BarSettings),
+        (Item::new(GEAR, t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置")), Act::BarSettings),
         (Item::new(GEAR, t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置")).keys(&["Win", "I"]), Act::Settings),
         (Item::new(PALETTE, t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化")), Act::Personalize),
         (Item::new(CHART, t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).keys(&["Ctrl", "Shift", "Esc"]).rule(), Act::TaskManager),

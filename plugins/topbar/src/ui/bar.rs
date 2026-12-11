@@ -185,6 +185,8 @@ pub struct View {
     pub align_left: bool,
     /// Start stands at the far end of the bar, before the gear, instead of among the app buttons (#181).
     pub start_left: bool,
+    /// Visibility of gear, search, Task view, input language, restart and shutdown.
+    pub buttons: [bool; 6],
     /// The monitor the bar stands on, in DIPs.
     pub screen: (f32, f32),
     /// The whole bar (the main one, or an other bar set to be "the same"): with the settings gear, the tray, the language, quick
@@ -346,9 +348,10 @@ fn start_left(v: &View, dock: bool) -> bool {
     v.start_left && !dock
 }
 
-/// The cells before the app buttons: Start (unless it stands at the end) and the separator.
+/// The cells of the centre group that come before the app buttons: search, Task view, Start (unless it stands at the end) and
+/// the separator.
 fn mid_head(v: &View, dock: bool) -> usize {
-    if start_left(v, dock) { 1 } else { 2 }
+    usize::from(v.buttons[1]) + usize::from(v.buttons[2]) + if start_left(v, dock) { 1 } else { 2 }
 }
 
 /// The three groups of the bar (settings, centre, right), as flex boxes along its length.
@@ -364,7 +367,16 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
     if start_left(v, dock) {
         left.push(b(Kind::Start, 0, 0, 42.0, 42.0, 36.0));
     }
+    if v.full && v.buttons[0] {
+        left.push(b(Kind::Gear, GEAR, 0, 40.0, 40.0, 36.0));
+        if dock {
+            left.push(Cell::sep(28.0, 8.0, 6.0, 0.22, 0.3));
+        }
+    }
+
     let mut mid = Vec::new();
+    if v.buttons[1] { mid.push(b(Kind::Search, SEARCH, 0, 42.0, 42.0, 36.0)); }
+    if v.buttons[2] { mid.push(b(Kind::TaskView, TASKVIEW, 0, 42.0, 42.0, 36.0)); }
     if !start_left(v, dock) {
         mid.push(b(Kind::Start, 0, 0, 42.0, 42.0, 36.0));
     }
@@ -378,6 +390,7 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         });
     }
 
+    let lang_w = g.measure(&v.lang, if vert { FONT_LANG_V } else { FONT_LANG });
     let n_qs = 2 + usize::from(v.battery.is_some());
     let rsep = || {
         if vert {
@@ -413,9 +426,13 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         for i in 0..v.tray.len() {
             right.push(b(Kind::Tray, TAPP + i as i32 + 1, i, 32.0, 40.0, 36.0));
         }
+        if v.buttons[3] { right.push(b(Kind::Lang, LANG, 0, (lang_w + 20.0).max(46.0), 40.0, 36.0)); }
         right.push(rsep());
         let qs_len = 24.0 + 18.0 * n_qs as f32 + 12.0 * (n_qs - 1) as f32;
         right.push(b(Kind::Qs, SYS_GRP, 0, qs_len, 40.0, 16.0 + 18.0 * n_qs as f32 + 8.0 * (n_qs - 1) as f32));
+        if v.buttons[4] || v.buttons[5] { right.push(rsep()); }
+        if v.buttons[4] { right.push(b(Kind::Restart, POW_R, 0, 38.0, 40.0, 36.0)); }
+        if v.buttons[5] { right.push(b(Kind::Power, POW_S, 0, 38.0, 40.0, 36.0)); }
         right.push(rsep());
     }
     if let Some(t) = v.rec.as_ref().filter(|_| v.full) {
