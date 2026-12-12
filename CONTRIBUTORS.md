@@ -13,5 +13,6 @@ Pull requests merged into WinRust (squashed into `main`).
 | [@morfidon](https://github.com/morfidon) | #55 folder and drive backups are kept when Explorer restoration fails, #48 Explorer-tuned services return to their original running state, #49 AutoRestartShell is restored even when it was absent |
 | [@NasirAldeen](https://github.com/NasirAldeen) | #112 the bar at the top, adjustable icon size, tiling shortcut |
 | [@cute-johnny](https://github.com/cute-johnny) | #181 the Start button in the far left corner |
+| [@AyiJr](https://github.com/AyiJr) | winrust-re#1 each bar button (settings, search, Task view, language, restart, shutdown) can be hidden |
 | [@kingfree](https://github.com/kingfree) | #135 the clock cell and the right group sized from what they draw |
 | [@anasssssssss1](https://github.com/anasssssssss1) | #19 phones and portable devices in rust-explorer, Eject from the left pane |
