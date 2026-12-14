@@ -21,8 +21,8 @@ fn strip_markup(s: &str) -> String {
     while let Some(i) = rest.find(['<', '{']) {
         out.push_str(&rest[..i]);
         let tail = &rest[i..];
-        let (opens, close) = if tail.starts_with('<') {
-            (tail[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!'), '>')
+        let (opens, close) = if let Some(after) = tail.strip_prefix('<') {
+            (after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!'), '>')
         } else {
             (tail[1..].starts_with('\\'), '}')
         };

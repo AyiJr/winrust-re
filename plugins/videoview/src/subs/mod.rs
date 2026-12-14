@@ -32,7 +32,7 @@ pub fn decode(bytes: &[u8]) -> String {
 /// `decode`, with the code page of the fallback given.
 pub fn decode_in(bytes: &[u8], codepage: u32) -> String {
     let utf16 = |b: &[u8], le: bool| {
-        let units: Vec<u16> = b.chunks_exact(2).map(|p| if le { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) }).collect();
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|&p| if le { u16::from_le_bytes(p) } else { u16::from_be_bytes(p) }).collect();
         String::from_utf16_lossy(&units)
     };
     match bytes {
