@@ -21,7 +21,7 @@ use winrust_ui::frame::{Cursor, Cx, Frame, Mods};
 use winrust_ui::gfx::{Canvas, Gfx, Surface};
 
 use super::View;
-use crate::types::{Secs, Stand};
+use crate::types::{AbLoop, Cmd, Secs, Stand};
 
 /// The window of the self-test, in DIPs: the plan's normal size.
 const SIZE: (f32, f32) = crate::look::window::SIZE;
@@ -31,6 +31,7 @@ const SPACE: u32 = 0x20;
 const END: u32 = 0x23;
 const KEY_7: u32 = 0x37;
 const OEM_6: u32 = 0xDD;
+const KEY_S: u32 = 0x53;
 
 /// Where a picture of the clip is sampled in the window: on the picture, clear of the controls, the top overlay and the HUD.
 const PROBE: (u32, u32) = (200, 300);
@@ -112,6 +113,8 @@ pub(crate) struct Drive {
     pub stands: Vec<crate::types::Stand>,
     /// The pictures of the window go here when it is set.
     dir: Option<PathBuf>,
+    /// Where "save frame" writes: a folder of the self-test's own, never the user's Screenshots.
+    pub(crate) frames: PathBuf,
     started: Instant,
 }
 
@@ -132,13 +135,15 @@ impl Drive {
         if hwnd == 0 {
             return Err("no message window".into());
         }
+        let frames = dir.as_ref().map_or_else(|| std::env::temp_dir().join(format!("winrust-vv-frames-{}", std::process::id())), |d| d.join("frames"));
         let mut view = View::new();
+        view.frames_to(frames.clone());
         view.boot(vec![clip.to_path_buf()]);
         let view = Rc::new(RefCell::new(view));
         let mut core = Core::new(Box::new(Shell(view.clone())), SIZE, 1.0, now());
         core.hwnd = hwnd;
         core.app.start(hwnd);
-        let mut d = Drive { view, core, gfx, surf: Surface::new(), hwnd, wake: None, drawn_at: Instant::now(), titles: Vec::new(), stands: Vec::new(), dir, started: Instant::now() };
+        let mut d = Drive { view, core, gfx, surf: Surface::new(), hwnd, wake: None, drawn_at: Instant::now(), titles: Vec::new(), stands: Vec::new(), dir, frames, started: Instant::now() };
         d.draw();
         Ok(d)
     }
@@ -305,6 +310,7 @@ pub(crate) fn sequence(d: &mut Drive, rep: &mut Report, colour_at: Option<&dyn F
     let secs = from.elapsed().as_secs_f64();
     rep.check((t1 - t0 - secs).abs() < 0.35 && t1 > t0, format!("2. playing: {:.2} s of the clip in {secs:.2} s of the clock", t1 - t0));
     rep.check(f1 - f0 >= 5, format!("   {} frames came, {} ticks answered in all", f1 - f0, d.view.borrow().live.ticks));
+    rep.check(d.view.borrow().art.glow.is_some(), "   the ambient glow was made from the picture");
     let px = d.shot("2-playing", 100);
     on_picture(rep, d, &px, "   ");
 
@@ -326,6 +332,24 @@ pub(crate) fn sequence(d: &mut Drive, rep: &mut Report, colour_at: Option<&dyn F
     rep.check(landed, format!("4. seek to seven tenths: {want:.2} s wanted, the model is at {:.2} s and a frame came", d.t()));
     let px = d.shot("4-seek", 450);
     on_picture(rep, d, &px, "   ");
+
+    // 4b. save frame: S flashes the picture and writes a PNG of the frame at the video's own size into the self-test's folder; the toast
+    // says where it went and its button reveals that file (not pressed here: it would start the file manager)
+    d.key(KEY_S);
+    rep.check(d.view.borrow().player.flashing(now()), "4b. S: the picture flashes");
+    let revealed = |v: &View| match v.player.toast(now()).and_then(|t| t.action.as_ref()).map(|a| &*a.then) {
+        Some(Cmd::Reveal(p)) => Some(p.clone()),
+        _ => None,
+    };
+    d.until(10_000, |v| revealed(v).is_some());
+    let saved = revealed(&d.view.borrow());
+    let png = saved.as_ref().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    let size = png.get(16..24).map(|b| (u32::from_be_bytes(b[..4].try_into().unwrap()), u32::from_be_bytes(b[4..].try_into().unwrap())));
+    let video = d.view.borrow().player.media.as_ref().and_then(|m| m.video.as_ref().map(|v| (v.width, v.height)));
+    rep.check(
+        saved.as_ref().is_some_and(|p| p.starts_with(&d.frames)) && png.starts_with(b"\x89PNG\r\n\x1a\n") && size.is_some() && size == video,
+        format!("   the frame is a PNG of {size:?} (the video is {video:?}) at {saved:?}"),
+    );
 
     // 5. speed: ] is the next speed up; the clip then plays faster than the clock
     d.key(OEM_6);
@@ -357,6 +381,22 @@ pub(crate) fn sequence(d: &mut Drive, rep: &mut Report, colour_at: Option<&dyn F
     d.key(SPACE);
     let again = d.until(5_000, |v| v.player.playing && !v.player.ended && v.player.t < 1.0);
     rep.check(again, format!("7. Space at the end starts over: the model at {:.2} s", d.t()));
+
+    // 7b. A-B: a loop of about half a second near the start (set in the model, as A then B would); the clip passes B, goes back to A
+    // and plays on, not ended
+    let (a, b) = (0.2, d.t().max(0.2) + 0.6);
+    d.view.borrow_mut().player.ab = Some(AbLoop { a, b: Some(b) });
+    // the model never shows a position past B (it seeks to A as it reads it), so the wrap is a fall from the highest position seen
+    let mut top: Secs = 0.0;
+    let wrapped = d.until(5_000, |v| {
+        top = top.max(v.player.t);
+        top > b - 0.25 && v.player.t < top - 0.3
+    });
+    {
+        let v = d.view.borrow();
+        rep.check(wrapped && v.player.playing && !v.player.ended, format!("7b. A-B from {a:.1} s to {b:.1} s: wrapped={wrapped}, the model at {:.2} s and still playing", v.player.t));
+    }
+    d.view.borrow_mut().player.ab = None;
 
     // 8. the controls hide while it plays and the pointer brings them back
     d.pointer(500.0, 300.0);
@@ -423,13 +463,18 @@ mod tests {
         if let Some(d) = &dir {
             let _ = std::fs::create_dir_all(d);
         }
+        let keep = dir.is_some();
         let Ok(mut d) = Drive::new(&clip.path, dir) else {
             eprintln!("skipped: no Direct2D here");
             return;
         };
         let mut rep = Report::new();
         let colours = |t: Secs| synth::colour_of((t * f64::from(synth::FPS)) as u32);
-        if let Err(why) = sequence(&mut d, &mut rep, Some(&colours)) {
+        let played = sequence(&mut d, &mut rep, Some(&colours));
+        if !keep {
+            let _ = std::fs::remove_dir_all(&d.frames);
+        }
+        if let Err(why) = played {
             eprintln!("skipped: {why}");
             return;
         }

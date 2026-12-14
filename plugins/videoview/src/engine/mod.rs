@@ -182,6 +182,11 @@ pub trait Engine {
     fn grab(&mut self) -> Option<Pixels> {
         None
     }
+    /// The same frame, scaled down to fit `target` (device pixels): a small copy for the ambient glow, which is asked a few times a
+    /// second and must not read back a 4K picture each time.
+    fn grab_scaled(&mut self, _target: (u32, u32)) -> Option<Pixels> {
+        None
+    }
     fn stats(&self) -> Stats {
         Stats::default()
     }

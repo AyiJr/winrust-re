@@ -28,7 +28,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Variant::{VT_I4, VT_I8, VT_LPWSTR, VT_R8, VT_UI4, VT_UI8};
-use windows::core::{BSTR, Interface, implement};
+use windows::core::{BSTR, HRESULT, Interface, implement};
 use winrust_ui::gfx::{Gfx, Picture, Surface};
 
 use super::{Caps, Config, Engine, EngineKind, Frame, FrameData, Stats};
@@ -61,7 +61,7 @@ impl Drop for Startup {
 
 /// The engine's own error, as the player's.
 fn failed(what: &str, e: &windows::core::Error) -> PlayError {
-    PlayError { kind: ErrorKind::Other, codec: String::new(), code: e.code().0, detail: format!("{what}: {e}") }
+    PlayError { kind: classify(0, e.code()), codec: String::new(), code: e.code().0, detail: format!("{what}: {e}") }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -111,18 +111,117 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
 /// What the engine says about a file it could not play, as the player's error. The numbers are Media Foundation's: `code` is the
 /// engine's coarse class (`MF_MEDIA_ENGINE_ERR`), `hr` the HRESULT behind it.
 pub(crate) fn engine_error(code: usize, hr: u32) -> PlayError {
-    let kind = match hr {
-        0xC00D_5212 => ErrorKind::NoDecoder,                                         // MF_E_TOPO_CODEC_NOT_FOUND
-        0xC00D_36C4 | 0xC00D_36B4 | 0xC00D_36B9 => ErrorKind::Unsupported,           // unsupported byte stream, invalid media type, invalid format
-        0x8007_0002 | 0x8007_0003 => ErrorKind::NotFound,                            // file or path not found
-        _ => match code {
+    let kind = classify(code, HRESULT(hr as i32));
+    PlayError { kind, codec: String::new(), code: hr as i32, detail: format!("Media Foundation engine error {code}, HRESULT {hr:#010x}") }
+}
+
+/// `HRESULT_FROM_WIN32(n)`.
+const fn win32(n: u32) -> HRESULT {
+    HRESULT((0x8007_0000 | n) as i32)
+}
+
+/// The HRESULT of a failure of the internet stack (`ERROR_INTERNET_*`, 12000 + n).
+const fn inet(n: u32) -> HRESULT {
+    HRESULT((0x8007_0000 | (12000 + n)) as i32)
+}
+
+/// A stream's codec has no decoder on this machine. Seen on this build for a stream of a codec nobody has (`mf` tests).
+const NO_DECODER: &[HRESULT] = &[MF_E_TOPO_CODEC_NOT_FOUND];
+
+/// The container, or something in it, is not one the engine plays (and protected content, which it will not play either).
+const UNSUPPORTED: &[HRESULT] = &[
+    MF_E_UNSUPPORTED_BYTESTREAM_TYPE,
+    MF_E_UNSUPPORTED_FORMAT,
+    MF_E_UNSUPPORTED_SCHEME,
+    MF_E_UNSUPPORTED_REPRESENTATION,
+    MF_E_INVALIDMEDIATYPE,
+    MF_E_NO_MORE_TYPES,
+    MF_E_TOPO_CANNOT_CONNECT,
+    MF_E_TOPO_UNSUPPORTED,
+    MF_E_ASF_UNSUPPORTED_STREAM_TYPE,
+    MF_E_MP3_NOTMP3,
+    MF_E_MP3_NOTSUPPORTED,
+    MF_E_DRM_UNSUPPORTED,
+    MF_E_HARDWARE_DRM_UNSUPPORTED,
+    MF_E_UNSUPPORTED_CONTENT_PROTECTION_SYSTEM,
+    MF_E_TOPO_CANNOT_FIND_DECRYPTOR,
+];
+
+/// The file is not where it was.
+const NOT_FOUND: &[HRESULT] = &[win32(2), win32(3), win32(15), win32(123)]; // file, path, drive, name
+
+/// The file is damaged or ends early.
+const DAMAGED: &[HRESULT] = &[
+    MF_E_INVALID_STREAM_DATA,
+    MF_E_CANNOT_PARSE_BYTESTREAM,
+    MF_E_INVALID_FILE_FORMAT,
+    MF_E_INVALID_FORMAT,
+    MF_E_ASF_PARSINGINCOMPLETE,
+    MF_E_ASF_MISSINGDATA,
+    MF_E_ASF_INVALIDDATA,
+    MF_E_MP3_BAD_CRC,
+    win32(23),   // ERROR_CRC
+    win32(38),   // ERROR_HANDLE_EOF
+    win32(1392), // ERROR_FILE_CORRUPT
+    win32(1393), // ERROR_DISK_CORRUPT
+];
+
+/// A share or a link stopped answering.
+const NETWORK: &[HRESULT] = &[
+    MF_E_NET_CANNOTCONNECT,
+    MF_E_NET_CONNECTION_FAILURE,
+    MF_E_NET_NOCONNECTION,
+    MF_E_NET_TIMEOUT,
+    MF_E_NET_PROXY_TIMEOUT,
+    MF_E_NET_SERVER_UNAVAILABLE,
+    MF_E_NET_READ,
+    MF_E_NET_WRITE,
+    MF_E_NET_REQUIRE_NETWORK,
+    MF_E_NET_RESOURCE_GONE,
+    MF_E_NET_UDP_BLOCKED,
+    MF_E_NET_PROTOCOL_DISABLED,
+    MF_E_NET_CLIENT_CLOSE,
+    MF_E_NET_BUSY,
+    MF_E_NET_ERROR_FROM_PROXY,
+    MF_E_NET_CACHE_NO_DATA,
+    win32(53),   // ERROR_BAD_NETPATH
+    win32(59),   // ERROR_UNEXP_NET_ERR
+    win32(64),   // ERROR_NETNAME_DELETED
+    win32(67),   // ERROR_BAD_NET_NAME
+    win32(121),  // ERROR_SEM_TIMEOUT
+    win32(1201), // ERROR_CONNECTION_UNAVAIL
+    win32(1231), // ERROR_NETWORK_UNREACHABLE
+    win32(1232), // ERROR_HOST_UNREACHABLE
+    inet(2),     // ERROR_INTERNET_TIMEOUT
+    inet(7),     // ERROR_INTERNET_NAME_NOT_RESOLVED
+    inet(29),    // ERROR_INTERNET_CANNOT_CONNECT
+    inet(30),    // ERROR_INTERNET_CONNECTION_ABORTED
+    inet(31),    // ERROR_INTERNET_CONNECTION_RESET
+];
+
+/// What kind of failure an error is: the HRESULT decides when it is one that is known, otherwise the engine's coarse class
+/// (`MF_MEDIA_ENGINE_ERR`: 2 network, 3 decode, 4 source not supported, 5 encrypted), otherwise `Other`. The codec's name is not known
+/// here; the model adds it from the probe's facts.
+pub(crate) fn classify(code: usize, hr: HRESULT) -> ErrorKind {
+    let is = |list: &[HRESULT]| list.contains(&hr);
+    if is(NO_DECODER) {
+        ErrorKind::NoDecoder
+    } else if is(NOT_FOUND) {
+        ErrorKind::NotFound
+    } else if is(NETWORK) {
+        ErrorKind::Network
+    } else if is(DAMAGED) {
+        ErrorKind::Damaged
+    } else if is(UNSUPPORTED) {
+        ErrorKind::Unsupported
+    } else {
+        match code {
             2 => ErrorKind::Network,
             3 => ErrorKind::Damaged,
-            4 => ErrorKind::Unsupported,
+            4 | 5 => ErrorKind::Unsupported,
             _ => ErrorKind::Other,
-        },
-    };
-    PlayError { kind, codec: String::new(), code: hr as i32, detail: format!("Media Foundation engine error {code}, HRESULT {hr:#010x}") }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -676,6 +775,11 @@ impl Engine for MediaFoundation {
 
     fn grab(&mut self) -> Option<Pixels> {
         let (w, h) = self.display_size()?;
+        self.read_back(w, h)
+    }
+
+    fn grab_scaled(&mut self, target: (u32, u32)) -> Option<Pixels> {
+        let (w, h) = fit(self.display_size()?, target);
         self.read_back(w, h)
     }
 
@@ -1305,6 +1409,83 @@ mod tests {
     fn keep_the_synthesised_clip() {
         let (Some(to), Some(clip)) = (std::env::var_os("VIDEOVIEW_KEEP_CLIP"), synth::make(true)) else { return };
         std::fs::copy(&clip.path, to).expect("the clip is copied");
+    }
+
+    /// A copy of `clip` whose video sample entry says `to` where it said `from`: a file that reads as a container with a stream of a codec
+    /// nobody has a decoder for (the entry's contents are the same bytes, which is all an absent decoder needs).
+    fn recoded(clip: &synth::Clip, from: &[u8; 4], to: &[u8; 4]) -> PathBuf {
+        let mut bytes = std::fs::read(&clip.path).unwrap();
+        let at = bytes.windows(4).position(|w| w == from).expect("the sample entry");
+        bytes[at..at + 4].copy_from_slice(to);
+        let path = clip.path.with_extension(format!("{}.mp4", String::from_utf8_lossy(to)));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn engine_errors_are_sorted_by_their_hresult_then_by_the_engines_class() {
+        use ErrorKind::*;
+        // (the engine's class, the HRESULT, what the card is to say); the first two rows are what this build said for a stream
+        // nobody decodes and for a file of a container it does not read (the tests below)
+        let table: [(usize, u32, ErrorKind); 24] = [
+            (4, 0xC00D_5212, NoDecoder),   // MF_E_TOPO_CODEC_NOT_FOUND
+            (4, 0xC00D_36C4, Unsupported), // MF_E_UNSUPPORTED_BYTESTREAM_TYPE
+            (3, 0xC00D_5212, NoDecoder),   // the class does not outvote a known HRESULT
+            (4, 0xC00D_36B4, Unsupported), // MF_E_INVALIDMEDIATYPE
+            (4, 0xC00D_5213, Unsupported), // MF_E_TOPO_CANNOT_CONNECT
+            (4, 0xC00D_3700, Unsupported), // MF_E_DRM_UNSUPPORTED
+            (0, 0xC00D_36BE, Damaged),     // MF_E_INVALID_FILE_FORMAT
+            (0, 0xC00D_36CB, Damaged),     // MF_E_INVALID_STREAM_DATA
+            (0, 0xC00D_36F0, Damaged),     // MF_E_CANNOT_PARSE_BYTESTREAM
+            (0, 0x8007_0017, Damaged),     // ERROR_CRC
+            (0, 0x8007_0002, NotFound),    // ERROR_FILE_NOT_FOUND
+            (0, 0x8007_0003, NotFound),    // ERROR_PATH_NOT_FOUND
+            (2, 0x8007_0002, NotFound),    // the file is the cause, not the network
+            (0, 0xC00D_4278, Network),     // MF_E_NET_TIMEOUT
+            (0, 0xC00D_4287, Network),     // MF_E_NET_CANNOTCONNECT
+            (0, 0x8007_0035, Network),     // ERROR_BAD_NETPATH
+            (0, 0x8007_0040, Network),     // ERROR_NETNAME_DELETED
+            (0, 0x8007_2EE2, Network),     // ERROR_INTERNET_TIMEOUT
+            (2, 0x8000_4005, Network),     // an HRESULT nobody knows: the engine's class decides
+            (3, 0x8000_4005, Damaged),
+            (4, 0x8000_4005, Unsupported),
+            (5, 0x8000_4005, Unsupported),
+            (1, 0x8000_4005, Other),       // aborted
+            (0, 0xC00D_36B2, Other),       // MF_E_INVALIDREQUEST
+        ];
+        for (code, hr, want) in table {
+            let e = engine_error(code, hr);
+            assert_eq!(e.kind, want, "class {code}, HRESULT {hr:#010x}");
+            assert_eq!(e.code, hr as i32);
+            assert!(e.codec.is_empty() && e.detail.contains(&format!("{hr:#010x}")), "{e:?}");
+        }
+        // an error the engine's calls return goes through the same table
+        assert_eq!(failed("x", &windows::core::Error::from(MF_E_TOPO_CODEC_NOT_FOUND)).kind, NoDecoder);
+        assert_eq!(failed("x", &windows::core::Error::from(HRESULT(0x8007_0002_u32 as i32))).kind, NotFound);
+    }
+
+    #[test]
+    fn a_stream_nobody_can_decode_ends_in_no_decoder_and_the_probe_names_its_codec() {
+        let Some(clip) = synth::make(false) else {
+            eprintln!("skipped: this machine has no H.264 encoder");
+            return;
+        };
+        // a file that reads as an mp4 whose video says it is of a codec that has no decoder anywhere
+        let path = recoded(&clip, b"avc1", b"zzz1");
+        let Ok(mut r) = Rig::new(None) else { return };
+        r.eng.open(&Source::File(path.clone()), 0.0, false).unwrap();
+        let at = r.wait_event(15_000, 0, |e| matches!(e, Event::Error(_) | Event::Opened { .. }));
+        let probed = crate::probe::open(&path).map(|(_, m)| m.video);
+        let _ = std::fs::remove_file(&path);
+        let Some(Event::Error(err)) = at.map(|i| r.log[i].1.clone()) else { panic!("expected an error event, got {at:?}") };
+        assert_eq!((err.kind, err.code), (ErrorKind::NoDecoder, MF_E_TOPO_CODEC_NOT_FOUND.0), "{err:?}");
+        let v = probed.expect("the container reads").expect("with a video stream");
+        assert_eq!((v.fourcc.as_str(), v.codec.as_str()), ("zzz1", "ZZZ1"), "an unknown codec is shown as its code");
+        // the codecs the card knows by name come out of the same stream type
+        let path = recoded(&clip, b"avc1", b"mp2v");
+        let v = crate::probe::open(&path).map(|(_, m)| m.video);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(v.unwrap().unwrap().codec, "MPEG-2");
     }
 
     #[test]

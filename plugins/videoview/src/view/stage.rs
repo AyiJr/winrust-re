@@ -18,7 +18,7 @@ use crate::look::{self, card, glass, hud, stage as lk, tile, toast};
 use crate::model::{EndCard, Player, fit_size};
 use crate::queue::up_next_label;
 use crate::time;
-use crate::types::{Aspect, Cmd, ErrorKind, Pixels, Stand, SubSize, rule};
+use crate::types::{Aspect, Cmd, ErrorKind, Pixels, Stand, SubSize, rule, store_product};
 
 const REPLAY: Id = ids::STAGE + 1;
 const START_OVER: Id = ids::STAGE + 2;
@@ -28,6 +28,7 @@ const ERR_SHOW: Id = ids::STAGE + 5;
 const ERR_NEXT: Id = ids::STAGE + 6;
 const BROWSE: Id = ids::STAGE + 7;
 const TOAST_ACT: Id = ids::STAGE + 8;
+const ERR_STORE: Id = ids::STAGE + 9;
 
 /// The tween of the fit-to-fill glide, among the stage item's own.
 const SLOT_COVER: u8 = 0;
@@ -136,14 +137,11 @@ fn toast_key(t: f32) -> (f32, f32) {
     }
 }
 
-/// The codecs Microsoft Store has a decoder extension for (PLAN 2.3), by the start of the names `probe` gives them.
-const STORE_CODECS: [&str; 4] = ["HEVC", "AV1", "VP9", "MPEG-2"];
-
-/// Why the file does not play, for the card: the codec by the name the probe gave it.
+/// Why the file does not play, for the card: the codec by the name the probe gave it. The words about the Store go with the button
+/// (`PlayError::store_page`, the codecs the Store has a decoder extension for).
 fn reason(kind: ErrorKind, codec: &str) -> String {
     match kind {
-        // no button for the Store page: the plan keeps it to words until the extensions' pages are checked (PLAN, S14)
-        ErrorKind::NoDecoder if STORE_CODECS.iter().any(|c| codec.starts_with(c)) => tf!(
+        ErrorKind::NoDecoder if store_product(codec).is_some() => tf!(
             "Видео сжато кодеком {}, а декодера для него в Windows нет. Файл не повреждён: декодер можно поставить расширением из Microsoft Store или открыть файл в другой программе.",
             "This video uses the {} codec, and Windows has no decoder for it. The file isn’t damaged: an extension from Microsoft Store can add the decoder, or open the file in another program.",
             ja: "このビデオは {} コーデックを使っていますが、Windows にデコーダーがありません。ファイルは壊れていません。Microsoft Store の拡張機能でデコーダーを追加するか、別のアプリで開いてください。",
@@ -475,7 +473,13 @@ fn error_card(c: &mut Canvas<'_>, f: &mut Frame<'_>, s: Rect, p: &Player, dy: f3
     let text = wrap(&reason(err.kind, &err.codec), w, |t| c.measure(t, look::BODY));
     let show = t!("Показать в папке", "Show in folder", ja: "フォルダーに表示", pt: "Mostrar na pasta", zh: "在文件夹中显示");
     let next = t!("Следующее видео", "Next video", ja: "次のビデオ", pt: "Próximo vídeo", zh: "下一个视频");
+    // a codec the Store has a decoder for gets a button to its page, and that is then the card's main button
+    let store = t!("Установить декодер", "Get the decoder", ja: "デコーダーを入手", pt: "Obter o decodificador", zh: "获取解码器");
+    let has_store = err.store_page().is_some();
     let mut widths = vec![c.measure(show, look::BODY_500) + 2.0 * card::ERR_BUTTON_PAD];
+    if has_store {
+        widths.push(c.measure(store, look::BODY_600) + 2.0 * card::ERR_BUTTON_PAD);
+    }
     if p.queue.has_next() {
         widths.push(c.measure(next, look::BODY_600) + 2.0 * card::ERR_BUTTON_PAD);
     }
@@ -491,8 +495,12 @@ fn error_card(c: &mut Canvas<'_>, f: &mut Frame<'_>, s: Rect, p: &Player, dy: f3
     y += centred_lines(c, &text, (s.cx(), y), w, look::BODY, look::T2, text_line) + card::ERR_GAP + card::ERR_BUTTONS_TOP;
     let at = row(s.cx(), y, card::ERR_BUTTON_H, &widths, card::ERR_BUTTON_GAP);
     side::button(c, f, ERR_SHOW, at[0], show, card_button(false), None);
-    if let Some(r) = at.get(1) {
-        side::button(c, f, ERR_NEXT, *r, next, card_button(true), None);
+    let mut rest = at[1..].iter();
+    if has_store && let Some(r) = rest.next() {
+        side::button(c, f, ERR_STORE, *r, store, card_button(true), None);
+    }
+    if let Some(r) = rest.next() {
+        side::button(c, f, ERR_NEXT, *r, next, card_button(!has_store), None);
     }
 }
 
@@ -606,6 +614,7 @@ pub fn hit(id: Id, ev: Ev, _lay: &Layout, p: &Player) -> Option<Cmd> {
             UP_CANCEL => Some(Cmd::CancelUpNext),
             UP_GO | ERR_NEXT => Some(Cmd::Next),
             ERR_SHOW => Some(Cmd::ShowInFolder),
+            ERR_STORE => Some(Cmd::OpenStore),
             BROWSE => Some(Cmd::Browse),
             TOAST_ACT => p.toast.as_ref().and_then(|(t, _)| t.action.as_ref()).map(|a| (*a.then).clone()),
             _ => None,
@@ -639,6 +648,7 @@ mod tests {
             (UP_GO, Cmd::Next),
             (ERR_NEXT, Cmd::Next),
             (ERR_SHOW, Cmd::ShowInFolder),
+            (ERR_STORE, Cmd::OpenStore),
             (BROWSE, Cmd::Browse),
         ];
         for (id, cmd) in said {
