@@ -22,8 +22,8 @@ use windows_sys::Win32::Foundation::{GlobalFree, HINSTANCE, HWND, LPARAM, LRESUL
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetDC, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, PAINTSTRUCT, ReleaseDC, ScreenToClient};
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetDC, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, ScreenToClient};
+use windows_sys::Win32::System::DataExchange::{COPYDATASTRUCT, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::MARGINS;
@@ -36,8 +36,8 @@ use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim;
-use crate::core::{Act, App, Core, HostReq, Nc, RADIUS};
-use crate::frame::{Button, Cursor, Mods, WIN_MAX, wm_char};
+use crate::core::{Act, App, COPYDATA_MAX, Core, HostReq, Nc, RADIUS};
+use crate::frame::{Button, Cursor, Mods, Stand, WIN_MAX, wm_char};
 use crate::gfx::{self, Canvas, Gfx, Rect, Rgba, Rgn, Surface};
 use crate::pacing;
 use winrust_common::style;
@@ -110,6 +110,16 @@ pub(crate) struct Host {
     pub(crate) timing: bool,
     dark: Option<bool>,
     lost: bool,
+    /// How the window stands now (`Cx::stand`), and, while it is not `Normal`, where the normal window was: that place is what
+    /// the next run opens at, and what `Stand::Normal` goes back to.
+    stand: Stand,
+    normal: Option<WINDOWPLACEMENT>,
+    /// The window was above the others (the app's own always-on-top) before it left `Normal`; it is again after it.
+    topmost_before: bool,
+    /// The monitor's size while the window is `Full`: Windows would clamp a window to the primary monitor's.
+    full_size: (i32, i32),
+    /// The cursor was taken away (`Cursor::Hidden`) and not given back yet.
+    cursor_hidden: bool,
 }
 
 thread_local! {
@@ -182,7 +192,8 @@ impl Host {
         }
         let s = self.core.scale;
         self.core.size = (w as f32 / s, h as f32 / s);
-        self.core.maximized = is_zoomed(self.hwnd);
+        // full screen is drawn as a maximized window is: square, no ring, no shadow
+        self.core.maximized = is_zoomed(self.hwnd) || self.stand == Stand::Full;
         let now = anim::now_ms();
         let t0 = std::time::Instant::now();
         gfx::bench_start();
@@ -228,14 +239,14 @@ impl Host {
             return;
         }
         // SAFETY: plain queries on our own windows.
-        let show = unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 && IsZoomed(self.hwnd) == 0 };
+        let show = unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 && IsZoomed(self.hwnd) == 0 } && self.stand != Stand::Full;
         if !show {
             if self.shadow_shown {
                 // SAFETY: hiding our own window.
                 unsafe { ShowWindow(self.shadow, SW_HIDE) };
                 self.shadow_shown = false;
             }
-            if self.core.maximized && self.shadow_key.0 != 0 {
+            if (self.core.maximized || self.stand == Stand::Full) && self.shadow_key.0 != 0 {
                 // a maximized window has no shadow: its picture (a few MB of video memory) is not kept
                 self.shadow_surf = Surface::composed();
                 self.shadow_key = (0, 0, 0, 0, 0);
@@ -307,6 +318,7 @@ impl Host {
                     unsafe { SetTimer(self.hwnd, T_WAKE, ms.max(1), None) };
                 }
                 HostReq::Close => later.push(Deferred::Close),
+                HostReq::Stand(s) => later.push(Deferred::Stand(s)),
             }
         }
         if self.core.take_redraw() || self.lost || self.core.wants_frames(anim::now_ms()) {
@@ -320,7 +332,8 @@ impl Host {
     }
 
     /// Windows asks for the cursor only when the mouse moves; the little wheel that says "starting" must come, and go, at once.
-    fn show_working_cursor(&self) {
+    /// The same for the cursor that is taken away (`Cursor::Hidden`): it goes when the app asks without the pointer moving.
+    fn show_working_cursor(&mut self) {
         if self.core.pointer.is_none() {
             return;
         }
@@ -328,8 +341,10 @@ impl Host {
         unsafe {
             let wheel = LoadCursorW(null_mut(), IDC_APPSTARTING);
             let want = self.core.cursor();
-            if (want == Cursor::Working) != (GetCursor() == wheel) {
-                SetCursor(LoadCursorW(null_mut(), cursor_id(want)));
+            let hide = want == Cursor::Hidden;
+            if (want == Cursor::Working) != (GetCursor() == wheel) || hide != self.cursor_hidden {
+                self.cursor_hidden = hide;
+                SetCursor(cursor_handle(want));
             }
         }
     }
@@ -344,14 +359,8 @@ impl Host {
 
     fn save_place(&self) {
         let Some(p) = self.place.as_ref() else { return };
-        // SAFETY: a query on our own window into a local.
-        let wp = unsafe {
-            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
-            wp.length = size_of::<WINDOWPLACEMENT>() as u32;
-            GetWindowPlacement(self.hwnd, &mut wp);
-            wp
-        };
-        let r = wp.rcNormalPosition;
+        // while the window is full screen or floating, the place worth keeping is the normal window's
+        let wp = placement_to_save(self.normal, current_placement(self.hwnd));
         // `rcNormalPosition` is in workspace coordinates (the screen less the taskbar and the bars), and the file is read back as
         // screen coordinates for CreateWindowExW: with a bar at the left or top the window would move by its width at every start
         // (the offset is that of the primary monitor, whose work area they are counted from)
@@ -361,18 +370,145 @@ impl Host {
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut mi) != 0 { (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top) } else { (0, 0) }
         };
-        let max = i32::from(wp.showCmd == SW_SHOWMAXIMIZED as u32);
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(p, format!("{} {} {} {} {max}", r.left + dx, r.top + dy, r.right + dx, r.bottom + dy));
+        let _ = std::fs::write(p, place_line(&wp, dx, dy));
     }
+
+    /// What `Cx::stand(want)` does to the window, worked out with the host borrowed and done once it is not (the system sends the
+    /// window messages for every move): None when the window already stands so.
+    fn plan_stand(&mut self, want: Stand) -> Option<StandMove> {
+        if want == self.stand {
+            return None;
+        }
+        if want == Stand::Normal {
+            let wp = self.normal.take()?;
+            self.stand = Stand::Normal;
+            return Some(StandMove::Back { wp, topmost: self.topmost_before });
+        }
+        // SAFETY: queries on our own window and the monitor it is on, into locals.
+        let (monitor, work) = unsafe {
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+                return None;
+            }
+            ((mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom), (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom))
+        };
+        let fr = if self.composed { frame_px(self.dpi) } else { 0 };
+        let rect = stand_rect(want, monitor, work, self.core.scale, fr)?;
+        if self.stand == Stand::Normal {
+            let mut wp = current_placement(self.hwnd);
+            // what a restore must do: a window that was maximized comes back maximized, one that was minimized comes back shown
+            wp.showCmd = if wp.showCmd == SW_SHOWMAXIMIZED as u32 || wp.flags & WPF_RESTORETOMAXIMIZED != 0 { SW_SHOWMAXIMIZED as u32 } else { SW_SHOWNORMAL as u32 };
+            wp.flags = 0;
+            self.normal = Some(wp);
+            // SAFETY: a query on our own window.
+            self.topmost_before = unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
+        }
+        self.stand = want;
+        self.full_size = (monitor.2 - monitor.0, monitor.3 - monitor.1);
+        Some(StandMove::To { rect, topmost: self.topmost_before || matches!(want, Stand::Float { .. }) })
+    }
+}
+
+/// A rectangle of the screen in device pixels: left, top, right, bottom.
+type Px = (i32, i32, i32, i32);
+
+/// How far the floating window stands from the corner of the work area, DIPs (the mini player's 24).
+pub const FLOAT_MARGIN: f32 = 24.0;
+
+/// Where the window goes for a stand other than `Normal`, as the window's own rectangle (with the system's invisible borders: `fr`
+/// pixels on three sides, 0 without them): `Full` is the whole of `monitor`, no frame; `Float` has its client area `FLOAT_MARGIN` from
+/// the bottom right corner of `work`, and stays on the screen if the work area is smaller than it.
+#[must_use]
+pub fn stand_rect(stand: Stand, monitor: Px, work: Px, scale: f32, fr: i32) -> Option<Px> {
+    match stand {
+        Stand::Normal => None,
+        Stand::Full => Some(monitor),
+        Stand::Float { w, h } => {
+            let (cw, ch) = ((w * scale).round() as i32, (h * scale).round() as i32);
+            let m = (FLOAT_MARGIN * scale).round() as i32;
+            let (ww, wh) = (cw + 2 * fr, ch + fr);
+            let (right, bottom) = (work.2 - m + fr, work.3 - m + fr);
+            let (left, top) = ((right - ww).max(work.0), (bottom - wh).max(work.1));
+            Some((left, top, left + ww, top + wh))
+        }
+    }
+}
+
+/// What the host does to the window for a new stand.
+enum StandMove {
+    To { rect: Px, topmost: bool },
+    Back { wp: WINDOWPLACEMENT, topmost: bool },
+}
+
+fn current_placement(hwnd: HWND) -> WINDOWPLACEMENT {
+    // SAFETY: a query on our own window into a local.
+    unsafe {
+        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+        wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+        GetWindowPlacement(hwnd, &mut wp);
+        wp
+    }
+}
+
+/// The placement the place file keeps: the remembered normal one while another stand is on, the window's own otherwise.
+fn placement_to_save(normal: Option<WINDOWPLACEMENT>, now: WINDOWPLACEMENT) -> WINDOWPLACEMENT {
+    normal.unwrap_or(now)
+}
+
+/// The place file's text, `left top right bottom maximized`. `rcNormalPosition` is counted from the work area: `(dx, dy)` is where the
+/// work area starts on the screen.
+fn place_line(wp: &WINDOWPLACEMENT, dx: i32, dy: i32) -> String {
+    let r = wp.rcNormalPosition;
+    let max = i32::from(wp.showCmd == SW_SHOWMAXIMIZED as u32);
+    format!("{} {} {} {} {max}", r.left + dx, r.top + dy, r.right + dx, r.bottom + dy)
+}
+
+/// Carries out a `Stand` the host has planned, with no borrow of the host held.
+fn apply_stand(hwnd: HWND, want: Stand) {
+    let Some(mv) = with(hwnd, |h| h.plan_stand(want)).flatten() else { return };
+    let above = |top: bool| if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    // SAFETY: calls on our own window, made with no borrow of the host held (they send it WM_NCCALCSIZE, WM_SIZE and the like).
+    unsafe {
+        match mv {
+            StandMove::To { rect, topmost } => {
+                if IsZoomed(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetWindowPos(hwnd, above(topmost), rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            }
+            StandMove::Back { wp, topmost } => {
+                // the frame first (full screen has none), then the place: a window that was maximized is maximized again
+                SetWindowPos(hwnd, above(topmost), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                SetWindowPlacement(hwnd, &wp);
+            }
+        }
+    }
+}
+
+/// What a `WM_COPYDATA` message carries: the sender's tag and its bytes; None for no bytes, or more than [`COPYDATA_MAX`].
+///
+/// # Safety
+/// `cds` is null or points to a `COPYDATASTRUCT` whose `lpData` is readable for `cbData` bytes for as long as the result is used.
+unsafe fn copydata_payload<'a>(cds: *const COPYDATASTRUCT) -> Option<(usize, &'a [u8])> {
+    // SAFETY: as the caller promises.
+    let c = unsafe { cds.as_ref() }?;
+    let n = c.cbData as usize;
+    if c.lpData.is_null() || n == 0 || n > COPYDATA_MAX {
+        return None;
+    }
+    // SAFETY: as the caller promises.
+    Some((c.dwData, unsafe { std::slice::from_raw_parts(c.lpData.cast::<u8>(), n) }))
 }
 
 /// What must be done once the host is not borrowed: calls that send messages to the window itself.
 pub(crate) enum Deferred {
     Close,
     Act(Act),
+    Stand(Stand),
 }
 
 fn run_deferred(hwnd: HWND, later: Vec<Deferred>) {
@@ -380,6 +516,7 @@ fn run_deferred(hwnd: HWND, later: Vec<Deferred>) {
         // SAFETY: calls on our own window, made with no borrow of the host held (they send it messages).
         unsafe {
             match d {
+                Deferred::Stand(s) => apply_stand(hwnd, s),
                 Deferred::Close | Deferred::Act(Act::Close) => {
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
@@ -434,8 +571,10 @@ fn mods() -> (Mods, bool) {
     unsafe { (Mods { ctrl: GetKeyState(i32::from(VK_CONTROL)) < 0, shift: GetKeyState(i32::from(VK_SHIFT)) < 0 }, GetKeyState(i32::from(VK_MENU)) < 0) }
 }
 
+/// The stock cursor for `c`; null for `Hidden`, which is no cursor.
 fn cursor_id(c: Cursor) -> *const u16 {
     match c {
+        Cursor::Hidden => null(),
         Cursor::Arrow => IDC_ARROW,
         Cursor::Hand => IDC_HAND,
         Cursor::IBeam => IDC_IBEAM,
@@ -444,6 +583,12 @@ fn cursor_id(c: Cursor) -> *const u16 {
         Cursor::Move => IDC_SIZEALL,
         Cursor::Working => IDC_APPSTARTING,
     }
+}
+
+/// What `SetCursor` is given for `c`: null takes the cursor away while the pointer is over the window.
+fn cursor_handle(c: Cursor) -> HCURSOR {
+    // SAFETY: a stock cursor.
+    if c == Cursor::Hidden { null_mut() } else { unsafe { LoadCursorW(null_mut(), cursor_id(c)) } }
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -487,7 +632,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let composed = with(hwnd, |h| h.composed).unwrap_or_else(|| MAKING.get());
                 let rect = &mut *rect;
                 rect.top = before.top;
-                if IsZoomed(hwnd) != 0 {
+                if with(hwnd, |h| h.stand == Stand::Full) == Some(true) {
+                    *rect = before; // full screen: no frame at all, the client is the window
+                } else if IsZoomed(hwnd) != 0 {
                     // the window overhangs the monitor by its frame: the client starts at the monitor's edge
                     rect.top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
                 } else if !composed {
@@ -533,15 +680,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return 0;
         }
         WM_GETMINMAXINFO => {
-            if let Some((mw, mh, fr, composed)) = with(hwnd, |h| {
+            if let Some((mw, mh, fr, composed, full)) = with(hwnd, |h| {
                 let (mw, mh) = h.core.app.min_size();
-                (mw * h.core.scale, mh * h.core.scale, frame_px(h.dpi), h.composed)
+                (mw * h.core.scale, mh * h.core.scale, frame_px(h.dpi), h.composed, (h.stand == Stand::Full).then_some(h.full_size))
             }) {
                 // SAFETY: lParam points to this message's MINMAXINFO.
                 unsafe {
                     let mm = lp as *mut MINMAXINFO;
                     let side = if composed { 2 * fr } else { 0 };
                     (*mm).ptMinTrackSize = POINT { x: mw.round() as i32 + side, y: mh.round() as i32 + if composed { fr } else { 0 } };
+                    if let Some((w, h)) = full {
+                        // Windows would not let the window be larger than the primary monitor
+                        (*mm).ptMaxTrackSize = POINT { x: w, y: h };
+                    }
                 }
                 return 0;
             }
@@ -774,9 +925,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             });
         }
         WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT => {
-            if let Some(c) = with(hwnd, |h| h.core.cursor()) {
-                // SAFETY: a stock cursor.
-                unsafe { SetCursor(LoadCursorW(null_mut(), cursor_id(c))) };
+            if let Some(c) = with(hwnd, |h| {
+                let c = h.core.cursor();
+                h.cursor_hidden = c == Cursor::Hidden;
+                c
+            }) {
+                // SAFETY: a stock cursor, or none.
+                unsafe { SetCursor(cursor_handle(c)) };
                 return 1;
             }
         }
@@ -835,6 +990,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 None
             });
             return 0;
+        }
+        WM_COPYDATA => {
+            // SAFETY: lParam is the sender's COPYDATASTRUCT, and what it points to stays valid until this message has been answered
+            // (the send is synchronous); the bytes are used only inside the call below.
+            let taken = unsafe { copydata_payload(lp as *const COPYDATASTRUCT) }.and_then(|(tag, data)| with(hwnd, |h| h.core.copy_data(tag, data, now))).unwrap_or(false);
+            event(hwnd, |_| None);
+            return LRESULT::from(taken);
         }
         pacing::FRAME => {
             if pacing::received(hwnd as isize) {
@@ -1037,6 +1199,11 @@ pub(crate) fn create(app: Box<dyn App>, o: &Options, composed: bool, at: Option<
             timing: false,
             dark: None,
             lost: false,
+            stand: Stand::Normal,
+            normal: None,
+            topmost_before: false,
+            full_size: (0, 0),
+            cursor_hidden: false,
         };
         HOSTS.with_borrow_mut(|m| m.insert(hwnd as isize, host));
         with(hwnd, |h| h.core.app.start(hwnd as isize));
@@ -1152,5 +1319,82 @@ pub fn set_clipboard_text(hwnd: isize, text: &str) {
             }
         }
         CloseClipboard();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MONITOR: Px = (0, 0, 1920, 1080);
+    const WORK: Px = (0, 0, 1920, 1040);
+
+    fn placement(r: (i32, i32, i32, i32), show: i32) -> WINDOWPLACEMENT {
+        // SAFETY: a plain C struct of integers.
+        let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+        wp.rcNormalPosition = RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 };
+        wp.showCmd = show as u32;
+        wp
+    }
+
+    #[test]
+    fn full_screen_is_the_whole_monitor_and_normal_is_no_place_at_all() {
+        assert_eq!(stand_rect(Stand::Full, MONITOR, WORK, 1.0, 8), Some(MONITOR), "no frame: the invisible borders are not added");
+        let second = (-2560, 0, 0, 1440);
+        assert_eq!(stand_rect(Stand::Full, second, (-2560, 0, 0, 1400), 1.5, 12), Some(second), "a monitor left of the primary one");
+        assert_eq!(stand_rect(Stand::Normal, MONITOR, WORK, 1.0, 8), None, "the remembered place is what Normal goes back to");
+    }
+
+    #[test]
+    fn the_mini_window_stands_24_dips_from_the_work_areas_bottom_right_corner() {
+        let mini = Stand::Float { w: 400.0, h: 225.0 };
+        // the window is the client area and the system's invisible borders (8 px on the sides and the bottom)
+        let r = stand_rect(mini, MONITOR, WORK, 1.0, 8).unwrap();
+        assert_eq!(r, (1488, 791, 1904, 1024));
+        assert_eq!((WORK.2 - (r.2 - 8), WORK.3 - (r.3 - 8)), (24, 24), "what shows is 24 from the corner, above the taskbar");
+        assert_eq!((r.2 - r.0 - 16, r.3 - r.1 - 8), (400, 225), "and its client area is the size asked for");
+        // 150 %, on a monitor whose coordinates are negative
+        assert_eq!(stand_rect(mini, (-2560, 0, 0, 1440), (-2560, 0, 0, 1400), 1.5, 12), Some((-648, 1026, -24, 1376)));
+        // without the invisible borders (the fallback path)
+        assert_eq!(stand_rect(mini, MONITOR, WORK, 1.0, 0), Some((1496, 791, 1896, 1016)));
+        // a work area smaller than the window keeps it on the screen
+        assert_eq!(stand_rect(mini, (0, 0, 300, 200), (0, 0, 300, 200), 1.0, 0), Some((0, 0, 400, 225)));
+    }
+
+    #[test]
+    fn the_place_to_save_is_the_normal_windows_while_another_stand_is_on() {
+        let normal = placement((100, 50, 1160, 790), SW_SHOWNORMAL);
+        let mini = placement((1488, 791, 1904, 1024), SW_SHOWNORMAL);
+        assert_eq!(placement_to_save(Some(normal), mini).rcNormalPosition.left, 100, "closed in the mini player: the normal place comes back");
+        assert_eq!(placement_to_save(None, mini).rcNormalPosition.left, 1488, "in the normal stand it is the window's own, as before");
+        assert_eq!(place_line(&normal, 0, 40), "100 90 1160 830 0", "the work area's offset is added, as before");
+        assert_eq!(place_line(&placement((0, 0, 1000, 700), SW_SHOWMAXIMIZED), 0, 0), "0 0 1000 700 1");
+    }
+
+    #[test]
+    fn a_copydata_payload_is_its_tag_and_bytes_and_nothing_for_nothing_or_too_much() {
+        let bytes = b"a.mp4\0b.mp4\0".to_vec();
+        let mut cds = COPYDATASTRUCT { dwData: 7, cbData: bytes.len() as u32, lpData: bytes.as_ptr() as *mut _ };
+        // SAFETY: the structure points into `bytes`, which outlives each call.
+        unsafe {
+            assert_eq!(copydata_payload(&cds), Some((7, &bytes[..])));
+            assert_eq!(copydata_payload(std::ptr::null()), None, "no structure");
+            cds.cbData = 0;
+            assert_eq!(copydata_payload(&cds), None, "no bytes");
+            cds.cbData = COPYDATA_MAX as u32 + 1;
+            assert_eq!(copydata_payload(&cds), None, "more than the window will look at (and nothing of it is read)");
+            cds.cbData = bytes.len() as u32;
+            cds.lpData = null_mut();
+            assert_eq!(copydata_payload(&cds), None, "a size with no data");
+        }
+    }
+
+    #[test]
+    fn the_hidden_cursor_is_no_cursor_and_every_other_one_is_a_stock_cursor() {
+        assert!(cursor_id(Cursor::Hidden).is_null());
+        assert!(cursor_handle(Cursor::Hidden).is_null(), "SetCursor(null) takes it away");
+        for c in [Cursor::Arrow, Cursor::Hand, Cursor::IBeam, Cursor::SizeWE, Cursor::SizeNS, Cursor::Move, Cursor::Working] {
+            assert!(!cursor_id(c).is_null(), "{c:?}");
+        }
     }
 }

@@ -18,6 +18,8 @@ struct Log {
     doubles: u32,
     /// The keys the app was given and whether each was an auto-repeat.
     keys: Vec<(u32, bool)>,
+    /// The `WM_COPYDATA` payloads the app was given.
+    copied: Vec<(usize, Vec<u8>)>,
 }
 
 struct Fake(Rc<RefCell<Log>>);
@@ -31,6 +33,8 @@ impl App for Fake {
         button::button(c, f, 10, Rect::new(20.0, 80.0, 80.0, 34.0), "Save", Kind::Accent);
         button::button(c, f, 11, Rect::new(110.0, 80.0, 80.0, 34.0), "Open", Kind::Quiet);
         c.text("under", Rect::new(20.0, 200.0, 100.0, 20.0), Font::new(13.0, 400), Rgba::pure_white(1.0), Align::Start);
+        f.item(12, Rect::new(250.0, 130.0, 100.0, 40.0));
+        f.cursor(Cursor::Hidden);
         let cap = Caption { bg: Rgba::hex(0x1c1d22), title: "fake", sub: "", glyph: "M6 12h12", tile: [Rgba::hex(0xffb46b); 3], max: f.maximized(), tools_w: 0.0 };
         caption(c, f, Rect::new(0.0, 0.0, f.size.0, 48.0), &cap);
     }
@@ -52,6 +56,11 @@ impl App for Fake {
     }
     fn command(&mut self, tag: u32, choice: usize, _cx: &mut Cx) {
         self.0.borrow_mut().commands.push((tag, choice));
+    }
+    fn copy_data(&mut self, tag: usize, data: &[u8], cx: &mut Cx) -> bool {
+        self.0.borrow_mut().copied.push((tag, data.to_vec()));
+        cx.invalidate();
+        tag == 7
     }
 }
 
@@ -268,4 +277,61 @@ fn frames_are_wanted_only_while_something_moves() {
     r.frame();
     assert!(r.core.wants_frames(r.t + 10), "a hover is easing in");
     assert!(!r.core.wants_frames(r.t + 5000), "and has arrived");
+}
+
+#[test]
+fn a_toast_with_its_own_action_label_draws_that_label_and_answers_with_its_tag() {
+    use crate::widgets::overlay::TOAST_UNDO;
+    let mut r = Rig::new();
+    let mut cx = r.core.cx();
+    cx.toast("Frame saved", Some(4));
+    r.core.finish(cx, r.t);
+    assert_eq!(r.core.ov.toast_label(), Some("Undo"), "the old call is unchanged");
+    r.t += 1000;
+    r.frame();
+    let undo_w = r.core.hits().get(TOAST_UNDO).expect("the toast's button was named").r.w;
+    let mut cx = r.core.cx();
+    cx.toast_action("Frame saved", "Show in folder", 9, 18.0);
+    r.core.finish(cx, r.t);
+    assert_eq!(r.core.ov.toast_label(), Some("Show in folder"));
+    r.t += 1000;
+    r.frame();
+    assert!(r.core.hits().get(TOAST_UNDO).expect("the toast's button was named").r.w > undo_w, "the button is as wide as its own label");
+    r.click(TOAST_UNDO);
+    assert_eq!(r.log.borrow().commands, vec![(9, 0)]);
+}
+
+#[test]
+fn a_hidden_cursor_is_what_an_item_or_the_app_asks_for_and_goes_when_the_pointer_leaves_it() {
+    let mut r = Rig::new();
+    let (x, y) = r.centre(12);
+    r.core.pointer_move(x, y, r.t);
+    assert_eq!(r.core.cursor(), Cursor::Hidden, "over the item that asked for it");
+    r.core.pointer_move(30.0, 250.0, r.t);
+    assert_eq!(r.core.cursor(), Cursor::Arrow, "elsewhere nothing changed");
+    let mut cx = r.core.cx();
+    cx.cursor(Cursor::Hidden);
+    r.core.finish(cx, r.t);
+    assert_eq!(r.core.cursor(), Cursor::Hidden, "the app asked for it by itself, until the pointer moves");
+}
+
+#[test]
+fn a_stand_request_reaches_the_host_in_order_and_a_copydata_payload_reaches_the_app() {
+    use crate::frame::Stand;
+    let mut r = Rig::new();
+    let mut cx = r.core.cx();
+    cx.stand(Stand::Float { w: 400.0, h: 225.0 });
+    cx.set_title("mini");
+    cx.stand(Stand::Normal);
+    r.core.finish(cx, r.t);
+    let reqs = r.core.take_host();
+    assert!(matches!(reqs.as_slice(), [HostReq::Stand(Stand::Float { .. }), HostReq::Title(_), HostReq::Stand(Stand::Normal)]));
+    assert_eq!(Stand::default(), Stand::Normal);
+
+    assert!(r.core.copy_data(7, b"a\0b", r.t), "taken: the sender is told so");
+    assert!(!r.core.copy_data(8, b"x", r.t), "the app said no");
+    assert!(!r.core.copy_data(7, b"", r.t), "nothing to take");
+    assert!(!r.core.copy_data(7, &vec![1; COPYDATA_MAX + 1], r.t), "too big to look at");
+    assert_eq!(r.log.borrow().copied, vec![(7, b"a\0b".to_vec()), (8, b"x".to_vec())], "only what could be looked at was handed over");
+    assert!(r.core.take_redraw(), "what the app asked for while it took it is done");
 }
