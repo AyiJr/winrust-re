@@ -15,9 +15,14 @@ thread_local! {
 pub fn init_scale() {
     unsafe {
         let dc = GetDC(ptr::null_mut());
-        SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
+        set_dpi(GetDeviceCaps(dc, LOGPIXELSX as i32) as u32);
         ReleaseDC(ptr::null_mut(), dc);
     }
+}
+
+/// The scale of `sc` from a DPI (96 = 1.0): the system's at start, then the desktop window's own (it changes with the display scale).
+pub fn set_dpi(dpi: u32) {
+    if dpi != 0 { SCALE.set(dpi as f32 / 96.0); }
 }
 
 pub fn sc(v: i32) -> i32 { (v as f32 * SCALE.get()).round() as i32 }
@@ -86,4 +91,19 @@ pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
 pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
     SetTextColor(dc, c);
     DrawTextW(dc, w(s).as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scale_follows_the_dpi_it_is_given_and_ignores_zero() {
+        set_dpi(144);
+        assert_eq!(sc(100), 150);
+        set_dpi(0);
+        assert_eq!(sc(100), 150, "no DPI: the scale stays");
+        set_dpi(96);
+        assert_eq!(sc(100), 100);
+    }
 }
