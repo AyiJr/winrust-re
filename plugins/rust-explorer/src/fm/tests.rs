@@ -362,6 +362,29 @@ fn ctrl_l_and_f4_edit_the_address_a_path_goes_there_and_question_mark_searches()
 }
 
 #[test]
+fn a_share_typed_in_the_address_box_that_is_not_open_asks_for_the_login_on_a_worker_and_opens_when_it_is_there() {
+    let mut t = T::new("folder");
+    t.ctrl(L);
+    t.fm.addr.set_text(r"\\nas\media\films");
+    t.press(VK_RETURN);
+    // nothing is waited for here: the window asked the machine, and the box neither opened nor shook yet
+    assert!(t.calls().contains(&r#"NetConnect("\\\\nas\\media\\films")"#.to_string()), "{:?}", t.calls());
+    assert!(t.fm.addr_edit && !t.fm.addr_bad);
+    // the login failed or was cancelled
+    t.fm.net_done(PathBuf::from(r"\\nas\media\films"), false, &mut Cx::default());
+    assert!(t.fm.addr_edit && t.fm.addr_bad);
+    // it worked: the folder opens (a folder of the fake machine stands for the share)
+    t.fm.net_done(PathBuf::from(r"C:\Projects\atlas"), true, &mut Cx::default());
+    assert_eq!(t.dir(), r"C:\Projects\atlas");
+    assert!(!t.fm.addr_edit);
+    // a path that is no share is not sent to the login
+    t.ctrl(L);
+    t.fm.addr.set_text(r"C:\no\such\folder");
+    t.press(VK_RETURN);
+    assert!(t.fm.addr_bad && !t.calls().iter().any(|c| c.starts_with("NetConnect")));
+}
+
+#[test]
 fn backspace_in_the_address_box_edits_it_and_does_not_go_up() {
     let mut t = T::new("folder");
     t.press(VK_RETURN); // Projects

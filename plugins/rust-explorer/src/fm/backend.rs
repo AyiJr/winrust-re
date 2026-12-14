@@ -107,6 +107,9 @@ pub enum Flag {
 pub enum Do {
     /// A file: its default app, or the photo viewer for a picture.
     Open(PathBuf),
+    /// A `\\server\share` typed in the address box that is not open: Windows asks for the login, on a worker (it waits for the server
+    /// and the box). The window gets `MSG_NET` with a `Box<(PathBuf, bool)>`: the path and whether it is a folder now.
+    NetConnect(PathBuf),
     /// "Run as administrator".
     RunAs(PathBuf),
     Clip { paths: Vec<PathBuf>, cut: bool },

@@ -19,7 +19,7 @@ use winrust_ui::{
 
 use super::{
     backend::{BinDone, Do},
-    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NEWTAB, MSG_OPEN, MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
+    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NET, MSG_NEWTAB, MSG_OPEN,MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
     model::*,
 };
 
@@ -639,6 +639,11 @@ impl App for Fm {
                 let p = unsafe { *Box::from_raw(lp as *mut PathBuf) };
                 let dir = p.is_dir();
                 if dir || (crate::look_zip(&p) && self.be.is_target(&p)) { self.go(p, cx) } else { self.start_file(p, cx) }
+            }
+            MSG_NET => {
+                // SAFETY: `wp` is the `Box<(PathBuf, bool)>` the login's worker posted for this window, taken back exactly once.
+                let (p, ok) = unsafe { *Box::from_raw(wp as *mut (PathBuf, bool)) };
+                self.net_done(p, ok, cx);
             }
             MSG_NEWTAB => {
                 // SAFETY: `lp` is the `Box<PathBuf>` the bar's menu posted for this message, taken back exactly once.
