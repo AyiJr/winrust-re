@@ -203,6 +203,39 @@ pub fn ensure_explorer_shell() -> bool {
     up()
 }
 
+/// Whether a Winlogon `Shell` value starts Explorer (unset or empty means Explorer too).
+fn is_explorer_shell_value(shell: Option<&str>) -> bool {
+    shell.is_none_or(|s| s.trim().is_empty() || s.to_ascii_lowercase().trim_matches('"').ends_with("explorer.exe"))
+}
+
+/// Whether Windows starts Explorer as this user's shell (HKCU Winlogon\Shell overrides HKLM; rs-shell's user mode sets it).
+fn explorer_is_configured_shell() -> bool {
+    const WL: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+    let shell = crate::reg::get_text(&format!(r"HKCU\{WL}"), "Shell").or_else(|| crate::reg::get_text(&format!(r"HKLM\{WL}"), "Shell"));
+    is_explorer_shell_value(shell.as_deref())
+}
+
+/// At sign-in Explorer and WinRust start together, and Explorer becomes the shell only if no other desktop (Progman) or
+/// taskbar (Shell_TrayWnd) is there yet: with the bar or the rust-explorer desktop up first, the session had no shell
+/// Explorer at all, and so no Settings (Win+I did nothing or left the desktop black). While Explorer is meant to stay the
+/// shell (ReplaceExplorer off), our windows wait for it. Returns at once in every other case, gives up when no explorer.exe
+/// has appeared within 10 s (it is not coming) and after `max` in any case. True when Explorer is the shell (after upstream #467).
+pub fn wait_for_explorer(max: Duration) -> bool {
+    let up = || explorer_shell() && explorer_tray();
+    if up() || crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1) || !explorer_is_configured_shell() {
+        return up();
+    }
+    let t = std::time::Instant::now();
+    while !up() {
+        let e = t.elapsed();
+        if e >= max || (e >= Duration::from_secs(10) && proc::pids("explorer.exe").is_empty()) {
+            return false;
+        }
+        sleep(Duration::from_millis(250));
+    }
+    true
+}
+
 fn has_desktop(p: u32) -> bool {
     proc::cmdline(p).is_some_and(|c| c.contains("--desktop"))
 }
@@ -401,7 +434,7 @@ pub fn open_windows(uri: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Win, frame_of, own_page, settings_window, shows, w};
+    use super::{Win, frame_of, is_explorer_shell_value, own_page, settings_window, shows, w};
     use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 
     fn h(n: usize) -> HWND {
@@ -428,6 +461,15 @@ mod tests {
         assert!(shows(old, |x| x == h(1)) && shows(old, |x| x == h(3)));
         assert!(!shows(old, |_| false));
         assert!(shows(Win { core: h(1), frame: h(1), child: false }, |x| x == h(1)));
+    }
+
+    #[test]
+    fn explorer_as_the_configured_shell() {
+        assert!(is_explorer_shell_value(None));
+        assert!(is_explorer_shell_value(Some("  ")));
+        assert!(is_explorer_shell_value(Some("explorer.exe")));
+        assert!(is_explorer_shell_value(Some("\"C:\\Windows\\Explorer.exe\"")));
+        assert!(!is_explorer_shell_value(Some("C:\\Program Files\\rs-shell\\rs-shell.exe")));
     }
 
     /// The real layouts, made from windows of this process that carry the CoreWindow class (hidden, nothing on screen).

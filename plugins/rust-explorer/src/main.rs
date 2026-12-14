@@ -138,6 +138,8 @@ fn main() {
         let code = fm::open(dir, pick);
         winrust_ui::window::quit(code as u32);
     }
+    // a Progman window of ours up before Explorer's kept a sign-in Explorer from becoming the shell (no Settings, no Win+I)
+    winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
     unsafe {
         SetProcessDPIAware(); // sharp text at any scaling; every size below goes through gdi::sc
         gdi::init_scale();
