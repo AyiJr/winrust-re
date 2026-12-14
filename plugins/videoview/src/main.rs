@@ -118,6 +118,14 @@ fn main() {
             quit(2);
         }
     };
+    // the engine's own self-test, which the generic ones of the ui crate know nothing of: it needs a clip
+    if let Some(i) = args.iter().position(|a| a == "--selftest") {
+        match args.get(i + 1).map(String::as_str) {
+            Some("engine") => quit(engine::mf::selftest(&args[i + 2..]) as u32),
+            Some("probe") => quit(probe::selftest(&args[i + 2..]) as u32),
+            _ => {}
+        }
+    }
     if let Some(code) = winrust_ui::render::cli(&args, view::demo::demo, &STATES) {
         quit(code as u32);
     }

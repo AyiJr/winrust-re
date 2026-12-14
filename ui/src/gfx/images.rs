@@ -222,6 +222,40 @@ impl Canvas<'_> {
         Some(Picture { bmp, epoch: self.dev().epoch, w: w as f32 / s, h: h as f32 / s })
     }
 
+    /// A texture that another Direct3D 11 device made (`D3D11_RESOURCE_MISC_SHARED`, premultiplied BGRA, bound as a shader resource)
+    /// and shared by its handle, as a picture that [`Canvas::picture_in`] draws: the decoder's frames, without a copy through the CPU.
+    /// The other device must be on this one's adapter (`adapter_luid`) and must have flushed what it wrote. The picture shows the
+    /// texture itself, so a frame written into it later shows at the next draw; one made per handle is kept and drawn again. `None`
+    /// for a handle that does not open, a texture of another size or format, or a software device.
+    pub fn shared_picture(&mut self, handle: isize, w: u32, h: u32) -> Option<Picture> {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
+        use windows::Win32::Graphics::Dxgi::IDXGISurface;
+        if handle == 0 || w == 0 || h == 0 {
+            return None;
+        }
+        let (ctx, s, d3d) = (self.dev().ctx.clone(), self.g.scale, current_dev()?.d3d.clone());
+        // SAFETY: the handle is the other device's; a bad one is refused by OpenSharedResource. The bitmap holds the surface.
+        unsafe {
+            let mut opened: Option<ID3D11Texture2D> = None;
+            d3d.OpenSharedResource(HANDLE(handle as *mut _), &mut opened).ok()?;
+            let tex = opened?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut desc);
+            if (desc.Width, desc.Height, desc.Format) != (w, h, DXGI_FORMAT_B8G8R8A8_UNORM) {
+                return None;
+            }
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0 * s,
+                dpiY: 96.0 * s,
+                ..Default::default()
+            };
+            let bmp = ctx.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>().ok()?, Some(&props)).ok()?;
+            Some(Picture { bmp: bmp.cast().ok()?, epoch: self.dev().epoch, w: w as f32 / s, h: h as f32 / s })
+        }
+    }
+
     /// Whether `p` was made on the device in use now (after a lost device it draws nothing and must be made again).
     pub fn is_current(&mut self, p: &Picture) -> bool {
         p.epoch == self.dev().epoch
