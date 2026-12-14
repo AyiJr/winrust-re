@@ -252,7 +252,8 @@ const KNOWN: [&str; 63] = [
     "mp4", "mkv", "webm", "mov", "avi", "wmv", "m4v", "mp3", "flac", "wav", "ogg", "m4a", "aac", "opus",
 ];
 
-/// A video the shell can take a frame of: its row shows that frame, like a photograph's.
+/// A video the shell can take a frame of: its row shows that frame, like a photograph's. Also the files our video player is started
+/// for (`files::is_vid`): the same list as videoview's EXTS.
 #[must_use]
 pub fn is_video(ext: &str) -> bool {
     matches!(ext, "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "m4v")
