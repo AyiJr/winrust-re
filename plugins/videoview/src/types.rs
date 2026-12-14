@@ -234,6 +234,22 @@ pub struct PlayError {
     pub detail: String,
 }
 
+/// The Microsoft Store product that adds a decoder for the codec `codec` (the display name `probe` gives: "HEVC (H.265)", "AV1"), or
+/// `None` where the Store sells nothing for it (Indeo, DivX) or the page has not been checked. Every id below was read back from the
+/// Store's own catalogue (title and price) on 2026-12-14. HEVC is the free "from Device Manufacturer" listing; the paid
+/// "HEVC Video Extensions" is 9NMZLZ57R3T7.
+pub fn store_product(codec: &str) -> Option<&'static str> {
+    const TABLE: [(&str, &str); 4] = [("HEVC", "9N4WGH0Z6VHQ"), ("AV1", "9MVZQVXJBQ9V"), ("VP9", "9N4D0MSMP0PT"), ("MPEG-2", "9N95Q1ZZPMH4")];
+    TABLE.iter().find(|(c, _)| codec.starts_with(c)).map(|(_, id)| *id)
+}
+
+impl PlayError {
+    /// The address that opens the Store page of the decoder this error is missing; only for a codec with no decoder on this machine.
+    pub fn store_page(&self) -> Option<String> {
+        store_product(&self.codec).filter(|_| self.kind == ErrorKind::NoDecoder).map(|id| format!("ms-windows-store://pdp/?ProductId={id}"))
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // the state's small enums
 
@@ -459,6 +475,8 @@ pub enum Cmd {
     /// Show this file in its folder: the button of the "Frame saved" toast (an addition of step 1.8: `ShowInFolder` names only the playing
     /// file, and a toast's button can carry nothing but a `Cmd`).
     Reveal(PathBuf),
+    /// The error card's "Get extension" button: the Store page of the missing decoder (an addition of step 3.7).
+    OpenStore,
     /// "Browse Videos".
     Browse,
     /// "Open link..." (a toast only, until the later step).
@@ -547,6 +565,8 @@ pub enum Fx {
     // the shell and the disk
     SaveFrame,
     Reveal(PathBuf),
+    /// Open this `ms-windows-store://` address (step 3.7).
+    OpenStore(String),
     Browse,
     BrowseSubs,
     /// Write the resume line of the current file now.
@@ -569,6 +589,19 @@ mod tests {
         assert_eq!((s.volume, s.mute, s.sub_size, s.aspect, s.side), (72, false, SubSize::Medium, Aspect::Fit, None));
         assert!(s.ambient && s.autoplay && !s.remaining);
         assert_eq!(Stand::default(), Stand::Normal);
+    }
+
+    #[test]
+    fn only_a_missing_decoder_of_a_codec_the_store_sells_has_a_page() {
+        let err = |kind, codec: &str| PlayError { kind, codec: codec.into(), code: 0, detail: String::new() };
+        assert_eq!(err(ErrorKind::NoDecoder, "HEVC (H.265)").store_page().as_deref(), Some("ms-windows-store://pdp/?ProductId=9N4WGH0Z6VHQ"));
+        assert_eq!(err(ErrorKind::NoDecoder, "AV1").store_page().as_deref(), Some("ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V"));
+        assert_eq!(err(ErrorKind::NoDecoder, "VP9").store_page().as_deref(), Some("ms-windows-store://pdp/?ProductId=9N4D0MSMP0PT"));
+        assert_eq!(err(ErrorKind::NoDecoder, "MPEG-2").store_page().as_deref(), Some("ms-windows-store://pdp/?ProductId=9N95Q1ZZPMH4"));
+        // nothing for a codec the Store has nothing for, for a file that merely is not readable, or with no codec named
+        for e in [err(ErrorKind::NoDecoder, "Indeo 5"), err(ErrorKind::NoDecoder, ""), err(ErrorKind::Unsupported, "HEVC (H.265)"), err(ErrorKind::Damaged, "AV1")] {
+            assert_eq!(e.store_page(), None, "{e:?}");
+        }
     }
 
     #[test]

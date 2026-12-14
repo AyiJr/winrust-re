@@ -23,7 +23,7 @@ use crate::store;
 use crate::subs::{self, Subs};
 use crate::time;
 use crate::types::{
-    AbLoop, Aspect, Cmd, Event, Fx, Hdr, Hud, HudIcon, Ms, Media, PlayError, Pop, Resume, Secs, Settings, Side, Source, Stand, SubFile, SubSize, SubSource, Toast,
+    AbLoop, Aspect, Cmd, ErrorKind, Event, Fx, Hdr, Hud, HudIcon, Ms, Media, PlayError, Pop, Resume, Secs, Settings, Side, Source, Stand, SubFile, SubSize, SubSource, Toast,
     ToastAction, rule,
 };
 
@@ -592,6 +592,7 @@ impl Player {
                 }
             }
             Cmd::Reveal(p) => fx.push(Fx::Reveal(p)),
+            Cmd::OpenStore => fx.extend(self.error.as_ref().and_then(PlayError::store_page).map(Fx::OpenStore)),
             Cmd::Browse => fx.push(Fx::Browse),
             Cmd::OpenLink => {
                 let text = t!("Открытие ссылок появится позже", "Opening links is coming later", ja: "リンクを開く機能は後日追加されます", pt: "Abrir links será adicionado mais tarde", zh: "打开链接功能将在稍后推出");
@@ -646,6 +647,18 @@ impl Player {
 
     fn show_hud(&mut self, icon: HudIcon, text: impl Into<String>, now: Ms) {
         self.hud = Some((Hud { icon, text: text.into() }, now));
+    }
+
+    /// An error about a stream that cannot be decoded names the codec of the file's picture, as the probe read it from the stream: the
+    /// engine knows only that "a decoder" is missing. Called when either the error or the facts arrive, whichever is last.
+    fn name_the_codec(&mut self) {
+        let codec = self.media.as_ref().and_then(|m| m.video.as_ref()).map(|v| v.codec.as_str()).filter(|c| !c.is_empty());
+        if let (Some(e), Some(codec)) = (self.error.as_mut(), codec)
+            && e.codec.is_empty()
+            && matches!(e.kind, ErrorKind::NoDecoder | ErrorKind::Unsupported)
+        {
+            e.codec = codec.to_owned();
+        }
     }
 
     fn say(&mut self, text: String, action: Option<ToastAction>, now: Ms) {
@@ -1070,6 +1083,7 @@ impl Player {
                     self.duration = m.duration;
                 }
                 self.media = Some(m);
+                self.name_the_codec();
                 self.apply_restore(true, now, fx);
             }
             Event::Opened { duration } => {
@@ -1122,7 +1136,12 @@ impl Player {
                 fx.push(Fx::KeepAwake(false));
             }
             Event::Error(err) => {
-                self.error = Some(err);
+                // the engine and the probe each say why, in either order: the one that knows more stays (the probe's is `Other` for what
+                // it has no word for)
+                if !(err.kind == ErrorKind::Other && self.error.is_some()) {
+                    self.error = Some(err);
+                }
+                self.name_the_codec();
                 self.playing = false;
                 self.buffering = false;
                 self.seeking = None;
@@ -1390,6 +1409,55 @@ mod tests {
         assert!(!p.apply(Cmd::Event(Event::Position(5.0)), 9999).contains(&Fx::SaveResume));
         assert!(p.apply(Cmd::Event(Event::Position(6.0)), 10_000).contains(&Fx::SaveResume));
         assert_eq!(p.resume()[0].seconds, 6.0);
+    }
+
+    fn failure(kind: ErrorKind) -> Event {
+        Event::Error(PlayError { kind, codec: String::new(), code: -1, detail: String::new() })
+    }
+
+    fn coded(codec: &str) -> Media {
+        let mut m = media(1920, 1080, 24.0, None);
+        m.video.as_mut().unwrap().codec = codec.into();
+        m
+    }
+
+    #[test]
+    fn a_missing_decoder_is_named_by_the_probes_codec_whichever_comes_last_and_the_store_page_follows() {
+        // the engine's error first, the facts after
+        let mut p = player(1, 0);
+        p.apply(Cmd::Event(failure(ErrorKind::NoDecoder)), 1000);
+        assert_eq!(p.error.as_ref().map(|e| e.codec.as_str()), Some(""));
+        assert!(p.apply(Cmd::OpenStore, 1000).is_empty(), "no codec, no page");
+        with_media(&mut p, coded("HEVC (H.265)"));
+        assert_eq!(p.error.as_ref().map(|e| e.codec.as_str()), Some("HEVC (H.265)"));
+        let fx = p.apply(Cmd::OpenStore, 1100);
+        assert_eq!(fx, vec![Fx::OpenStore("ms-windows-store://pdp/?ProductId=9N4WGH0Z6VHQ".into())]);
+        // the facts first, the error after
+        let mut p = player(1, 0);
+        with_media(&mut p, coded("AV1"));
+        p.apply(Cmd::Event(failure(ErrorKind::NoDecoder)), 1000);
+        assert_eq!(p.error.as_ref().map(|e| e.codec.as_str()), Some("AV1"));
+        assert!(p.apply(Cmd::OpenStore, 1100).contains(&Fx::OpenStore("ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V".into())));
+        assert!(!p.playing && !p.has_video());
+        // a codec the Store has nothing for is named but sends nowhere; a damaged file is not blamed on a codec
+        let mut p = player(1, 0);
+        with_media(&mut p, coded("Indeo 5"));
+        p.apply(Cmd::Event(failure(ErrorKind::NoDecoder)), 1000);
+        assert_eq!(p.error.as_ref().map(|e| e.codec.as_str()), Some("Indeo 5"));
+        assert!(p.apply(Cmd::OpenStore, 1100).is_empty());
+        let mut p = player(1, 0);
+        with_media(&mut p, coded("HEVC (H.265)"));
+        p.apply(Cmd::Event(failure(ErrorKind::Damaged)), 1000);
+        assert_eq!(p.error.as_ref().map(|e| e.codec.as_str()), Some(""));
+        assert!(p.apply(Cmd::OpenStore, 1100).is_empty());
+        // the probe's `Other` does not wipe out what the engine knew
+        let mut p = player(1, 0);
+        p.apply(Cmd::Event(failure(ErrorKind::NoDecoder)), 1000);
+        p.apply(Cmd::Event(failure(ErrorKind::Other)), 1001);
+        assert_eq!(p.error.as_ref().map(|e| e.kind), Some(ErrorKind::NoDecoder));
+        // a new file starts clean
+        p.start(queue(1, 0), 2000);
+        assert!(p.error.is_none());
     }
 
     #[test]

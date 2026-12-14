@@ -363,6 +363,12 @@ impl View {
                 Fx::KeepAwake(on) => self.keep_awake(on),
                 // step 3.6: the frame as it is shown goes into a PNG, and "Show" in the toast opens its folder
                 Fx::SaveFrame | Fx::Reveal(_) => {}
+                // step 3.7: the Store page of the missing decoder (only the program's own window opens the Store)
+                Fx::OpenStore(url) => {
+                    if self.live.system {
+                        crate::shell::open_store(&url);
+                    }
+                }
                 // step 3.3: the browse dialog
                 Fx::Browse => {}
                 Fx::SaveResume => self.save_resume(),

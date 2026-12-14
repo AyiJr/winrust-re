@@ -49,8 +49,11 @@ fn failed(what: &str, e: &windows::core::Error) -> PlayError {
 
 /// The four-character code of a Media Foundation video subtype, when it is one ("H264", "hvc1"); `None` for a GUID of another kind.
 fn fourcc_of(g: &GUID) -> Option<String> {
-    let base = g.data2 == 0 && g.data3 == 0x10 && g.data4 == [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71];
-    let b = g.data1.to_le_bytes();
+    // the system's own base, and the one the mp4 source makes for a sample entry it has no name for (seen with "zzz1" and "mp4v"),
+    // whose first number holds the four characters the other way round
+    let system = g.data2 == 0 && g.data3 == 0x10 && g.data4 == [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71];
+    let mp4 = g.data2 == 0x767a && g.data3 == 0x494d && g.data4 == [0xb4, 0x78, 0xf2, 0x9d, 0x25, 0xdc, 0x90, 0x37];
+    let (base, b) = (system || mp4, if mp4 { g.data1.to_be_bytes() } else { g.data1.to_le_bytes() });
     (base && b.iter().all(|c| c.is_ascii_graphic() || *c == b' ')).then(|| String::from_utf8_lossy(&b).into_owned())
 }
 
