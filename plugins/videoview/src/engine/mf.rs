@@ -110,7 +110,7 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
 
 /// What the engine says about a file it could not play, as the player's error. The numbers are Media Foundation's: `code` is the
 /// engine's coarse class (`MF_MEDIA_ENGINE_ERR`), `hr` the HRESULT behind it.
-fn engine_error(code: usize, hr: u32) -> PlayError {
+pub(crate) fn engine_error(code: usize, hr: u32) -> PlayError {
     let kind = match hr {
         0xC00D_5212 => ErrorKind::NoDecoder,                                         // MF_E_TOPO_CODEC_NOT_FOUND
         0xC00D_36C4 | 0xC00D_36B4 | 0xC00D_36B9 => ErrorKind::Unsupported,           // unsupported byte stream, invalid media type, invalid format
@@ -297,7 +297,7 @@ fn make(cfg: Config) -> Result<MediaFoundation, PlayError> {
 }
 
 /// A number out of a property variant of any of the integer or float kinds.
-fn variant_number(pv: &PROPVARIANT) -> Option<u64> {
+pub(crate) fn variant_number(pv: &PROPVARIANT) -> Option<u64> {
     // SAFETY: the union member read is the one the variant's type says is set.
     unsafe {
         let a = &pv.Anonymous.Anonymous;
@@ -1254,7 +1254,7 @@ pub(crate) mod synth {
     /// The frame number burnt into a picture of the clip (at its own size).
     pub fn number_of(p: &Pixels) -> u32 {
         (0..8).fold(0, |acc, k| {
-            let [r, g, b] = colour_at(p, (p.w / 8) * k + p.w / 16, p.h - 8);
+            let [r, g, b] = colour_at(p, (p.w / 8) * k + p.w / 16, p.h - p.h / 12);
             (acc << 1) | u32::from(u32::from(r) + u32::from(g) + u32::from(b) > 380)
         })
     }
