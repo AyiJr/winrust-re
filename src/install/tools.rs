@@ -145,7 +145,7 @@ pub(crate) fn wz_install() -> Result<(), String> {
     let pf = program_files();
     if disk::old_copy(&pf).is_some() {
         disk::carry_place_here(); // the window opens where it was
-        let _ = run("taskkill", &["/f", "/im", disk::OLD_EXE]); // only when the exe in our folder is ours: another product's WizTree is not touched
+        winrust_common::proc::kill_exe(&disk::old_dir(&pf).join(disk::OLD_EXE)); // by path, and only when the exe in that folder is ours: the real WizTree.exe is not touched
         soft(
             t!("старая папка wiztree не удалена", "the old wiztree folder was not removed", ja: "古い wiztree フォルダーを削除できませんでした", pt: "a pasta antiga wiztree não foi removida", zh: "旧的 wiztree 文件夹未能删除"),
             wz_retire_old(&pf, 10),
@@ -159,7 +159,7 @@ pub(crate) fn wz_uninstall() -> Result<(), String> {
     let new = tool_remove(disk::EXE, &wz_dir(), Some("WinRust Disk"));
     let pf = program_files();
     let old = if disk::old_copy(&pf).is_some() {
-        let _ = run("taskkill", &["/f", "/im", disk::OLD_EXE]);
+        winrust_common::proc::kill_exe(&disk::old_dir(&pf).join(disk::OLD_EXE));
         wz_retire_old(&pf, 10)
     } else {
         Ok(())

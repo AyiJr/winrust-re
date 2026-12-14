@@ -57,6 +57,11 @@ pub fn children(parents: &[u32]) -> Vec<u32> {
 
 /// Exe file name of one process (`SearchHost.exe`), without a snapshot of all of them. None when it cannot be opened.
 pub fn exe_name(pid: u32) -> Option<String> {
+    exe_path(pid).map(|path| path.rsplit('\\').next().unwrap_or("").to_string())
+}
+
+/// Full path of the exe of one process. None when it cannot be opened.
+pub fn exe_path(pid: u32) -> Option<String> {
     use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -70,9 +75,18 @@ pub fn exe_name(pid: u32) -> Option<String> {
         if !ok || n as usize > b.len() {
             return None;
         }
-        let path = String::from_utf16_lossy(&b[..n as usize]);
-        Some(path.rsplit('\\').next().unwrap_or("").to_string())
+        Some(String::from_utf16_lossy(&b[..n as usize]))
     }
+}
+
+/// Ends every process started from the exe at `path`. By path, not by name: `taskkill /im wiztree.exe` also ends the real
+/// WizTree (its 32-bit exe is WizTree.exe), and a name is no proof of anything. Returns how many were ended (after upstream #476).
+pub fn kill_exe(path: &std::path::Path) -> usize {
+    let want = path.to_string_lossy().to_lowercase();
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return 0 };
+    let hits: Vec<u32> = pids(&name).into_iter().filter(|&p| exe_path(p).is_some_and(|e| e.to_lowercase() == want)).collect();
+    hits.iter().for_each(|&p| kill(p));
+    hits.len()
 }
 
 /// Pids of the processes with this exe name (case-insensitive, e.g. `explorer.exe`).
@@ -426,6 +440,26 @@ mod tests {
             assert_eq!(super::process_elevated(p.pid()), Some(false), "the child of an elevated caller has the user's normal token");
         }
         p.wait();
+    }
+
+    /// Ended by path: a copy of ping.exe in a temp folder is ended by its own path, and the same name from another folder is not.
+    #[test]
+    fn kill_exe_ends_the_exe_at_that_path_only() {
+        let id = std::process::id();
+        let dir = std::env::temp_dir().join(format!("winrust-kill-exe-{id}"));
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let ping = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+        let mine = dir.join(format!("wr-kill-{id}.exe"));
+        std::fs::copy(&ping, &mine).unwrap();
+        let mut child = std::process::Command::new(&mine).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let wanted = other.join(mine.file_name().unwrap());
+        assert_eq!(super::exe_path(child.id()).map(|p| p.to_lowercase()), Some(mine.to_string_lossy().to_lowercase()));
+        assert_eq!(super::kill_exe(&wanted), 0, "the same name in another folder is not ours to end");
+        assert!(child.try_wait().unwrap().is_none(), "still running");
+        assert_eq!(super::kill_exe(&mine), 1);
+        assert!(child.wait().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

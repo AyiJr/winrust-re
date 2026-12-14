@@ -21,9 +21,16 @@ pub fn old_dir(pf: &Path) -> PathBuf {
     pf.join(OLD_NAME)
 }
 
-/// An old copy of this program: `Program Files\wiztree\wiztree.exe`, and only when that folder holds nothing but our exe. The real
-/// WizTree installs into the same (case-insensitive) folder name with `WizTree64.exe` and an uninstaller next to it: that one is
-/// somebody else's product and is never started, moved or deleted by WinRust.
+/// Our exe carries the WinRust name in its texts (the window class and title, every version since v0.2.1); the real WizTree's
+/// WizTree.exe does not.
+fn has_mark(bytes: &[u8]) -> bool {
+    bytes.windows(7).any(|w| w == b"WinRust")
+}
+
+/// An old copy of this program: `Program Files\wiztree\wiztree.exe`, and only when that folder holds nothing but an exe that is
+/// ours. The real WizTree installs into the same (case-insensitive) folder name with `WizTree64.exe` and an uninstaller next to
+/// it, and a lone `WizTree.exe` there is still not ours without the WinRust name in it: that one is somebody else's product
+/// and is never started, moved or deleted by WinRust.
 pub fn old_copy(pf: &Path) -> Option<PathBuf> {
     let dir = old_dir(pf);
     let exe = dir.join(OLD_EXE);
@@ -34,7 +41,7 @@ pub fn old_copy(pf: &Path) -> Option<PathBuf> {
         let n = e.file_name().to_string_lossy().to_lowercase();
         n.ends_with(".exe") && n != OLD_EXE
     });
-    (!foreign).then_some(exe)
+    (!foreign && std::fs::read(&exe).is_ok_and(|b| has_mark(&b))).then_some(exe)
 }
 
 /// The exe to start: the new one, else the old copy that is still there until the next update.
@@ -73,6 +80,9 @@ mod tests {
         d
     }
 
+    /// What our own old exe holds: the WinRust name among other bytes.
+    const OURS: &str = "MZ.. WinRustDisk WinRust Disk ..";
+
     fn put(p: &Path, s: &str) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, s).unwrap();
@@ -82,7 +92,7 @@ mod tests {
     fn the_new_exe_is_preferred_and_the_old_copy_is_the_fallback() {
         let pf = temp("exe");
         assert_eq!(exe_in(&pf), None);
-        put(&pf.join(r"wiztree\wiztree.exe"), "old");
+        put(&pf.join(r"wiztree\wiztree.exe"), OURS);
         assert_eq!(exe_in(&pf), Some(pf.join(r"wiztree\wiztree.exe")));
         put(&pf.join(r"winrust-disk\winrust-disk.exe"), "new");
         assert_eq!(exe_in(&pf), Some(pf.join(r"winrust-disk\winrust-disk.exe")));
@@ -97,9 +107,15 @@ mod tests {
         assert_eq!(old_copy(&pf), None, "the real WizTree next to it: hands off");
         assert_eq!(exe_in(&pf), None);
         let _ = fs::remove_dir_all(&pf);
+        // a lone WizTree.exe (no other exe beside it) without our name in it is the real one as well
+        let pf = temp("lone");
+        put(&pf.join(r"WizTree\WizTree.exe"), "MZ.. WizTree by Antibody Software ..");
+        assert_eq!(old_copy(&pf), None, "no WinRust in it: not ours");
+        assert_eq!(exe_in(&pf), None);
+        let _ = fs::remove_dir_all(&pf);
         // an interrupted swap of ours leaves .old / .new files: those are still ours
         let pf = temp("leftovers");
-        put(&pf.join(r"wiztree\wiztree.exe"), "ours");
+        put(&pf.join(r"wiztree\wiztree.exe"), OURS);
         put(&pf.join(r"wiztree\wiztree.exe.old"), "ours");
         assert!(old_copy(&pf).is_some());
         let _ = fs::remove_dir_all(&pf);

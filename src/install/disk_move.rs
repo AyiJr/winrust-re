@@ -62,6 +62,9 @@ mod tests {
         d
     }
 
+    /// What our own old exe holds: the WinRust name among other bytes (a real WizTree.exe has none).
+    const OURS: &str = "MZ.. WinRustDisk WinRust Disk ..";
+
     fn put_file(p: &Path, s: &str) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, s).unwrap();
@@ -70,7 +73,7 @@ mod tests {
     #[test]
     fn retiring_the_old_copy_removes_its_files_and_its_folder() {
         let pf = temp("retire");
-        put_file(&pf.join(r"wiztree\wiztree.exe"), "old");
+        put_file(&pf.join(r"wiztree\wiztree.exe"), OURS);
         put_file(&pf.join(r"wiztree\wiztree.exe.old"), "older");
         put_file(&pf.join(r"winrust-disk\winrust-disk.exe"), "new");
         assert!(wz_retire_old(&pf, 1).is_ok());
@@ -93,10 +96,20 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_real_wiztree_exe_is_left_alone_too() {
+        let pf = temp("lone");
+        put_file(&pf.join(r"wiztree\wiztree.exe"), "MZ.. WizTree by Antibody Software ..");
+        assert!(wz_retire_old(&pf, 1).is_ok());
+        assert!(pf.join(r"wiztree\wiztree.exe").is_file(), "no WinRust name in it: not ours to delete");
+        assert_eq!(wz_adopt(&pf, b"x"), Ok(false));
+        let _ = fs::remove_dir_all(&pf);
+    }
+
+    #[test]
     fn a_locked_old_exe_is_an_error_to_try_again_later() {
         use std::os::windows::fs::OpenOptionsExt;
         let pf = temp("locked");
-        put_file(&pf.join(r"wiztree\wiztree.exe"), "running");
+        put_file(&pf.join(r"wiztree\wiztree.exe"), OURS);
         // share mode READ only: what a running exe looks like to the deleter (nobody may delete it while it is open)
         let held = fs::OpenOptions::new().read(true).share_mode(1).open(pf.join(r"wiztree\wiztree.exe")).unwrap();
         assert!(wz_retire_old(&pf, 1).is_err());
@@ -111,7 +124,7 @@ mod tests {
         let pf = temp("adopt");
         assert_eq!(wz_adopt(&pf, b"new"), Ok(false), "nothing installed under the old name: nothing to move");
         assert!(!disk::new_exe(&pf).exists(), "the updater never installs what the user does not have");
-        put_file(&pf.join(r"wiztree\wiztree.exe"), "old");
+        put_file(&pf.join(r"wiztree\wiztree.exe"), OURS);
         assert_eq!(wz_adopt(&pf, b"new"), Ok(true));
         assert_eq!(fs::read(disk::new_exe(&pf)).unwrap(), b"new");
         assert!(pf.join(r"wiztree\wiztree.exe").is_file(), "the old copy stays until the move is done");
