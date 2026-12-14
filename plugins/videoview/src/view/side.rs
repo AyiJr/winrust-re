@@ -62,7 +62,8 @@ pub(super) fn line(f: Font) -> f32 {
 }
 
 // look: demo.rs keeps a file's length and frame size to itself (they reach the model only for the file that plays), and the queue's
-// rows of the mockup show both for every file: name, seconds, the frame's short side. Step 3.4 (the shelf) brings the real ones.
+// rows of the mockup show both for every file: name, seconds, the frame's short side. Step 3.4 (the shelf) brings the real ones
+// (`Player::shelf`); this table now serves only the renders, whose files are not on disk.
 const DEMO_ROWS: [(&str, Secs, u32); 7] = [
     ("Iceland — aurora night.mp4", 768.0, 2160),
     ("Mountains timelapse.mkv", 207.0, 1080),
@@ -215,9 +216,13 @@ pub(super) fn row_facts(p: &Player, i: usize) -> (Option<Secs>, Option<u32>) {
         let v = p.media.as_ref().and_then(|m| m.video.as_ref()).filter(|v| v.width > 0 && v.height > 0);
         return ((p.duration > 0.0).then_some(p.duration), v.map(|v| v.width.min(v.height)));
     }
+    // the shelf's own facts first (a real file), then what the resume lines kept, then the demo table (a render's files are not there)
+    let shelf = p.shelf.get(&e.path);
     let left = p.resume().iter().find(|r| r.path == e.path).map(|r| r.duration).filter(|d| *d > 0.0);
     let demo = DEMO_ROWS.iter().find(|d| d.0 == e.name);
-    (left.or(demo.map(|d| d.1)), demo.map(|d| d.2))
+    let length = shelf.map(|s| s.duration).filter(|d| *d > 0.0).or(left).or(demo.map(|d| d.1));
+    let short = shelf.map(|s| s.frame.0.min(s.frame.1)).filter(|m| *m > 0).or(demo.map(|d| d.2));
+    (length, short)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

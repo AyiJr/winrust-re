@@ -5,10 +5,15 @@
 //! The reader is made with video processing on, so a frame comes out as RGB32 whatever the codec; it decodes in software (the preview
 //! is small and a keyframe is enough), then the frame is shrunk to the preview's width here.
 //!
-//! What it does not do yet: chapters, subtitle files beside the video (steps 1.7 and 3.5), and the written-out language and
-//! "Track 2" labels of the audio list, which are texts (`t!`) and belong to the view. `videoview --selftest probe <clip> [folder]`
-//! prints the facts, the attributes the reader's presentation holds (PLAN S5), and the time of ten previews (S8).
+//! What it does not do: the written-out language and "Track 2" labels of the audio list, which are texts (`t!`) and belong to the view.
+//! `videoview --selftest probe <clip> [folder]` prints the facts, the attributes the reader's presentation holds (PLAN S5), and the time of
+//! ten previews (S8).
+//!
+//! Step 3.4 puts the reader on a thread of its own (`spawn`, `Worker`): the facts of the file arrive with its chapters (`chapters`) and
+//! the subtitle files beside it (`subs::beside`), and previews are made on request, the newest request first.
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use windows::Win32::Media::MediaFoundation::*;
@@ -16,7 +21,11 @@ use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantCle
 use windows::Win32::System::Variant::{VT_CLSID, VT_I8};
 use windows::core::{GUID, Interface, PCWSTR};
 
+use winrust_common::Lang;
+
+use crate::chapters;
 use crate::engine::mf::{Show, Startup, engine_error, variant_number, variant_text};
+use crate::subs;
 use crate::types::{ErrorKind, Hdr, Media, Pixels, PlayError, Secs, Track, VideoInfo};
 
 /// A reader on one file, for preview frames. Made by [`open`], together with the file's facts.
@@ -275,6 +284,96 @@ impl Probe {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// the probe thread of one open file (step 3.4)
+
+/// What the probe thread says to the window.
+pub enum Out {
+    /// The file's facts with its chapters and the subtitle files beside it; or why it cannot be read (the error card's reason).
+    Media(Result<Box<Media>, PlayError>),
+    /// The answer to the preview asked for `bucket` (the one asked last is answered; the ones it replaced may never be): the frame, or
+    /// nothing when this file has none to give.
+    Thumb { bucket: u32, thumb: Option<Thumb> },
+}
+
+/// A preview wanted: its bucket, the time to take it at, the width.
+type Ask = (u32, Secs, u32);
+
+#[derive(Default)]
+struct Want {
+    ask: Option<Ask>,
+    stop: bool,
+}
+
+struct Slot {
+    want: Mutex<Want>,
+    wake: Condvar,
+}
+
+/// The thread that reads one file's facts and then keeps its reader to make preview frames for the seek bar, one at a time and the newest
+/// request first: asking while it is busy replaces what was waiting, never queues behind it. Dropping the worker lets the thread end
+/// (it finishes the frame it is at; nothing waits for it).
+pub struct Worker {
+    slot: Arc<Slot>,
+}
+
+/// Starts the thread for `path`. Everything it says goes through `send`, on its own thread: the caller's closure leaves the answer for
+/// the window and wakes it. The facts come first (`Out::Media`), the frames only after, so an `ask` made at once waits for the facts.
+pub fn spawn(path: PathBuf, lang: Lang, send: impl Fn(Out) + Send + 'static) -> Option<Worker> {
+    let slot = Arc::new(Slot { want: Mutex::new(Want::default()), wake: Condvar::new() });
+    let s = slot.clone();
+    thread::Builder::new().name("videoview-probe".into()).spawn(move || serve(&path, lang, &s, &send)).ok()?;
+    Some(Worker { slot })
+}
+
+impl Worker {
+    /// The preview of `bucket`, taken at `t` seconds and `width` pixels across; it replaces a request that has not been started.
+    pub fn ask(&self, bucket: u32, t: Secs, width: u32) {
+        if let Ok(mut w) = self.slot.want.lock() {
+            w.ask = Some((bucket, t, width));
+            self.slot.wake.notify_one();
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Ok(mut w) = self.slot.want.lock() {
+            w.stop = true;
+            self.slot.wake.notify_one();
+        }
+    }
+}
+
+fn serve(path: &Path, lang: Lang, slot: &Slot, send: &dyn Fn(Out)) {
+    let (mut probe, mut media) = match open(path) {
+        Ok(p) => p,
+        Err(e) => return send(Out::Media(Err(e))),
+    };
+    // the chapters are the file's own bytes, not the reader's (PLAN 1.5); both are quick, and a file without them has none
+    media.chapters = chapters::read(path, lang);
+    media.sub_files = subs::beside(path);
+    send(Out::Media(Ok(Box::new(media))));
+    loop {
+        let ask = {
+            let Ok(mut w) = slot.want.lock() else { return };
+            loop {
+                if w.stop {
+                    return;
+                }
+                if let Some(a) = w.ask.take() {
+                    break a;
+                }
+                w = match slot.wake.wait(w) {
+                    Ok(w) => w,
+                    Err(_) => return,
+                };
+            }
+        };
+        send(Out::Thumb { bucket: ask.0, thumb: probe.thumbnail(ask.1, ask.2) });
+    }
+}
+
 /// The picture in a sample's buffer as opaque BGRA, top row first. A buffer that knows its own orientation says it with the pitch;
 /// otherwise the stride of the type says it (negative: the rows are bottom-up).
 fn read_rgb32(buf: &IMFMediaBuffer, w: u32, h: u32, stride: i32) -> Option<Pixels> {
@@ -310,8 +409,12 @@ fn read_rgb32(buf: &IMFMediaBuffer, w: u32, h: u32, stride: i32) -> Option<Pixel
     Some(Pixels { w, h, bgra })
 }
 
-/// `p` reduced to `width` pixels across (by averaging the pixels that fall into each new one), the same shape; a picture that is
-/// already that narrow stays as it is.
+/// How many pixels of a block along each axis `shrink` reads at most: a 4K frame cut to a 176 px preview is blocks of 22 pixels, and
+/// reading all 484 of each would cost more than the decoding; sixteen spread over the block average as well as the eye can tell.
+const SAMPLES: u64 = 4;
+
+/// `p` reduced to `width` pixels across (by averaging the pixels that fall into each new one, at most `SAMPLES` x `SAMPLES` of each
+/// block), the same shape; a picture that is already that narrow stays as it is.
 fn shrink(p: &Pixels, width: u32) -> Pixels {
     if width == 0 || p.w <= width || p.h == 0 {
         return p.clone();
@@ -320,11 +423,13 @@ fn shrink(p: &Pixels, width: u32) -> Pixels {
     let mut bgra = Vec::with_capacity(tw as usize * th as usize);
     for y in 0..th {
         let (y0, y1) = (u64::from(y) * u64::from(p.h) / u64::from(th), ((u64::from(y) + 1) * u64::from(p.h) / u64::from(th)).max(u64::from(y) * u64::from(p.h) / u64::from(th) + 1));
+        let sy = (y1 - y0).div_ceil(SAMPLES) as usize;
         for x in 0..tw {
             let (x0, x1) = (u64::from(x) * u64::from(p.w) / u64::from(tw), ((u64::from(x) + 1) * u64::from(p.w) / u64::from(tw)).max(u64::from(x) * u64::from(p.w) / u64::from(tw) + 1));
+            let sx = (x1 - x0).div_ceil(SAMPLES) as usize;
             let (mut sum, mut n) = ([0u64; 3], 0u64);
-            for yy in y0..y1 {
-                for xx in x0..x1 {
+            for yy in (y0..y1).step_by(sy) {
+                for xx in (x0..x1).step_by(sx) {
                     let v = p.bgra[(yy * u64::from(p.w) + xx) as usize];
                     sum[0] += u64::from(v >> 16 & 255);
                     sum[1] += u64::from(v >> 8 & 255);
@@ -465,9 +570,16 @@ fn run_selftest(say: &mut dyn FnMut(String), clip: &Path, dir: &Path) -> i32 {
             say("the reader would not hand out its media source".into());
         }
     }
-    if media.chapters.is_empty() {
-        say("chapters: the probe reads none yet (step 1.7); if this file has chapters, look in the attributes above for an item that is a list of them (PLAN S5)".into());
+    // what the probe thread adds to the facts (`serve`): the chapters from the file's own bytes, and the subtitle files beside it
+    let chapters = chapters::read(clip, winrust_common::lang());
+    if chapters.is_empty() {
+        say("chapters: none read from the file's bytes (Matroska Chapters, MP4 chpl); if it has some, look in the attributes above for an item that is a list of them (PLAN S5)".into());
+    } else {
+        say(format!("chapters read from the file's bytes: {}", chapters.iter().map(|c| format!("{:.1} s {:?}", c.start, c.title)).collect::<Vec<_>>().join(", ")));
     }
+    let beside = subs::beside(clip);
+    say(format!("subtitle files beside it: {}", if beside.is_empty() { "none".into() } else { beside.iter().map(|f| format!("{} ({})", f.path.display(), f.label)).collect::<Vec<_>>().join(", ") }));
+    say(format!("subtitle tracks inside it, as the reader lists them: {}", if media.subs.is_empty() { "none".into() } else { media.subs.iter().map(|t| format!("stream {} {} {}", t.id, t.lang, t.detail)).collect::<Vec<_>>().join(", ") }));
     let mut bad = 0;
     if probe.video.is_none() {
         say(if media.video.is_some() { "no preview frames: the reader cannot decode this picture".into() } else { "no picture in this file".into() });
@@ -580,6 +692,144 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("winrust-vv-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// An MP4 with a Nero `chpl` box added to its `moov` (the box goes first inside it, so nothing that holds a position in the file
+    /// moves: `moov` must be the last box of the file, as the sink writer leaves it). `None` when it is not.
+    fn with_chapters(bytes: &[u8], entries: &[(u64, &str)]) -> Option<Vec<u8>> {
+        let be = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let mut pos = 0;
+        while pos + 8 <= bytes.len() {
+            let size = be(pos);
+            if size < 8 {
+                return None;
+            }
+            if &bytes[pos + 4..pos + 8] == b"moov" {
+                if pos + size != bytes.len() {
+                    return None;
+                }
+                let mut chpl = vec![1, 0, 0, 0, 0, 0, 0, 0, entries.len() as u8];
+                for (t, name) in entries {
+                    chpl.extend((t * 10_000_000).to_be_bytes());
+                    chpl.push(name.len() as u8);
+                    chpl.extend(name.as_bytes());
+                }
+                let boxed = |kind: &[u8; 4], payload: &[u8]| [&((payload.len() + 8) as u32).to_be_bytes()[..], kind, payload].concat();
+                let udta = boxed(b"udta", &boxed(b"chpl", &chpl));
+                let mut out = bytes[..pos].to_vec();
+                out.extend(((size + udta.len()) as u32).to_be_bytes());
+                out.extend(b"moov");
+                out.extend(&udta);
+                out.extend(&bytes[pos + 8..]);
+                return Some(out);
+            }
+            pos += size;
+        }
+        None
+    }
+
+    fn wait_for<T>(rx: &std::sync::mpsc::Receiver<Out>, ms: u64, mut pick: impl FnMut(Out) -> Option<T>) -> Option<T> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            if let Ok(o) = rx.recv_timeout(Duration::from_millis(50))
+                && let Some(t) = pick(o)
+            {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_worker_says_the_facts_with_the_chapters_and_the_subtitle_files_and_then_makes_previews_newest_first() {
+        let Some(clip) = clip() else { return };
+        let dir = temp_dir("probe-worker");
+        let movie = dir.join("movie.mp4");
+        let bytes = std::fs::read(&clip.path).unwrap();
+        let chaptered = with_chapters(&bytes, &[(0, "Red"), (1, "Green"), (2, "Blue")]);
+        std::fs::write(&movie, chaptered.as_deref().unwrap_or(&bytes)).unwrap();
+        for name in ["movie.srt", "movie.en.srt", "other.srt"] {
+            std::fs::write(dir.join(name), "1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = spawn(movie.clone(), Lang::En, move |o| {
+            let _ = tx.send(o);
+        })
+        .expect("the thread starts");
+        let started = Instant::now();
+        let media = wait_for(&rx, 20_000, |o| match o {
+            Out::Media(m) => Some(m),
+            Out::Thumb { .. } => None,
+        })
+        .expect("the facts come")
+        .expect("the clip opens");
+        eprintln!("the facts after {} ms", started.elapsed().as_millis());
+        assert!((media.duration - 4.0).abs() < 0.1 && media.video.is_some());
+        let beside: Vec<_> = media.sub_files.iter().map(|f| (f.label.as_str(), f.lang.as_str())).collect();
+        assert_eq!(beside, vec![("English", "en"), ("movie.srt", "")], "the two files named for the video, the one that is not: {beside:?}");
+        match chaptered {
+            Some(_) => {
+                let got: Vec<_> = media.chapters.iter().map(|c| (c.start, c.title.as_str())).collect();
+                assert_eq!(got, vec![(0.0, "Red"), (1.0, "Green"), (2.0, "Blue")]);
+            }
+            None => eprintln!("the clip's moov is not last: the chapters are not tried"),
+        }
+        // two asks at once: the first may be answered or not, the second always is, and last
+        worker.ask(10, 0.42, 80);
+        worker.ask(60, 2.42, 80);
+        let mut seen = Vec::new();
+        let last = wait_for(&rx, 20_000, |o| match o {
+            Out::Thumb { bucket, thumb } => {
+                seen.push(bucket);
+                (bucket == 60).then_some(thumb)
+            }
+            Out::Media(_) => None,
+        })
+        .expect("the newest ask is answered");
+        let th = last.expect("a frame for it");
+        eprintln!("answers for buckets {seen:?}; the frame of bucket 60 is of {:.2} s, {} ms", th.at, th.took.as_millis());
+        assert_eq!((th.pixels.w, th.pixels.h), (80, 48));
+        let n = number_of(&th.pixels);
+        assert!((f64::from(n) - th.at * 25.0).abs() <= 1.0 && alike(colour_at(&th.pixels, 40, 20), colour_of(n)), "frame {n}");
+        assert!(th.at <= 2.42, "a key frame at or before the time asked: {}", th.at);
+        assert!(seen.last() == Some(&60) && seen.iter().filter(|&&b| b == 60).count() == 1);
+        drop(worker);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_worker_of_a_file_that_cannot_be_read_says_why_and_stops() {
+        let dir = temp_dir("probe-worker-junk");
+        let junk = dir.join("junk.mp4");
+        std::fs::write(&junk, vec![0x5Au8; 4096]).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = spawn(junk, Lang::En, move |o| {
+            let _ = tx.send(o);
+        })
+        .expect("the thread starts");
+        worker.ask(3, 1.0, 80);
+        let first = rx.recv_timeout(Duration::from_secs(20)).expect("an answer");
+        assert!(matches!(first, Out::Media(Err(_))), "the reason comes first");
+        // the thread has ended: its sender is gone, and a preview is never answered
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_big_picture_is_shrunk_from_a_few_pixels_of_each_block_and_still_gets_its_colours() {
+        // 1600 x 900: blocks of 100 pixels across, of which at most four a side are read; left half red, right half blue
+        let (w, h) = (1600u32, 900u32);
+        let bgra = (0..w * h).map(|i| if i % w < w / 2 { 0xFFFF_0000 } else { 0xFF00_00FF }).collect();
+        let s = shrink(&Pixels { w, h, bgra }, 16);
+        assert_eq!((s.w, s.h), (16, 9));
+        assert!(s.bgra.iter().enumerate().all(|(i, &p)| p == if i % 16 < 8 { 0xFFFF_0000 } else { 0xFF00_00FF }));
     }
 
     #[test]

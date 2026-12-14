@@ -15,6 +15,7 @@
 //! and `Fx::SaveResume` say (`settings()`, `resume()` hold what to write; volume keys make many of the first, so the view may delay it),
 //! and `checkpoint(now)` is called when the window closes. The sound's own state after `Event::Playing` is not mirrored: `playing` is what the
 //! user asked for, so a late event cannot undo a click.
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::queue::{self, Prev, Queue};
@@ -83,10 +84,20 @@ fn file_label(p: &Path) -> String {
     p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
+/// What the shelf worker found of a file of the queue that is not the open one: its length and the size of its frame (the queue's rows
+/// show both, `side::row_facts`). Held in `Player::shelf` by path.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowFacts {
+    pub duration: Secs,
+    pub frame: (u32, u32),
+}
+
 #[derive(Clone, Debug)]
 pub struct Player {
     // the file
     pub queue: Queue,
+    /// The queue's rows' own facts by path, from the shelf worker (`view/live.rs` fills it); empty in a render.
+    pub shelf: HashMap<PathBuf, RowFacts>,
     /// What is known of the open file: its name and size at once, the probe's facts when they come.
     pub media: Option<Media>,
     pub error: Option<PlayError>,
@@ -164,6 +175,7 @@ impl Player {
     pub fn new(settings: Settings, resume: Vec<Resume>) -> Self {
         Self {
             queue: Queue::default(),
+            shelf: HashMap::new(),
             media: None,
             error: None,
             opened: false,
