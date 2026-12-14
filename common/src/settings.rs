@@ -79,28 +79,31 @@ fn shows(w: Win, seen: impl Fn(HWND) -> bool) -> bool {
     }
 }
 
-fn settings_window(pid: u32) -> Option<Win> {
+/// Every CoreWindow of the process with its frame. A process may hold more than one (a hidden helper beside the page), so
+/// none is taken for "the" window by the order of the enumeration: a live page must never be judged by a hidden sibling.
+fn settings_windows(pid: u32) -> Vec<Win> {
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> i32 {
-        let d = unsafe { &mut *(l as *mut (u32, HWND)) };
+        let d = unsafe { &mut *(l as *mut (u32, Vec<HWND>)) };
         if pid_of(h) != d.0 {
             return 1;
         }
         let mut buf = [0u16; 64];
         let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) } as usize;
         if String::from_utf16_lossy(&buf[..n]) == "Windows.UI.Core.CoreWindow" {
-            d.1 = h;
-            return 0;
+            d.1.push(h);
         }
         1
     }
-    let mut d: (u32, HWND) = (pid, std::ptr::null_mut());
+    let mut d: (u32, Vec<HWND>) = (pid, Vec::new());
     // from the desktop window down: every top-level window and, recursively, their children
     unsafe { EnumChildWindows(GetDesktopWindow(), Some(cb), &mut d as *mut _ as LPARAM) };
-    let core = d.1;
-    if core.is_null() {
-        return None;
-    }
-    Some(frame_of(core, unsafe { GetAncestor(core, GA_ROOT) }, unsafe { GetWindow(core, 4) /* GW_OWNER */ }))
+    d.1.into_iter().map(|core| frame_of(core, unsafe { GetAncestor(core, GA_ROOT) }, unsafe { GetWindow(core, 4) /* GW_OWNER */ })).collect()
+}
+
+/// The window of the process to bring forward: the one on screen, else the first there is.
+fn settings_window(pid: u32) -> Option<Win> {
+    let all = settings_windows(pid);
+    all.iter().copied().find(|&w| shows(w, seen)).or(all.first().copied())
 }
 
 /// A fullscreen game keeps the screen: Settings opens behind it unless it is brought to the front.
@@ -139,7 +142,7 @@ fn seen(h: HWND) -> bool {
 
 /// Whether a Settings process shows a window: its CoreWindow, or the frame that holds or owns it.
 fn showing(pid: u32) -> bool {
-    settings_window(pid).is_some_and(|w| shows(w, seen))
+    settings_windows(pid).into_iter().any(|w| shows(w, seen))
 }
 
 /// A Settings process that is no use: hung (opened before the shell was ready), or closed but kept alive suspended with
