@@ -540,22 +540,24 @@ pub(crate) fn moves_icon(middle: bool, left: bool, ctrl: bool) -> bool {
 }
 
 /// A click on an icon of the panel (`cell`: its rectangle on the screen): left and right go to its program, middle (or Ctrl+left)
-/// moves it onto the bar.
+/// moves it onto the bar. The panel is still open (#396).
 fn panel_click(token: usize, b: ui::panel::Button, cell: (i32, i32, i32, i32)) {
     use ui::panel::Button;
     let icon = TAPPS.with_borrow(|t| t.get(token).map(|x| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone())));
     let Some((t, key)) = icon else { return };
-    PANEL_CLICK.set((t.0 as usize, t.1, cell)); // before the click: the program asks where the icon is as it opens its menu
-    // SAFETY: posts the click to the program's own window; reads the Ctrl key (still down: this runs as the panel closes).
+    // SAFETY: posts the click to the program's own window; reads the Ctrl key (still down: this runs within the click).
     unsafe {
         if moves_icon(b == Button::Middle, b == Button::Left, GetAsyncKeyState(VK_CONTROL as i32) < 0) {
-            return toggle_shown(&key);
+            toggle_shown(&key);
+            bars::invalidate_all(); // the bar has it at once
+            return ui::panel::refresh(); // and the panel closes the gap it left
         }
-        match b {
-            Button::Left => tray_click(t, true),
-            Button::Right => tray_click(t, false),
-            Button::Middle => {}
-        }
+        PANEL_CLICK.set((t.0 as usize, t.1, cell)); // before the click: the program asks where the icon is as it opens its menu
+        // the program takes the focus for its menu or window: the panel is lent to it instead of closing on that
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(t.0, &mut pid);
+        ui::panel::lend(pid);
+        tray_click(t, b == Button::Left);
     }
 }
 
