@@ -11,7 +11,8 @@
 //! `cpu=<percent>` and `ram=<percent>` show the load capsule's segments (the mockup's made-up minute that ends there; 85 and
 //! more is high load), `graph` draws them as bars, `hover=cpu|ram` lights one. `second tray2=<n>` is a lighter bar with `n` (0..4)
 //! of the other monitors' tray icons and its arrow, `blink=<i>` has icon `i` (0..) blinking and `t=<ms>` says how far into its
-//! second the flicker is (`open=tray` lights the arrow).
+//! second the flicker is (`open=tray` lights the arrow). `nocombine` gives every window a button of its own (the setting "never
+//! combine"): the demo's two windows of the file manager and three of Edge stand side by side.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -181,6 +182,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let mut desk = None::<usize>; // `desk=<n>`: the buttons of the demo's desktop n
     let (mut cpu, mut ram, mut graph) = (None::<u8>, None::<u8>, false); // the load capsule's segments
     let (mut tray2, mut blink, mut t_blink) = (None::<usize>, None::<usize>, 0u64); // a lighter bar's tray icons
+    let mut nocombine = false; // `nocombine`: every window has a button of its own
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
@@ -223,6 +225,7 @@ pub(crate) unsafe fn render(args: &[String]) {
                 "second" => second = true,
                 "same" => same = true,
                 "battery" => battery = true,
+                "nocombine" => nocombine = true,
                 "0" | "1" | "2" => size = a.parse().unwrap_or(1),
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
@@ -236,11 +239,19 @@ pub(crate) unsafe fn render(args: &[String]) {
         let ic = if std::path::Path::new(path).exists() { item_icon(path, bar_icon_px()) } else { null_mut() };
         wicon(ic)
     };
-    let apps: Vec<barui::AppView> = (0..n_apps)
-        .map(|i| {
-            let (_, color, wins, exe) = APPS[i % APPS.len()];
-            let wins = desk.map_or(wins, |d| crate::desks_demo::windows_of(i, d));
-            barui::AppView { icon: icon(exe), wins, active: i == 1 && wins > 0, flash: false, color: ui::gfx::Rgba::hex(color) }
+    // the demo's apps as the bar's own buttons (each pinned, with made-up windows; the second app's first window is in front),
+    // through the function that decides the live bar's: with `nocombine` every window has its own
+    let win = |i: usize, k: usize| (i * 16 + k + 1) as HWND;
+    let pinned = (0..n_apps).map(|i| {
+        let wins = desk.map_or(APPS[i % APPS.len()].2, |d| crate::desks_demo::windows_of(i, d));
+        Btn { pin: Some(i), wins: (0..wins).map(|k| win(i, k)).collect(), icon: null_mut(), app: 0 }
+    });
+    let apps: Vec<barui::AppView> = btns_of(pinned.collect(), nocombine, &mut Vec::new(), |_| null_mut())
+        .iter()
+        .map(|b| {
+            let i = b.pin.unwrap_or(0);
+            let (_, color, _, exe) = APPS[i % APPS.len()];
+            barui::AppView { icon: icon(exe), wins: b.wins.len(), active: b.wins.contains(&win(1, 0)), flash: false, color: ui::gfx::Rgba::hex(color) }
         })
         .collect();
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();

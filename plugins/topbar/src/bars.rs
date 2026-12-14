@@ -54,16 +54,19 @@ pub(crate) fn full_content(main: bool, other: OtherBars) -> bool {
     main || other == OtherBars::Same
 }
 
-/// The app buttons of a bar on monitor `mon`. `btns` are all the buttons in order: whether the app is pinned, and its windows
+/// The app buttons of a bar on monitor `mon`. `btns` are all the buttons in order: the pin of a pinned app, and its windows
 /// with the monitor each is on. With `AppsOn::All` every bar shows every button with all its windows; with `AppsOn::Here` a bar
 /// keeps of each button only the windows on its monitor, and drops the buttons left with none unless they are pinned (a pin is
-/// there on every bar, to launch the app). The answer is the index of each button kept and the windows of it shown.
-pub(crate) fn bar_buttons<W: Copy>(btns: &[(bool, Vec<(W, isize)>)], mon: isize, apps: AppsOn) -> Vec<(usize, Vec<W>)> {
+/// there on every bar, to launch the app). A pin whose windows have a button each ("never combine") is there once: as the
+/// buttons of its windows here, or as its first button when it has none here. The answer is the index of each button kept and
+/// the windows of it shown.
+pub(crate) fn bar_buttons<W: Copy>(btns: &[(Option<usize>, Vec<(W, isize)>)], mon: isize, apps: AppsOn) -> Vec<(usize, Vec<W>)> {
+    let idle_pin = |i: usize, pin: Option<usize>| pin.is_some() && btns.iter().position(|b| b.0 == pin) == Some(i) && !btns.iter().any(|b| b.0 == pin && b.1.iter().any(|(_, m)| *m == mon));
     btns.iter()
         .enumerate()
-        .filter_map(|(i, (pinned, wins))| {
+        .filter_map(|(i, (pin, wins))| {
             let shown: Vec<W> = wins.iter().filter(|(_, m)| apps == AppsOn::All || *m == mon).map(|(w, _)| *w).collect();
-            (apps == AppsOn::All || *pinned || !shown.is_empty()).then_some((i, shown))
+            (apps == AppsOn::All || !shown.is_empty() || idle_pin(i, *pin)).then_some((i, shown))
         })
         .collect()
 }
@@ -554,8 +557,8 @@ pub(crate) unsafe fn sync() {
 pub(crate) unsafe fn rebuild_buttons() {
     let apps = i18n::style::apps_on();
     let bars = all();
-    let btns: Vec<(bool, Vec<(HWND, isize)>)> = BTNS.with_borrow(|b| {
-        b.iter().skip(1).map(|b| (b.pin.is_some(), b.wins.iter().map(|&w| (w, if apps == AppsOn::Here && bars.len() > 1 { monitor_of(w) } else { 0 })).collect())).collect()
+    let btns: Vec<(Option<usize>, Vec<(HWND, isize)>)> = BTNS.with_borrow(|b| {
+        b.iter().skip(1).map(|b| (b.pin, b.wins.iter().map(|&w| (w, if apps == AppsOn::Here && bars.len() > 1 { monitor_of(w) } else { 0 })).collect())).collect()
     });
     for b in bars {
         let list = bar_buttons(&btns, b.mon.get().id, if bars_count() > 1 { apps } else { AppsOn::All });
@@ -604,7 +607,7 @@ mod tests {
     fn every_bar_shows_every_window_unless_apps_are_kept_to_their_monitor() {
         // (pinned, windows with their monitors): Edge pinned with a window on each monitor, Notepad unpinned on monitor 2,
         // Files pinned and not running, Calc unpinned on monitor 1
-        let btns: Vec<(bool, Vec<(u32, isize)>)> = vec![(true, vec![(10, 1), (11, 2)]), (false, vec![(20, 2)]), (true, vec![]), (false, vec![(30, 1)])];
+        let btns: Vec<(Option<usize>, Vec<(u32, isize)>)> = vec![(Some(0), vec![(10, 1), (11, 2)]), (None, vec![(20, 2)]), (Some(1), vec![]), (None, vec![(30, 1)])];
         let all = |m| bar_buttons(&btns, m, AppsOn::All);
         assert_eq!(all(1), vec![(0, vec![10, 11]), (1, vec![20]), (2, vec![]), (3, vec![30])]);
         assert_eq!(all(2), all(1), "Windows 11's default: the same on every bar");
@@ -614,8 +617,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_whose_windows_have_a_button_each_is_on_every_bar_once() {
+        // "never combine": Edge pinned with three windows, two on monitor 1 and one on monitor 2, then Files pinned and not running
+        let btns: Vec<(Option<usize>, Vec<(u32, isize)>)> = vec![(Some(0), vec![(10, 1)]), (Some(0), vec![(11, 2)]), (Some(0), vec![(12, 1)]), (Some(1), vec![])];
+        let here = |m| bar_buttons(&btns, m, AppsOn::Here);
+        assert_eq!(here(1), vec![(0, vec![10]), (2, vec![12]), (3, vec![])], "its two windows here, not a third button for the one elsewhere");
+        assert_eq!(here(2), vec![(1, vec![11]), (3, vec![])]);
+        assert_eq!(here(3), vec![(0, vec![]), (3, vec![])], "no window of it here: the pin alone, once, to launch it");
+        assert_eq!(bar_buttons(&btns, 2, AppsOn::All), vec![(0, vec![10]), (1, vec![11]), (2, vec![12]), (3, vec![])], "every window on every bar");
+    }
+
+    #[test]
     fn a_window_that_moves_to_the_other_monitor_takes_its_button_along() {
-        let mut btns: Vec<(bool, Vec<(u32, isize)>)> = vec![(false, vec![(20, 2)])];
+        let mut btns: Vec<(Option<usize>, Vec<(u32, isize)>)> = vec![(None, vec![(20, 2)])];
         assert_eq!(bar_buttons(&btns, 1, AppsOn::Here), vec![]);
         assert_eq!(bar_buttons(&btns, 2, AppsOn::Here), vec![(0, vec![20])]);
         btns[0].1[0].1 = 1;

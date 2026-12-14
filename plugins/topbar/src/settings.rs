@@ -149,6 +149,7 @@ fn act(a: Act) {
 /// Puts the bar in the new look: its place and size may have changed (the renderer glides to them), the colours too; the panel
 /// follows the bar.
 unsafe fn relook() {
+    refresh_buttons(); // "never combine" may have been switched: the buttons are the apps' or the windows' at once
     bars::sync(); // every bar: the place and size, and the bars of the other monitors that the settings ask for or no longer do
     if let Some(a) = anchor(if i18n::style::SHOW_GEAR.get() { GEAR } else { 0 }) {
         ui::panel::reanchor(ui::panel::Id::Bar, a);
