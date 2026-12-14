@@ -174,6 +174,8 @@ pub static PRTSC_REGION: Flag = Flag::new("prtsc-region.txt", false);
 pub static ALTTAB_HOVER: Flag = Flag::new("alttab-hover.txt", true);
 /// A click on an app button with several windows shows their previews instead of the list.
 pub static PREVIEW_ON_CLICK: Flag = Flag::new("preview-click.txt", false);
+/// Never combine: every window has an app button of its own on the bar, instead of one button for an app.
+pub static NEVER_COMBINE: Flag = Flag::new("never-combine.txt", false);
 /// The processor and memory widgets of the bar, and whether they draw the last minute as a graph instead of the ring.
 pub static CPU_WIDGET: Flag = Flag::new("widget-cpu.txt", false);
 pub static RAM_WIDGET: Flag = Flag::new("widget-ram.txt", false);
@@ -189,7 +191,7 @@ pub static SHOW_RESTART: Flag = Flag::new("show-restart.txt", true);
 pub static SHOW_SHUTDOWN: Flag = Flag::new("show-shutdown.txt", true);
 pub static BAR_BUTTONS: [&Flag; 6] = [&SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN];
 /// Every switch above, for a reset and for the renderer's scratch folder.
-pub static FLAGS: [&Flag; 13] = [&PRTSC_REGION, &ALTTAB_HOVER, &PREVIEW_ON_CLICK, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH, &TRAY_OTHER_MONITORS, &SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN];
+pub static FLAGS: [&Flag; 14] = [&PRTSC_REGION, &ALTTAB_HOVER, &PREVIEW_ON_CLICK, &NEVER_COMBINE, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH, &TRAY_OTHER_MONITORS, &SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN];
 
 /// Which windows get an app button on a bar, when there are several (%ProgramData%\WinRustpps-on.txt: `all` / `here`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

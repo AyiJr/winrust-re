@@ -6,6 +6,7 @@ use super::*;
 /// done when the button comes up without a drag.
 pub(crate) struct ButtonDrag {
     pub(crate) pin: usize, // the pin's place in PINS now (it changes as the button moves)
+    pub(crate) win: HWND,  // the first window of the button that was taken (null: none): which of the pin's buttons is carried
     pub(crate) start: (i32, i32),
     pub(crate) moved: bool,
     /// The bar it is dragged on, where the pointer is now (client pixels) and how far along the bar the pointer was from
@@ -25,8 +26,11 @@ impl ButtonDrag {
 /// The pinned button being carried along `bar`, for its painter: the key of the slot it holds now and where its middle is
 /// along the bar (window-local DIPs). Nothing until the press has become a drag.
 pub(crate) fn carried_button(bar: &bars::BarCx) -> Option<(i32, f32)> {
-    let (pin, at) = BUTTON_DRAG.with_borrow(|d| d.as_ref().filter(|d| d.moved && d.hwnd == bar.hwnd).map(|d| (d.pin, d.carried(vert()))))?;
-    let slot = bar.btns.borrow().iter().position(|b| BTNS.with_borrow(|v| v.get(b.idx).and_then(|x| x.pin)) == Some(pin))?;
+    let (pin, win, at) = BUTTON_DRAG.with_borrow(|d| d.as_ref().filter(|d| d.moved && d.hwnd == bar.hwnd).map(|d| (d.pin, d.win, d.carried(vert()))))?;
+    // the pin's button of the window that was taken, when its windows have a button each; else the pin's (only) button
+    let of_pin = |b: &bars::BarBtn| BTNS.with_borrow(|v| v.get(b.idx).and_then(|x| x.pin)) == Some(pin);
+    let shown = bar.btns.borrow();
+    let slot = shown.iter().position(|b| of_pin(b) && b.wins.first() == Some(&win)).or_else(|| shown.iter().position(of_pin))?;
     Some((slot as i32 + 1, (if vert() { at.1 } else { at.0 }) as f32 / bar.scale.get()))
 }
 

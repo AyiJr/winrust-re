@@ -194,6 +194,7 @@ struct Btn {
     pin: Option<usize>,
     wins: Vec<HWND>,
     icon: HICON, // the window's icon for unpinned buttons, looked up on refresh, not every animation frame
+    app: usize,  // which app it is of: the same for the buttons of one app's windows when each has its own (`btns_of`)
 }
 
 /// One notification-area icon, as an app registered it through Shell_NotifyIcon (we own the "Shell_TrayWnd" they talk to).
@@ -361,6 +362,26 @@ fn btn_at(key: i32) -> Option<(Option<usize>, Vec<HWND>, HICON)> {
     let b = bars::cur()?;
     let bb = b.btns.borrow().get((key as usize).checked_sub(1)?).cloned()?;
     BTNS.with_borrow(|v| v.get(bb.idx).map(|x| (x.pin, bb.wins, x.icon)))
+}
+
+/// The `n`-th app (0..) of the bar being served, for Win+1..9: its pin and its windows on that bar. An app whose windows each
+/// have a button ("never combine") is still one app here, as on Windows' taskbar: the numbers do not move as windows open.
+fn app_at(n: usize) -> Option<(Option<usize>, Vec<HWND>)> {
+    let b = bars::cur()?;
+    let shown: Vec<(usize, Option<usize>, Vec<HWND>)> = BTNS.with_borrow(|v| b.btns.borrow().iter().filter_map(|bb| v.get(bb.idx).map(|x| (x.app, x.pin, bb.wins.clone()))).collect());
+    nth_app(shown, n)
+}
+
+/// The `n`-th app among buttons given as (app, pin, windows): neighbours of one app are one, with the windows of them all.
+fn nth_app<W>(shown: Vec<(usize, Option<usize>, Vec<W>)>, n: usize) -> Option<(Option<usize>, Vec<W>)> {
+    let mut apps: Vec<(usize, Option<usize>, Vec<W>)> = Vec::new();
+    for (app, pin, wins) in shown {
+        match apps.last_mut() {
+            Some(last) if last.0 == app => last.2.extend(wins),
+            _ => apps.push((app, pin, wins)),
+        }
+    }
+    apps.into_iter().nth(n).map(|a| (a.1, a.2))
 }
 
 /// Where a bar element is, for the panel that belongs to it (`NONE`: the bar as a whole), in device pixels with the bar at rest.
