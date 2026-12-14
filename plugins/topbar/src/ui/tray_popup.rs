@@ -103,7 +103,7 @@ impl Content for TrayPanel {
 
     fn tip(&self, id: i32) -> Option<(String, Rect)> {
         let cell = self.cells.get(id as usize)?;
-        let hint = t!("средняя кнопка: на панель", "middle click: pin to the bar", ja: "中クリック: バーに固定", pt: "clique do meio: fixar na barra", zh: "中键：固定到任务栏");
+        let hint = t!("средняя кнопка или Ctrl+клик: на панель", "middle click or Ctrl+click: pin to the bar", ja: "中クリックまたは Ctrl+クリック: バーに固定", pt: "clique do meio ou Ctrl+clique: fixar na barra", zh: "中键或 Ctrl+单击：固定到任务栏");
         let text = if cell.tip.is_empty() { hint.to_string() } else { format!("{}  ·  {hint}", cell.tip) };
         Some((text, Self::cell_rect(id as usize)))
     }

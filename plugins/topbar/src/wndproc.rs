@@ -69,7 +69,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 if left {
                     tray_toggle();
                 }
-            } else if mid {
+            } else if moves_icon(mid, left, GetAsyncKeyState(VK_CONTROL as i32) < 0) {
                 if let Some(k) = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| x.key.clone()))) {
                     toggle_shown(&k); // back into the flyout
                 }
