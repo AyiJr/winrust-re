@@ -147,7 +147,7 @@ pub(crate) unsafe fn preview_open(btn: i32, calm: bool, skip: isize) -> bool {
     let cards: Vec<Card> = wins
         .iter()
         .take(fit)
-        .map(|&w| Card { hwnd: w as isize, title: window_title(w), src: ui::live::source_size(w as isize), minimized: IsIconic(w) != 0, current: w == fg })
+        .map(|&w| Card { hwnd: w as isize, title: window_title(w), src: ui::live::source_size(w as isize), minimized: IsIconic(w) != 0 || !ui::live::drawable(BAR.load(Relaxed) as HWND, w), current: w == fg })
         .collect();
     PV_BTN.set(btn);
     PV_BAR.set(bars::cur().map_or(null_mut(), |b| b.hwnd));
