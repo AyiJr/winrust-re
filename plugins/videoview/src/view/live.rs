@@ -321,7 +321,7 @@ impl View {
     }
 
     /// A command for the UI thread to take at `MSG_PROBE`.
-    fn leave(&self, cmd: Cmd) {
+    pub(super) fn leave(&self, cmd: Cmd) {
         if let Ok(mut q) = self.live.inbox.lock() {
             q.push(cmd);
         }
@@ -363,8 +363,7 @@ impl View {
                 Fx::KeepAwake(on) => self.keep_awake(on),
                 // step 3.6: the frame as it is shown goes into a PNG, and "Show" in the toast opens its folder
                 Fx::SaveFrame | Fx::Reveal(_) => {}
-                // step 3.3: the browse dialog
-                Fx::Browse => {}
+                Fx::Browse => self.browse(cx),
                 Fx::SaveResume => self.save_resume(),
                 Fx::SaveSettings => {
                     if self.live.paths.is_some() {
