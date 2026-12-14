@@ -105,7 +105,14 @@ pub fn clip_clear() { unsafe { let _ = OleSetClipboard(None); } }
 struct Pidls(Vec<*mut ITEMIDLIST>);
 impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }
 
-/// A shell UI object (IContextMenu, IDataObject...) for items that all live in one folder.
+/// Whether all the items sit in one folder. The desktop lists the user's Desktop and the Public one together, and search results
+/// come from anywhere, so a selection can span folders (and hold the same name twice).
+pub(crate) fn one_folder(paths: &[PathBuf]) -> bool {
+    paths.windows(2).all(|p| p[0].parent() == p[1].parent())
+}
+
+/// A shell UI object (IContextMenu, IDataObject...) for the items. Items of one folder are asked of that folder; items of several
+/// are asked of the desktop folder by their full item id lists, so none is taken for a same-named file of the first one's folder.
 pub(crate) fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
     unsafe {
         let mut abs = Pidls(vec![]);
@@ -113,6 +120,10 @@ pub(crate) fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
             let mut pidl = std::ptr::null_mut();
             SHParseDisplayName(PCWSTR(wide(p).as_ptr()), None, &mut pidl, 0, None)?;
             abs.0.push(pidl);
+        }
+        if !one_folder(paths) {
+            let ids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|p| p.cast_const()).collect();
+            return SHGetDesktopFolder()?.GetUIObjectOf(h, &ids, None);
         }
         let parent: IShellFolder = SHBindToParent(abs.0[0], None)?;
         let kids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|&p| ILFindLastID(p) as *const _).collect();
@@ -319,6 +330,36 @@ mod tests {
         for other in [r"C:\Windows\explorer.exe", r"C:\Program Files\Telegram Desktop\Telegram.exe", r"C:\Program Files\WinRust\topbar.exe", "", r"C:\"] {
             assert!(!is_our_exe(std::path::Path::new(other)), "{other}");
         }
+    }
+
+    /// Two folders each with a `same.txt` (the user's Desktop and the Public one): the data object of a selection of both holds each
+    /// file once, not the first one's twice. Temp files only; nothing is run.
+    #[test]
+    fn a_selection_from_two_folders_keeps_same_named_files_distinct() {
+        init();
+        let root = std::env::temp_dir().join(format!("rx-mixed-desktop-{}", std::process::id()));
+        let paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
+        for p in &paths {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"desktop selection fixture").unwrap();
+        }
+        assert!(!one_folder(&paths));
+        let data: Result<IDataObject> = ui(HWND::default(), &paths);
+        let menu: Result<IContextMenu> = ui(HWND::default(), &paths);
+        let got = data.as_ref().ok().and_then(|d| hdrop_paths(d).ok());
+        // the shell answers with long names; TEMP may be a short one (RUNNER~1)
+        let real = |v: &[PathBuf]| { let mut v: Vec<PathBuf> = v.iter().map(|p| std::fs::canonicalize(p).unwrap()).collect(); v.sort(); v };
+        let (got, want) = (got.map(|g| real(&g)), real(&paths));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, Some(want));
+        assert!(menu.is_ok(), "{:?}", menu.err());
+    }
+
+    #[test]
+    fn items_of_one_folder_are_bound_to_it() {
+        let a = PathBuf::from(r"C:\a\x.txt");
+        assert!(one_folder(&[]) && one_folder(&[a.clone()]) && one_folder(&[a.clone(), PathBuf::from(r"C:\a\y.txt")]));
+        assert!(!one_folder(&[a, PathBuf::from(r"C:\b\x.txt")]));
     }
 
     /// The Recycle Bin on the desktop is dragged like any icon: the shell makes a data object for its address, which is what
