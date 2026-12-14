@@ -32,13 +32,13 @@ use winrust_ui::{
     window,
 };
 
-use super::{Art, View, controls, layout};
+use super::{Art, View, controls, layout, stage};
 use crate::engine::{self, Config, Engine, EngineKind, Frame, FrameData};
 use crate::look;
 use crate::model::{self, Player};
 use crate::store;
 use crate::probe;
-use crate::types::{Cmd, Event, Fx, MSG_ENGINE, MSG_PROBE, MSG_TICK, Media, Ms, Source, Stand};
+use crate::types::{Cmd, Event, Fx, MSG_ENGINE, MSG_PROBE, MSG_SAVED, MSG_TICK, Media, Ms, Pixels, Source, Stand};
 
 /// Where the settings and the resume lines live.
 #[derive(Clone, Debug)]
@@ -64,6 +64,8 @@ const RETRY_MS: u32 = 30;
 const SLOW_MS: u64 = 33;
 /// How often the buffered part of a file on the network is asked for.
 const BUFFERED_EVERY: Ms = 500;
+/// How often the ambient glow's small copy of the picture is read back (a few times a second, not on every frame).
+const GLOW_EVERY: Ms = 400;
 /// The toasts' buttons that wait for a press: the oldest is forgotten past this many.
 const TOASTS_KEPT: usize = 8;
 
@@ -178,6 +180,13 @@ pub(super) struct Live {
     /// Frames taken from the engine, and ticks answered: what the self-test reports.
     pub(super) frames: u64,
     pub(super) ticks: u64,
+    /// Where a saved frame goes instead of the Screenshots folder (the self-test's); with none, only the program's own window saves.
+    shots: Option<PathBuf>,
+    /// The ambient glow's small copy of the frame, waiting for a canvas to be blurred on; the serial of the frame it was made from and
+    /// when it was made.
+    glow_px: Option<Pixels>,
+    glow_serial: u64,
+    glow_at: Ms,
 }
 
 impl Live {
@@ -208,6 +217,10 @@ impl Live {
             title: String::new(),
             frames: 0,
             ticks: 0,
+            shots: None,
+            glow_px: None,
+            glow_serial: 0,
+            glow_at: 0,
         }
     }
 
@@ -217,6 +230,10 @@ impl Live {
         self.drawn = true;
         if self.hwnd == 0 {
             return;
+        }
+        // the glow is blurred here, where there is a canvas, from the small copy the tick asked the engine for
+        if let Some(px) = self.glow_px.take() {
+            art.glow = stage::glow(c, &px);
         }
         if art.frame.as_ref().is_some_and(|p| c.picture_stale(p)) {
             self.lost = true;
@@ -260,6 +277,7 @@ impl Live {
         self.held = None;
         self.pics.clear();
         art.frame = None;
+        (art.glow, self.glow_px, self.glow_serial) = (None, None, 0);
     }
 
     fn tag(&mut self, then: Cmd) -> u32 {
@@ -362,7 +380,12 @@ impl View {
                 Fx::OnTop(on) => self.on_top(on, cx.hwnd()),
                 Fx::KeepAwake(on) => self.keep_awake(on),
                 // step 3.6: the frame as it is shown goes into a PNG, and "Show" in the toast opens its folder
-                Fx::SaveFrame | Fx::Reveal(_) => {}
+                Fx::SaveFrame => self.save_frame(),
+                Fx::Reveal(path) => {
+                    if self.live.system {
+                        crate::shell::show_in_folder(&path);
+                    }
+                }
                 // step 3.7: the Store page of the missing decoder (only the program's own window opens the Store)
                 Fx::OpenStore(url) => {
                     if self.live.system {
@@ -506,6 +529,53 @@ impl View {
         }
     }
 
+    /// Where the self-test's saved frames go, so that it never writes into the user's Pictures.
+    pub fn frames_to(&mut self, dir: PathBuf) {
+        self.live.shots = Some(dir);
+    }
+
+    /// `Fx::SaveFrame`: the frame on the screen is read back at the video's own size here (the engine's device is this thread's), and
+    /// its PNG is written by a thread of its own that ends with it; the answer comes back as `Event::Saved` with where it really went.
+    fn save_frame(&mut self) {
+        let Self { live, player, .. } = self;
+        let Some(dir) = live.shots.clone().or_else(|| live.system.then(crate::shell::screenshots_dir)).filter(|_| live.hwnd != 0) else { return };
+        let (name, t) = (player.media.as_ref().map(|m| m.name.clone()).unwrap_or_default(), player.t);
+        let grabbed = live.engine.as_mut().filter(|_| live.file).and_then(|e| e.grab());
+        let (inbox, hwnd) = (live.inbox.clone(), live.hwnd);
+        let done = move |saved: Option<PathBuf>| {
+            if let Ok(mut q) = inbox.lock() {
+                q.push(Cmd::Event(Event::Saved(saved)));
+            }
+            window::post(hwnd, MSG_SAVED, 0, 0);
+        };
+        match grabbed {
+            Some(px) => {
+                let spawned = thread::Builder::new().name("videoview-frame".into()).spawn({
+                    let done = done.clone();
+                    move || done(crate::shell::save_frame(&dir, &name, t, &px))
+                });
+                if spawned.is_err() {
+                    done(None);
+                }
+            }
+            None => done(None),
+        }
+    }
+
+    /// Reads a small copy of the picture for the glow, when the glow is on, the picture is new and the last copy is old enough.
+    fn refresh_glow(&mut self, now: Ms) -> bool {
+        let Self { live, player, art, .. } = self;
+        let serial = live.cur.as_ref().map_or(0, |f| f.serial);
+        let due = player.ambient && serial != 0 && serial != live.glow_serial && (art.glow.is_none() || now.saturating_sub(live.glow_at) >= GLOW_EVERY);
+        if !due {
+            return false;
+        }
+        live.glow_at = now;
+        live.glow_serial = serial;
+        live.glow_px = live.engine.as_mut().and_then(|e| e.grab_scaled((look::stage::GLOW_PX, look::stage::GLOW_PX)));
+        live.glow_px.is_some()
+    }
+
     fn keep_awake(&mut self, on: bool) {
         if self.live.system && self.live.awake != on {
             self.live.awake = on;
@@ -574,7 +644,7 @@ impl View {
                     self.apply(Cmd::Event(ev), cx);
                 }
             }
-            MSG_PROBE => {
+            MSG_PROBE | MSG_SAVED => {
                 let cmds = self.live.inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
                 for c in cmds {
                     self.apply(c, cx);
@@ -614,6 +684,7 @@ impl View {
             repaint |= self.player.buffered != b;
             self.player.buffered = b;
         }
+        repaint |= self.refresh_glow(now);
         if self.player.opened && self.player.playing && !self.player.ended {
             let shows = self.player.controls_visible(now);
             let fx = self.player.apply(Cmd::Event(Event::Position(position)), now);
