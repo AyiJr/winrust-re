@@ -376,7 +376,8 @@ fn the_wheel_scrolls_the_list_and_the_rows_move() {
     r.core.wheel(0.0, -3.0, Default::default(), r.t);
     r.pause(400);
     let y2 = r.core.hits().get(row("search")).map(|h| h.r.y);
-    assert!(y2.is_some_and(|y2| y2 < y), "the list moved up: {y2:?} against {y}");
+    // with a list long enough the row leaves the view altogether (as on the CI machine since the video player's row came)
+    assert!(y2.is_none_or(|y2| y2 < y), "the list moved up: {y2:?} against {y}");
 }
 
 #[test]
