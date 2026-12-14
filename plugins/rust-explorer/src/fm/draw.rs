@@ -213,6 +213,11 @@ impl Fm {
             let hv = hot.hover.max(xhot.hover);
             let bg = if on { ink(0.10) } else { ink(0.06 * hv) };
             c.fill(r, 9.0, bg);
+            if matches!(&self.drop_hl, Some(DropAt::Tab(k, _)) if *k == i) {
+                // files dragged over the tab would go into its folder
+                c.fill(r, 9.0, accent().alpha(0.14));
+                c.ring(r, 9.0, 1.5, accent());
+            }
             let dragging = self.tab_drag == Some(i);
             if dragging {
                 c.ring(r, 9.0, 1.0, accent().alpha(0.5));

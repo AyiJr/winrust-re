@@ -49,6 +49,8 @@ pub const MSG_BIN_DONE: u32 = WM_APP + 22;
 pub const MSG_OPENED: u32 = WM_APP + 23;
 /// The login for a share (`Do::NetConnect`) is over: `wp` is a `Box<(PathBuf, bool)>`, the path and whether it is a folder now.
 pub const MSG_NET: u32 = WM_APP + 24;
+/// Files dragged over a tab long enough: `wp` is the tab to show.
+pub const MSG_TAB_HOP: u32 = WM_APP + 25;
 /// Posted to wake the subclass so that it runs what was queued.
 const MSG_WAKE: u32 = WM_APP + 60;
 /// The timer that waits for a plugged-in drive to settle: a drive's arrival is several messages, and the first of them comes before
@@ -266,6 +268,7 @@ pub fn run(owner: isize, d: Do) {
     match d {
         Do::Open(p) => crate::open_file(h, p, MSG_OPENED),
         Do::RunAs(p) => crate::run_as(h, &p),
+        Do::TabHop(i) => winrust_ui::window::post(owner, MSG_TAB_HOP, i, 0),
         Do::NetConnect(p) => {
             std::thread::spawn(move || {
                 let ok = crate::files::net_connect(hw(owner), &p);

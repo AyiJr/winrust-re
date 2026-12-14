@@ -107,6 +107,8 @@ pub enum Flag {
 pub enum Do {
     /// A file: its default app, or the photo viewer for a picture.
     Open(PathBuf),
+    /// Files were dragged over this tab long enough: the window shows it (`MSG_TAB_HOP`; a drag has no `Cx` to do it with).
+    TabHop(usize),
     /// A `\\server\share` typed in the address box that is not open: Windows asks for the login, on a worker (it waits for the server
     /// and the box). The window gets `MSG_NET` with a `Box<(PathBuf, bool)>`: the path and whether it is a folder now.
     NetConnect(PathBuf),

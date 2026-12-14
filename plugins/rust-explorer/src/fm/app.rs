@@ -19,7 +19,7 @@ use winrust_ui::{
 
 use super::{
     backend::{BinDone, Do},
-    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NET, MSG_NEWTAB, MSG_OPEN,MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
+    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NET, MSG_NEWTAB, MSG_TAB_HOP,MSG_OPEN,MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
     model::*,
 };
 
@@ -37,6 +37,8 @@ const VK_F4: u32 = 0x73;
 const VK_F5: u32 = 0x74;
 const VK_F10: u32 = 0x79;
 const VK_APPS: u32 = 0x5D;
+/// How long files dragged over a tab wait there before the tab is shown.
+const TAB_DWELL_MS: u64 = 700;
 
 impl Fm {
     fn rows_in_view(&self) -> usize {
@@ -207,6 +209,10 @@ impl Fm {
 
     /// Where a drop at `(x, y)` would land, if anywhere: a crumb or place, a folder row, or the folder shown.
     fn drop_at(&self, x: f32, y: f32) -> Option<DropAt> {
+        // a tab takes files into its own folder (the shown one is the folder shown: a drop there is a drop "here")
+        if let Some(i) = self.geo.tabs.iter().position(|r| r.contains(x, y)) {
+            return self.tab_dir(i).map(|p| DropAt::Tab(i, p));
+        }
         if let Some((_, _, p)) = self.geo.crumbs.iter().find(|(_, r, _)| r.contains(x, y)) {
             // the last crumb is the folder shown
             if *p != self.dir && *p != pc_dir() {
@@ -229,8 +235,39 @@ impl Fm {
 
     fn drop_path(&self, d: &DropAt) -> PathBuf {
         match d {
-            DropAt::Place(p) | DropAt::Row(_, p) => p.clone(),
+            DropAt::Place(p) | DropAt::Row(_, p) | DropAt::Tab(_, p) => p.clone(),
             DropAt::Here => self.dir.clone(),
+        }
+    }
+
+    /// The folder files dropped on tab `i` go into: the one it holds (the shown tab holds the folder shown). None for This PC, the
+    /// Recycle Bin and what is inside an archive: nothing goes into those.
+    fn tab_dir(&self, i: usize) -> Option<PathBuf> {
+        let p = if i == self.active { self.dir.clone() } else { self.tabs.get(i)?.clone() };
+        (p != pc_dir() && p != bin_dir() && crate::zipx::split_zip(&p).is_none()).then_some(p)
+    }
+
+    /// Files are dragged over `(x, y)` at `now` (ms): the tab they have stayed over, that is not the shown one, for as long as it takes to
+    /// open it; once for a stay.
+    pub fn tab_dwell_due(&mut self, x: f32, y: f32, now: u64) -> Option<usize> {
+        let over = self.geo.tabs.iter().position(|r| r.contains(x, y)).filter(|&i| i != self.active);
+        let Some(i) = over else {
+            self.tab_dwell = None;
+            return None;
+        };
+        match self.tab_dwell {
+            Some((j, t)) if j == i && t != u64::MAX => {
+                if now.saturating_sub(t) < TAB_DWELL_MS {
+                    return None;
+                }
+                self.tab_dwell = Some((i, u64::MAX));
+                Some(i)
+            }
+            Some((j, _)) if j == i => None,
+            _ => {
+                self.tab_dwell = Some((i, now));
+                None
+            }
         }
     }
 
@@ -653,6 +690,11 @@ impl App for Fm {
                 let dir = p.is_dir();
                 if dir || (crate::look_zip(&p) && self.be.is_target(&p)) { self.go(p, cx) } else { self.start_file(p, cx) }
             }
+            MSG_TAB_HOP => {
+                if wp < self.tabs.len() && wp != self.active {
+                    self.tab_select(wp, cx);
+                }
+            }
             MSG_NET => {
                 // SAFETY: `wp` is the `Box<(PathBuf, bool)>` the login's worker posted for this window, taken back exactly once.
                 let (p, ok) = unsafe { *Box::from_raw(wp as *mut (PathBuf, bool)) };
@@ -751,6 +793,10 @@ impl App for Fm {
     }
 
     fn drag_over(&mut self, paths: &[String], x: f32, y: f32) -> bool {
+        // a stay over another tab shows it, so that what is dragged can go into one of its folders
+        if let Some(i) = self.tab_dwell_due(x, y, now_ms()) {
+            self.be.run(self.hwnd, Do::TabHop(i));
+        }
         let at = self.drop_at(x, y);
         if from_bin(paths) {
             // items out of the bin go into a folder on disk, always as a move; onto the bin itself (or its list) nothing happens
@@ -777,6 +823,7 @@ impl App for Fm {
 
     fn drag_leave(&mut self, _cx: &mut Cx) {
         self.drop_hl = None;
+        self.tab_dwell = None;
     }
 
     fn drag_effect(&self, paths: &[String], ctrl: bool) -> DropFx {

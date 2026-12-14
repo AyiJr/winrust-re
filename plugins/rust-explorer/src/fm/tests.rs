@@ -14,7 +14,7 @@ use super::{
     backend::{Backend, BinDone, BinItem, BinOp, Clock, Do, Facts, Flag, Found, JobView, Opts, Places},
     bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE, sort_bin},
     demo::{Fake, build},
-    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TICK},
+    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TAB_HOP, MSG_TICK},
     model::*,
     ops::*,
     text,
@@ -778,6 +778,52 @@ fn a_drop_on_a_crumb_a_place_or_a_folder_row_moves_on_a_drive_and_copies_across(
     assert_eq!(calls[2], r#"DropOn { paths: ["C:\\Temp\\winhelper.exe"], to: "C:\\Windows", copy: false }"#);
     t.fm.drag_leave(&mut cx);
     assert!(t.fm.drop_hl.is_none());
+}
+
+#[test]
+fn files_dropped_on_a_tab_go_into_that_tabs_folder_and_a_stay_over_another_tab_shows_it_once() {
+    let mut t = T::new("folder");
+    t.fm.geo.tabs = vec![Rect::new(10.0, 7.0, 160.0, 32.0), Rect::new(172.0, 7.0, 160.0, 32.0)];
+    let other = t.fm.tabs[1].clone();
+    let from = vec![r"D:\Photos\a.jpg".to_string()];
+    let mut cx = Cx::default();
+    // over the other tab: it is lit, and a drop goes into its folder (another drive: a copy)
+    assert!(t.fm.drag_over(&from, 200.0, 20.0));
+    assert!(matches!(&t.fm.drop_hl, Some(DropAt::Tab(1, p)) if *p == other), "{:?}", t.fm.drop_hl);
+    t.fm.drag_effect(&from, false);
+    t.fm.drop(from.clone(), 200.0, 20.0, &mut cx);
+    // over the shown tab: into the folder shown
+    t.fm.drag_leave(&mut cx);
+    assert!(t.fm.drag_over(&from, 50.0, 20.0));
+    t.fm.drag_effect(&from, false);
+    t.fm.drop(from.clone(), 50.0, 20.0, &mut cx);
+    // files already in that folder, and a folder onto its own tab, are no drop
+    let inside = vec![other.join("x.txt").to_string_lossy().into_owned()];
+    assert!(!t.fm.drag_over(&inside, 200.0, 20.0));
+    assert!(!t.fm.drag_over(&[other.to_string_lossy().into_owned()], 200.0, 20.0));
+    let calls = t.calls();
+    assert_eq!(calls[0], format!(r#"DropOn {{ paths: ["D:\\Photos\\a.jpg"], to: {:?}, copy: true }}"#, other.to_string_lossy()));
+    assert_eq!(calls[1], r#"DropOn { paths: ["D:\\Photos\\a.jpg"], to: "C:\\", copy: true }"#);
+    assert!(calls.iter().all(|c| !c.starts_with("TabHop")), "no stay long enough yet: {calls:?}");
+    // This PC and the bin hold no folder to drop into
+    t.fm.tabs[1] = pc_dir();
+    assert!(!t.fm.drag_over(&from, 200.0, 20.0));
+    t.fm.tabs[1] = bin_dir();
+    assert!(!t.fm.drag_over(&from, 200.0, 20.0));
+    // the stay: 700 ms over a tab that is not shown asks for it, once; leaving starts it again; the shown tab never asks
+    t.fm.drag_leave(&mut cx);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 1000), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 1600), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 1700), Some(1));
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 3000), None, "once for a stay");
+    assert_eq!(t.fm.tab_dwell_due(500.0, 300.0, 3100), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 3200), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 3900), Some(1), "a new stay");
+    assert_eq!(t.fm.tab_dwell_due(50.0, 20.0, 9000), None);
+    assert_eq!(t.fm.tab_dwell_due(50.0, 20.0, 19000), None, "the shown tab is already shown");
+    // the window shows the tab it was asked for
+    t.fm.message(MSG_TAB_HOP, 1, 0, &mut cx);
+    assert_eq!(t.fm.active, 1);
 }
 
 #[test]
