@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::dblclick::{Click, DoubleClick, is_double};
-use crate::frame::{Button, Cursor, Cx, Frame, Hits, Id, Mods, Motion, Req, WIN_CLOSE, WIN_MAX, WIN_MIN};
+use crate::frame::{Button, Cursor, Cx, Frame, Hits, Id, Mods, Motion, Req, Stand, WIN_CLOSE, WIN_MAX, WIN_MIN};
 use crate::gfx::{Canvas, Rect, Rgba};
 use crate::widgets::overlay::{OvKey, Overlays};
 use winrust_common::style;
@@ -48,6 +48,12 @@ pub trait App {
     fn command(&mut self, _tag: u32, _choice: usize, _cx: &mut Cx) {}
     /// A message a worker thread posted with [`crate::window::post`] (`WM_APP + 1 ..= WM_APP + 99`).
     fn message(&mut self, _msg: u32, _wp: usize, _lp: isize, _cx: &mut Cx) {}
+    /// Another process sent the window bytes with `WM_COPYDATA` (a second launch handing over its file): `tag` is the sender's
+    /// `dwData`, `data` is its payload, valid for this call only. True when the app took it (the sender is told). Not asked
+    /// of an empty or oversized (over [`COPYDATA_MAX`]) payload.
+    fn copy_data(&mut self, _tag: usize, _data: &[u8], _cx: &mut Cx) -> bool {
+        false
+    }
     /// The timer of `Cx::wake_in` fired.
     fn wake(&mut self, _cx: &mut Cx) {}
     fn drag_over(&mut self, _paths: &[String], _x: f32, _y: f32) -> bool {
@@ -121,7 +127,11 @@ pub enum HostReq {
     Clipboard(String),
     Close,
     Wake(u32),
+    Stand(Stand),
 }
+
+/// The most a `WM_COPYDATA` payload may be for the window to look at it (a list of paths is far smaller).
+pub const COPYDATA_MAX: usize = 4 << 20;
 
 /// What a click on a window button asks of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,6 +497,17 @@ impl Core {
         self.finish(cx, now);
     }
 
+    /// A `WM_COPYDATA` payload from another process: whether the app took it (an empty or oversized one is refused unseen).
+    pub fn copy_data(&mut self, tag: usize, data: &[u8], now: u64) -> bool {
+        if data.is_empty() || data.len() > COPYDATA_MAX {
+            return false;
+        }
+        let mut cx = self.cx();
+        let taken = self.app.copy_data(tag, data, &mut cx);
+        self.finish(cx, now);
+        taken
+    }
+
     pub fn wake(&mut self, now: u64) {
         let mut cx = self.cx();
         self.app.wake(&mut cx);
@@ -532,8 +553,8 @@ impl Core {
                     self.ov.open_menu(tag, items, at, now);
                     self.redraw = true;
                 }
-                Req::Toast { text, undo, bottom } => {
-                    self.ov.show_toast(text, undo, bottom, now);
+                Req::Toast { text, undo, label, bottom } => {
+                    self.ov.show_toast_labelled(text, undo, label, bottom, now);
                     self.redraw = true;
                 }
                 Req::Dialog { tag, dialog } => {
@@ -549,6 +570,7 @@ impl Core {
                 Req::Title(t) => self.host.push(HostReq::Title(t)),
                 Req::Clipboard(t) => self.host.push(HostReq::Clipboard(t)),
                 Req::Wake(ms) => self.host.push(HostReq::Wake(ms)),
+                Req::Stand(s) => self.host.push(HostReq::Stand(s)),
                 Req::Close => self.host.push(HostReq::Close),
             }
         }
