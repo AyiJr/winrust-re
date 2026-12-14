@@ -469,6 +469,10 @@ fn selftest() -> i32 {
     rep.check(has(hwnd, ID_TAB + 2), "Ctrl+T: a third tab");
     ctrl_key(hwnd, 0x57);
     rep.check(!has(hwnd, ID_TAB + 2), "Ctrl+W: it is gone again");
+    ctrl_key(hwnd, 0x4E);
+    rep.check(has(hwnd, ID_TAB + 2), "Ctrl+N: a third tab too");
+    ctrl_key(hwnd, 0x57);
+    rep.check(!has(hwnd, ID_TAB + 2), "Ctrl+W: and gone");
     click_id(hwnd, ID_TAB + 1, false);
     probe::pump(200);
     rep.check(title(hwnd).ends_with("Downloads"), "a click on the second tab shows its folder");
@@ -578,9 +582,10 @@ fn live_parts(rep: &mut Report, o: &Options) {
     probe::pump(200);
     rep.check(flag.load(std::sync::atomic::Ordering::Relaxed), "a deferred job runs after the window's call, with nothing of the window borrowed");
     // a new folder and its name
-    ctrl_key(hwnd, 0x4E);
+    probe::with_core(hwnd, |c| c.key(0x4E, Mods { ctrl: true, shift: true }, false, now_ms()));
+    probe::frame(hwnd);
     probe::pump(200);
-    rep.check(d.join("New folder").is_dir() || d.join("Новая папка").is_dir(), "Ctrl+N makes the folder on disk");
+    rep.check(d.join("New folder").is_dir() || d.join("Новая папка").is_dir(), "Ctrl+Shift+N makes the folder on disk");
     typed(hwnd, "Docs");
     plain_key(hwnd, 0x0D);
     probe::pump(200);

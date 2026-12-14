@@ -2,8 +2,8 @@
 // Direct2D, tabs in the caption, toolbar with breadcrumbs / search / view switch, sidebar with Quick access and drives, the table or the
 // tiles, preview pane). The shell does what it did: IFileOperation (recycle bin / undo / elevation prompts), the bar's menu for files
 // and folders (the shell's own items, drawn by the bar), OLE drag and drop, copy / pack / unpack jobs with progress, archives as folders.
-// Keys: Enter open, Backspace up, F2 rename, Del recycle, Ctrl+C/X/V copy/cut/paste, Ctrl+N new folder,
-// Ctrl+T/W/Tab tabs (Ctrl+W on the last tab closes the window), Ctrl+M thumbnails, Ctrl+L/F4 address bar, Ctrl+F or "? terms" in the bar = instant search through the rs service, right click / Menu key = shell context menu.
+// Keys: Enter open, Backspace up, F2 rename, Del recycle, Ctrl+C/X/V copy/cut/paste, Ctrl+Shift+N new folder,
+// Ctrl+N or Ctrl+T new tab, Ctrl+W/Tab tabs (Ctrl+W on the last tab closes the window), Ctrl+M thumbnails, Ctrl+L/F4 address bar, Ctrl+F or "? terms" in the bar = instant search through the rs service, right click / Menu key = shell context menu.
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
 // middle click on a folder = open it in a new tab, Space = a quick look at a file (the preview pane when there is none).

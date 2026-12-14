@@ -243,9 +243,9 @@ fn delete_cut_copy_paste_go_to_the_machine_as_the_shell_would_get_them() {
 }
 
 #[test]
-fn ctrl_n_makes_a_folder_and_opens_its_name_for_editing() {
+fn ctrl_shift_n_makes_a_folder_and_opens_its_name_for_editing() {
     let mut t = T::new("folder");
-    assert!(t.ctrl(N));
+    assert!(t.key(N, true, true, false));
     assert_eq!(t.calls(), ["new_entry New folder"]);
     let r = t.fm.ren.as_ref().expect("the name is open for editing");
     assert_eq!(r.name, "New folder");
@@ -297,6 +297,13 @@ fn tabs_open_close_and_cycle_like_the_old_window() {
     assert!(t.ctrl(T_));
     assert_eq!((t.fm.tabs.len(), t.fm.active), (3, 2), "a new tab on the same folder, and it is the one shown");
     assert_eq!(t.fm.tabs[2], PathBuf::from(r"C:\"));
+    // Ctrl+N is the same new tab, and makes no folder
+    t.fake.take_calls();
+    assert!(t.ctrl(N));
+    assert_eq!((t.fm.tabs.len(), t.fm.active), (4, 3));
+    assert!(t.calls().is_empty() && t.fm.ren.is_none(), "no folder was made");
+    t.ctrl(W);
+    assert_eq!((t.fm.tabs.len(), t.fm.active), (3, 2));
     // Ctrl+Tab goes round
     t.ctrl(VK_TAB);
     assert_eq!(t.fm.active, 0);
