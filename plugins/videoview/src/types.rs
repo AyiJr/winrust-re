@@ -456,6 +456,9 @@ pub enum Cmd {
     ToggleRemaining,
     ToggleAutoplay,
     ShowInFolder,
+    /// Show this file in its folder: the button of the "Frame saved" toast (an addition of step 1.8: `ShowInFolder` names only the playing
+    /// file, and a toast's button can carry nothing but a `Cmd`).
+    Reveal(PathBuf),
     /// "Browse Videos".
     Browse,
     /// "Open link..." (a toast only, until the later step).

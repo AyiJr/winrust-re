@@ -192,10 +192,11 @@ pub fn worth_resuming(seconds: Secs, duration: Secs) -> bool {
     seconds > rule::RESUME_MARGIN && seconds < duration - rule::RESUME_MARGIN
 }
 
-/// Where to start the file `path`, which is `size` bytes, last written `modified` and `duration` long now: its remembered position if it
-/// is the same file (size and write time agree; another file under the same name does not inherit it) and the rule allows.
-pub fn resume_point<'a>(list: &'a [Resume], path: &Path, size: u64, modified: i64, duration: Secs) -> Option<&'a Resume> {
-    list.iter().find(|r| same(&r.path, path) && r.size == size && r.modified == modified && worth_resuming(r.seconds, duration))
+/// Where to start the file `path`, which is `size` bytes and was last written at `modified`: its remembered line if it is the same file
+/// (size and write time agree; another file under the same name does not inherit it) and the rule allows. A file of the same size and
+/// write time has the duration the line recorded, so that one is judged, and the probe need not have finished.
+pub fn resume_point<'a>(list: &'a [Resume], path: &Path, size: u64, modified: i64) -> Option<&'a Resume> {
+    list.iter().find(|r| same(&r.path, path) && r.size == size && r.modified == modified && worth_resuming(r.seconds, r.duration))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -365,12 +366,14 @@ mod tests {
     fn another_file_under_the_same_name_does_not_inherit_a_position() {
         let list = vec![resume("a.mp4", 40.0), resume("b.mp4", 2.0)];
         let p = Path::new("A.mp4");
-        assert_eq!(resume_point(&list, p, 1000, 1_700_000_000, 100.0).map(|r| r.seconds), Some(40.0));
-        assert!(resume_point(&list, p, 1001, 1_700_000_000, 100.0).is_none(), "another size");
-        assert!(resume_point(&list, p, 1000, 1_700_000_001, 100.0).is_none(), "another write time");
-        assert!(resume_point(&list, p, 1000, 1_700_000_000, 44.0).is_none(), "it would now be near the end");
-        assert!(resume_point(&list, Path::new("b.mp4"), 1000, 1_700_000_000, 100.0).is_none(), "left at its start");
-        assert!(resume_point(&list, Path::new("c.mp4"), 1000, 1_700_000_000, 100.0).is_none(), "never seen");
+        assert_eq!(resume_point(&list, p, 1000, 1_700_000_000).map(|r| r.seconds), Some(40.0));
+        assert!(resume_point(&list, p, 1001, 1_700_000_000).is_none(), "another size");
+        assert!(resume_point(&list, p, 1000, 1_700_000_001).is_none(), "another write time");
+        assert!(resume_point(&list, Path::new("b.mp4"), 1000, 1_700_000_000).is_none(), "left at its start");
+        assert!(resume_point(&list, Path::new("c.mp4"), 1000, 1_700_000_000).is_none(), "never seen");
+        // left within five seconds of the end of its hundred: begins again
+        let near_end = vec![resume("a.mp4", 96.0)];
+        assert!(resume_point(&near_end, p, 1000, 1_700_000_000).is_none());
     }
 
     #[test]
