@@ -69,7 +69,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 if left {
                     tray_toggle();
                 }
-            } else if mid {
+            } else if moves_icon(mid, left, GetAsyncKeyState(VK_CONTROL as i32) < 0) {
                 if let Some(k) = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| x.key.clone()))) {
                     toggle_shown(&k); // back into the flyout
                 }
@@ -274,7 +274,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == 7 => {
             KillTimer(hwnd, 7);
             let (tid, before, next) = LANG_TRY.get();
-            if GetKeyboardLayout(tid) as usize == before && !EXPLORER_UP.load(Relaxed) {
+            if GetKeyboardLayout(tid) as usize == before && !system_switcher() {
                 // no explorer, so no system switcher to fall back on: ask the app's top-level window as well (some apps
                 // only listen there, not on the focused child)
                 PostMessageW(app_window(), WM_INPUTLANGCHANGEREQUEST, 0, next as isize);

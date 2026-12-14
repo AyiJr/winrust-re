@@ -109,7 +109,7 @@ unsafe fn managed(h: HWND) -> bool {
         return false;
     }
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-    if ex & WS_EX_TOPMOST != 0 || (ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0) {
+    if ex & WS_EX_TOPMOST != 0 || !crate::refresh::app_style(ex) {
         return false;
     }
     let mut pid = 0;

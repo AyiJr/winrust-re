@@ -38,10 +38,18 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let ours = matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "topbar" | "topbar_extra");
     let skipped = SKIP.with_borrow(|s| s.contains(&h));
     // a Store app's frame parked (minimized) on another of the bar's own desktops is still in Windows' lists: not here
-    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !skipped && !desks_win::elsewhere(h) {
+    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && app_style(ex) && !skipped && !desks_win::elsewhere(h) {
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
+}
+
+/// Extended styles of a window that gets a button: not a tool window unless it asks for one (WS_EX_APPWINDOW), and never a tool
+/// window that cannot be activated: that is an overlay (a full-screen layer of a tray app), even with WS_EX_APPWINDOW. Such apps
+/// also call ITaskbarList::DeleteTab (SKIP), but one that did it before the bar started is only caught here (#482).
+pub(crate) fn app_style(ex: u32) -> bool {
+    let overlay = ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_NOACTIVATE != 0;
+    (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !overlay
 }
 
 /// The pin a window belongs to, by the exes it may be known by (the app's, then its own): pins of one exe (two browser profiles,
@@ -202,6 +210,12 @@ pub(crate) fn refresh_status() {
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
         read_volume();
         let up = !find_other("Shell_TrayWnd").is_null();
+        // asked again only for a new shell window: it walks the process list
+        thread_local!(static SHELL: Cell<usize> = const { Cell::new(usize::MAX) });
+        let shell = windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow() as usize;
+        if SHELL.replace(shell) != shell {
+            SHELL_EXPLORER.store(winrust_common::settings::explorer_shell(), Relaxed);
+        }
         let was = EXPLORER_UP.swap(up, Relaxed);
         if was != up {
             desks_win::explorer(up); // Windows' desktops while it runs; what the bar hid comes back if it stays
@@ -212,8 +226,10 @@ pub(crate) fn refresh_status() {
             // The empty-tray check below misses this when some icons already reached the bar.
             announce();
         }
-        if TAPPS.with_borrow(|t| t.is_empty()) && n % 4 == 2 {
-            announce(); // no icons yet (apps started before us, or explorer restarted): ask them to register again
+        // no icons yet (apps started before us, or explorer restarted): ask them to register again. Every 4 s for the first
+        // minute, then once a minute: a PC with no tray apps at all should not wake every window in the session forever (#482)
+        if announce_due(n) && TAPPS.with_borrow(|t| t.is_empty()) {
+            announce();
         }
         if n.is_multiple_of(3) {
             read_wifi();
@@ -233,6 +249,11 @@ pub(crate) fn refresh_status() {
         // explorer re-raises its own Shell_TrayWnd now and then; ours must stay in front so apps keep finding it first
         SetWindowPos(HOST.get(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+}
+
+/// Whether tick `n` of the status loop may ask the apps to register their tray icons again (when there are none).
+fn announce_due(n: u32) -> bool {
+    if n < 60 { n % 4 == 2 } else { n % 60 == 2 }
 }
 
 thread_local! {
@@ -280,6 +301,27 @@ pub(crate) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_overlay_of_a_tray_app_gets_no_button() {
+        use super::app_style;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+        assert!(app_style(0), "an ordinary window");
+        assert!(app_style(WS_EX_APPWINDOW));
+        assert!(app_style(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW), "a tool window that asks for a button");
+        assert!(!app_style(WS_EX_TOOLWINDOW), "a plain tool window");
+        assert!(!app_style(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | WS_EX_NOACTIVATE), "a full-screen layer that cannot be activated");
+        assert!(app_style(WS_EX_NOACTIVATE), "no-activate alone is not a tool window: it keeps its button");
+    }
+
+    #[test]
+    fn the_tray_announce_slows_down_after_a_minute() {
+        use super::announce_due;
+        assert!(announce_due(2) && announce_due(6) && announce_due(58) && !announce_due(3));
+        assert!(!announce_due(66), "past the first minute: not every 4 s");
+        assert!(announce_due(62) && announce_due(122), "once a minute");
+        assert_eq!((60..300u32).filter(|&n| announce_due(n)).count(), 4);
+    }
+
     #[test]
     fn a_windows_id_and_icon_are_read_again_once_soon_and_then_rarely() {
         assert_eq!(super::meta_ttl(0), 4000, "the first read may be too early: apps set both after they start");

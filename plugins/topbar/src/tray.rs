@@ -80,9 +80,21 @@ fn own_icon(guid: &[u8; 16]) -> bool {
     matches!(guid[0], 0x73..=0x75) && guid[1..] == [0xAE, 0x20, 0x78, 0xE3, 0x23, 0x29, 0x42, 0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C]
 }
 
+/// The size of a Shell_NotifyIcon payload (it ends with the GUID@944).
+const TRAY_DATA: usize = 964;
+
+/// What a WM_COPYDATA carries, when it is at least `min` bytes and points somewhere; None for a null pointer or a short payload.
+unsafe fn copy_payload<'a>(c: &Cds, min: usize) -> Option<&'a [u8]> {
+    (!c.p.is_null() && c.cb as usize >= min).then(|| std::slice::from_raw_parts(c.p, c.cb as usize))
+}
+
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
+/// The bar builds with panic = "abort": one bad slice here would end it, so a short payload is dropped here too.
 pub(crate) unsafe fn tray_msg(d: &[u8]) {
+    if d.len() < TRAY_DATA {
+        return;
+    }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
@@ -253,14 +265,15 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         return 0;
     }
     if msg == WM_COPYDATA {
-        let c = &*(lp as *const Cds);
-        if c.dw == 1 && c.cb >= 964 {
-            tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
+        // any process may send this (it passes UIPI), so nothing is read before the pointer and the length are known (#423)
+        let Some(c) = (lp as *const Cds).as_ref() else { return 0 };
+        if c.dw == 1 && let Some(d) = copy_payload(c, TRAY_DATA) {
+            tray_msg(d);
             return 1;
         }
-        if c.dw == 3 && c.cb >= 40 {
+        if c.dw == 3 && let Some(d) = copy_payload(c, 40) {
             // Shell_NotifyIconGetRect: apps (Tauri tray-icon, Epic Games Launcher) ask where an icon is before they open a menu
-            if let Some(q) = parse_icon_query(std::slice::from_raw_parts(c.p, c.cb as usize))
+            if let Some(q) = parse_icon_query(d)
                 && let Some(r) = icon_rect(&q)
             {
                 return rect_reply(q.corner, r);
@@ -485,18 +498,28 @@ fn panel_cells() -> Vec<ui::tray_popup::Cell> {
     })
 }
 
-/// A click on an icon of the panel (`cell`: its rectangle on the screen): left and right go to its program, middle moves it onto the bar.
+/// Whether a click on a tray icon moves it between the bar and the panel instead of going to its program: the middle button, or
+/// Ctrl+left for a touchpad that has none (#402).
+pub(crate) fn moves_icon(middle: bool, left: bool, ctrl: bool) -> bool {
+    middle || (left && ctrl)
+}
+
+/// A click on an icon of the panel (`cell`: its rectangle on the screen): left and right go to its program, middle (or Ctrl+left)
+/// moves it onto the bar.
 fn panel_click(token: usize, b: ui::panel::Button, cell: (i32, i32, i32, i32)) {
     use ui::panel::Button;
     let icon = TAPPS.with_borrow(|t| t.get(token).map(|x| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone())));
     let Some((t, key)) = icon else { return };
     PANEL_CLICK.set((t.0 as usize, t.1, cell)); // before the click: the program asks where the icon is as it opens its menu
-    // SAFETY: posts the click to the program's own window.
+    // SAFETY: posts the click to the program's own window; reads the Ctrl key (still down: this runs as the panel closes).
     unsafe {
+        if moves_icon(b == Button::Middle, b == Button::Left, GetAsyncKeyState(VK_CONTROL as i32) < 0) {
+            return toggle_shown(&key);
+        }
         match b {
-            Button::Middle => toggle_shown(&key),
             Button::Left => tray_click(t, true),
             Button::Right => tray_click(t, false),
+            Button::Middle => {}
         }
     }
 }
@@ -532,6 +555,31 @@ mod tests {
         assert_eq!(rect_reply(1, (100, 200, 300, 400)), 100 | 200 << 16);
         assert_eq!(rect_reply(2, (100, 200, 300, 400)), 300 | 400 << 16);
         assert_eq!(rect_reply(1, (-5, 2, 0, 0)), 0xfffb | 2 << 16);
+    }
+
+    #[test]
+    fn a_tray_icon_moves_on_a_middle_click_or_ctrl_and_left() {
+        assert!(moves_icon(true, false, false) && moves_icon(true, false, true));
+        assert!(moves_icon(false, true, true), "a touchpad has no middle button");
+        assert!(!moves_icon(false, true, false), "a plain left click goes to the program");
+        assert!(!moves_icon(false, false, true), "Ctrl and right click is the program's menu");
+    }
+
+    #[test]
+    fn a_null_or_short_copydata_is_dropped_before_anything_is_read() {
+        let buf = vec![0u8; TRAY_DATA];
+        let cds = |dw: usize, cb: u32, p: *const u8| Cds { dw, cb, p };
+        unsafe {
+            assert!(copy_payload(&cds(1, TRAY_DATA as u32, std::ptr::null()), TRAY_DATA).is_none(), "null pointer, full length");
+            assert!(copy_payload(&cds(1, 0, std::ptr::null()), 40).is_none());
+            assert!(copy_payload(&cds(1, TRAY_DATA as u32 - 1, buf.as_ptr()), TRAY_DATA).is_none(), "one byte short");
+            assert!(copy_payload(&cds(1, 0, buf.as_ptr()), TRAY_DATA).is_none());
+            assert_eq!(copy_payload(&cds(1, TRAY_DATA as u32, buf.as_ptr()), TRAY_DATA).map(<[u8]>::len), Some(TRAY_DATA));
+            // a payload that gets past a caller's check but is short still ends in a return, not in an out-of-range slice
+            tray_msg(&[]);
+            tray_msg(&buf[..TRAY_DATA - 1]);
+            tray_msg(&buf[..21]);
+        }
     }
 
     #[test]

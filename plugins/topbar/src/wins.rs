@@ -147,7 +147,7 @@ pub(crate) unsafe fn preview_open(btn: i32, calm: bool, skip: isize) -> bool {
     let cards: Vec<Card> = wins
         .iter()
         .take(fit)
-        .map(|&w| Card { hwnd: w as isize, title: window_title(w), src: ui::live::source_size(w as isize), minimized: IsIconic(w) != 0, current: w == fg })
+        .map(|&w| Card { hwnd: w as isize, title: window_title(w), src: ui::live::source_size(w as isize), minimized: IsIconic(w) != 0 || !ui::live::drawable(BAR.load(Relaxed) as HWND, w), current: w == fg })
         .collect();
     PV_BTN.set(btn);
     PV_BAR.set(bars::cur().map_or(null_mut(), |b| b.hwnd));
@@ -361,13 +361,19 @@ fn sw_selected() -> usize {
     SW.with_borrow(|s| s.1)
 }
 
+/// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a few px,
+/// and that must not take the pick away from the keyboard (#389). Only a real move hands it to the pointer.
+fn nudged(at: (i32, i32), now: (i32, i32), slack: i32) -> bool {
+    (at.0 - now.0).abs() <= slack && (at.1 - now.1).abs() <= slack
+}
+
 /// The pointer is on card `i`: it becomes the selection, unless the pointer has not really moved yet.
 fn sw_point(i: usize) {
     if !i18n::style::ALTTAB_HOVER.get() {
         return; // the settings leave the choice to the keys and to a click
     }
     // SAFETY: a plain query.
-    if SW_PT.get().is_some_and(|p| p == unsafe { cursor() }) {
+    if SW_PT.get().is_some_and(|p| nudged(p, unsafe { cursor() }, sc(10))) {
         return;
     }
     SW_PT.set(None);
@@ -658,6 +664,14 @@ pub(crate) unsafe fn sw_back(bar: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nudge_does_not_pick_an_alt_tab_card() {
+        assert!(nudged((500, 300), (500, 300), 10)); // the switcher appeared under a still pointer
+        assert!(nudged((500, 300), (507, 296), 10)); // the hand on the mouse while typing
+        assert!(!nudged((500, 300), (512, 300), 10)); // a real move: the pointer picks
+        assert!(!nudged((500, 300), (500, 280), 10));
+    }
 
     #[test]
     fn one_window_has_the_desktop_second_and_alt_tab_lands_on_it() {
