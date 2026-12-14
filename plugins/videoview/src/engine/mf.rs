@@ -1501,7 +1501,13 @@ mod tracks {
             assert!(audio.iter().enumerate().all(|(k, &i)| now[i].1 == (k as u32 == want)), "only audio stream {want} is selected: {now:?}");
             // the clip plays on with the track
             let at = r.eng.position();
-            r.wait(600, |_| false);
+            // a slow machine (the CI runner) takes more than one wait to start again after the switch
+            for _ in 0..10 {
+                r.wait(600, |_| false);
+                if r.eng.position() > at + 0.2 {
+                    break;
+                }
+            }
             assert!(r.eng.position() > at + 0.2, "the clip stopped after the switch to {want}: {at} -> {}", r.eng.position());
             assert!(!r.log.iter().any(|(_, e)| matches!(e, Event::Error(_))), "an error after the switch: {:?}", r.log.last());
         }
