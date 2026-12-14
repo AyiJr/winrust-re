@@ -80,9 +80,21 @@ fn own_icon(guid: &[u8; 16]) -> bool {
     matches!(guid[0], 0x73..=0x75) && guid[1..] == [0xAE, 0x20, 0x78, 0xE3, 0x23, 0x29, 0x42, 0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C]
 }
 
+/// The size of a Shell_NotifyIcon payload (it ends with the GUID@944).
+const TRAY_DATA: usize = 964;
+
+/// What a WM_COPYDATA carries, when it is at least `min` bytes and points somewhere; None for a null pointer or a short payload.
+unsafe fn copy_payload<'a>(c: &Cds, min: usize) -> Option<&'a [u8]> {
+    (!c.p.is_null() && c.cb as usize >= min).then(|| std::slice::from_raw_parts(c.p, c.cb as usize))
+}
+
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
+/// The bar builds with panic = "abort": one bad slice here would end it, so a short payload is dropped here too.
 pub(crate) unsafe fn tray_msg(d: &[u8]) {
+    if d.len() < TRAY_DATA {
+        return;
+    }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
@@ -253,14 +265,15 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         return 0;
     }
     if msg == WM_COPYDATA {
-        let c = &*(lp as *const Cds);
-        if c.dw == 1 && c.cb >= 964 {
-            tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
+        // any process may send this (it passes UIPI), so nothing is read before the pointer and the length are known (#423)
+        let Some(c) = (lp as *const Cds).as_ref() else { return 0 };
+        if c.dw == 1 && let Some(d) = copy_payload(c, TRAY_DATA) {
+            tray_msg(d);
             return 1;
         }
-        if c.dw == 3 && c.cb >= 40 {
+        if c.dw == 3 && let Some(d) = copy_payload(c, 40) {
             // Shell_NotifyIconGetRect: apps (Tauri tray-icon, Epic Games Launcher) ask where an icon is before they open a menu
-            if let Some(q) = parse_icon_query(std::slice::from_raw_parts(c.p, c.cb as usize))
+            if let Some(q) = parse_icon_query(d)
                 && let Some(r) = icon_rect(&q)
             {
                 return rect_reply(q.corner, r);
