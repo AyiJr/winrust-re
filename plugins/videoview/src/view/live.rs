@@ -14,7 +14,7 @@
 //! A window with no handle (`--render`, `--bench`, the tests of the model) does none of this: no engine, no thread, no file, no call
 //! to the system. Calls that reach outside the process (the screen kept awake, the window on top, the settings and resume files) also
 //! need `system`, which only the program's own window has.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,12 +34,16 @@ use winrust_ui::{
 use super::{Art, View, controls, layout, stage};
 use crate::engine::{self, Config, Engine, EngineKind, Frame, FrameData};
 use crate::look;
-use crate::model::{self, Player};
+use crate::model::{self, Player, RowFacts};
+use crate::probe;
+use crate::seek;
+use crate::shelf;
 use crate::shell;
 use crate::smtc;
 use crate::store;
-use crate::probe;
-use crate::types::{Cmd, Event, Fx, MSG_ENGINE, MSG_PROBE, MSG_SAVED, MSG_TICK, Media, Ms, Pixels, Source, Stand};
+use crate::subs;
+use crate::timedtext;
+use crate::types::{Cmd, Event, Fx, MSG_ENGINE, MSG_PROBE, MSG_SAVED, MSG_SHELF, MSG_TICK, Media, Ms, Pixels, Source, Stand, SubSource};
 
 /// Where the settings and the resume lines live.
 #[derive(Clone, Debug)]
@@ -140,6 +144,34 @@ fn pace(s: &Shared, hwnd: isize) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// what the workers leave besides commands (step 3.4)
+
+/// What the probe and shelf threads leave for the UI thread besides commands; `MSG_PROBE` and `MSG_SHELF` say there is some.
+enum Delivery {
+    /// A seek preview of the file numbered `file` (`Live::file_gen`): the frame of `bucket`, or `None` when the file has none.
+    Thumb { file: u64, bucket: u32, pixels: Option<Pixels> },
+    /// What the shell knows of a file of the queue.
+    Row(shelf::Row),
+}
+
+/// The seek bar's previews of the open file: the frames the probe thread made, by bucket (`seek::bucket`), and what is on show.
+#[derive(Default)]
+struct Previews {
+    px: HashMap<u32, Pixels>,
+    /// Buckets the file has no frame for: not asked again.
+    none: HashSet<u32>,
+    /// The bucket under the pointer, `None` when the pointer is not on the bar.
+    want: Option<u32>,
+    /// The bucket asked of the probe thread last (it answers the newest ask only).
+    asked: Option<u32>,
+    /// The bucket whose frame is `Art::preview`.
+    shown: Option<u32>,
+}
+
+/// The shell's thumbnails are asked for at most this many files of the queue, the ones nearest the open file first.
+const SHELF_FILES: usize = 300;
+
+// ---------------------------------------------------------------------------------------------------------------------
 // what the view keeps for it
 
 pub(super) struct Live {
@@ -161,6 +193,23 @@ pub(super) struct Live {
     ticker: Option<Ticker>,
     /// Commands the workers (and the start) leave for the UI thread; `MSG_PROBE` says there are some.
     inbox: Arc<Mutex<Vec<Cmd>>>,
+    /// The probe thread of the open file (its facts, and the seek bar's previews on request), and what else it and the shelf leave.
+    probe: Option<probe::Worker>,
+    left: Arc<Mutex<Vec<Delivery>>>,
+    /// Counts the files opened: a preview of an older one is dropped.
+    file_gen: u64,
+    previews: Previews,
+    shelf: Option<shelf::Worker>,
+    /// The queue the shelf was last asked about.
+    shelf_for: Vec<PathBuf>,
+    /// The shelf's thumbnails by path, kept as pixels so that a lost device can have its pictures again; `thumbs_new` says some of them
+    /// are not on the GPU yet.
+    thumb_px: HashMap<PathBuf, Pixels>,
+    thumbs_new: bool,
+    /// What the player picked (step 3.5), kept for an engine that is not there yet and for the next one: the ordinal of the audio stream
+    /// among the file's audio streams, and the ordinal of the subtitle track among the engine's.
+    audio: Option<u32>,
+    sub_track: Option<u32>,
     /// The newest frame the engine gave, and the serial of the one that is a picture now.
     pub(super) cur: Option<Frame>,
     shown: u64,
@@ -206,6 +255,16 @@ impl Live {
             file: false,
             ticker: None,
             inbox: Arc::default(),
+            probe: None,
+            left: Arc::default(),
+            file_gen: 0,
+            previews: Previews::default(),
+            shelf: None,
+            shelf_for: Vec::new(),
+            thumb_px: HashMap::new(),
+            thumbs_new: false,
+            audio: None,
+            sub_track: None,
             cur: None,
             shown: 0,
             pics: HashMap::new(),
@@ -239,6 +298,7 @@ impl Live {
         if let Some(px) = self.glow_px.take() {
             art.glow = stage::glow(c, &px);
         }
+        self.upload_small(c, art);
         if art.frame.as_ref().is_some_and(|p| c.picture_stale(p)) {
             self.lost = true;
             self.forget_frame(art);
@@ -272,6 +332,44 @@ impl Live {
         if pic.is_some() {
             art.frame = pic;
             *shown = f.serial;
+        }
+    }
+
+    /// Step 3.4. The seek preview's frame and the queue rows' thumbnails, put on the GPU as they come (and again after the device was
+    /// lost). The preview of the bucket under the pointer replaces the one on show when it is there; while it is not, the last one stays
+    /// (a pointer that sweeps the bar does not flicker between pictures and nothing), and it goes when the pointer leaves the bar.
+    fn upload_small(&mut self, c: &mut Canvas<'_>, art: &mut Art) {
+        let pv = &mut self.previews;
+        if art.preview.as_ref().is_some_and(|p| c.picture_stale(p)) {
+            art.preview = None;
+            pv.shown = None;
+        }
+        match pv.want {
+            None => {
+                art.preview = None;
+                pv.shown = None;
+            }
+            Some(b) if pv.shown != Some(b) => {
+                if let Some(pic) = pv.px.get(&b).and_then(|px| c.pixels(&px.bgra, px.w as i32, px.h as i32)) {
+                    art.preview = Some(pic);
+                    pv.shown = Some(b);
+                }
+            }
+            Some(_) => {}
+        }
+        // all the thumbnails are made for one device: one that is gone says the others are
+        if art.thumbs.values().next().is_some_and(|p| c.picture_stale(p)) {
+            art.thumbs.clear();
+            self.thumbs_new = true;
+        }
+        if std::mem::take(&mut self.thumbs_new) {
+            for (path, px) in &self.thumb_px {
+                if !art.thumbs.contains_key(path)
+                    && let Some(pic) = c.pixels(&px.bgra, px.w as i32, px.h as i32)
+                {
+                    art.thumbs.insert(path.clone(), pic);
+                }
+            }
         }
     }
 
@@ -375,8 +473,29 @@ impl View {
                 Fx::Rate(r) => self.with_engine(|e| e.set_rate(r)),
                 Fx::Volume { percent, muted } => self.with_engine(|e| e.set_volume(percent, muted)),
                 Fx::Loop(on) => self.with_engine(|e| e.set_loop(on)),
-                // step 3.5: the audio track, the subtitle track and its delay go to the engine, a subtitle file is read and parsed
-                Fx::Audio(_) | Fx::Sub(_) | Fx::SubDelay(_) | Fx::LoadSubs(_) | Fx::BrowseSubs => {}
+                // step 3.5: the audio track and the subtitle track go to the engine (the delay and the size are the model's, in what it shows)
+                Fx::Audio(id) => {
+                    // the engine names an audio stream by its place among the file's audio streams
+                    if let Some(k) = self.player.media.as_ref().and_then(|m| m.audio.iter().position(|t| t.id == id)).map(|i| i as u32) {
+                        self.live.audio = Some(k);
+                        self.with_engine(|e| e.select_audio(k));
+                    }
+                }
+                Fx::Sub(src) => {
+                    let ordinal = match src {
+                        Some(SubSource::Embedded(id)) => self.player.media.as_ref().and_then(|m| m.subs.iter().position(|t| t.id == id)).map(|i| i as u32),
+                        _ => None,
+                    };
+                    self.live.sub_track = ordinal;
+                    self.with_engine(|e| e.select_sub(ordinal));
+                }
+                Fx::SubDelay(_) => {}
+                Fx::LoadSubs(path) => self.load_subs(path),
+                Fx::BrowseSubs => {
+                    if let Some(p) = timedtext::browse(cx.hwnd()) {
+                        self.apply(Cmd::AddSubFile(p), cx);
+                    }
+                }
                 // the model draws the HUD, the toast and the flash itself (`stage`), from its own state; these two are for a model that
                 // would rather the host did
                 Fx::Hud(_) | Fx::Flash => {}
@@ -420,6 +539,7 @@ impl View {
         }
         self.sync_ticker();
         self.sync_media();
+        self.sync_preview();
         if self.live.hwnd != 0 {
             let title = self.title();
             if title != self.live.title {
@@ -449,8 +569,10 @@ impl View {
         live.forget_frame(art);
         live.file = true;
         live.second = -1;
+        (live.audio, live.sub_track) = (None, None);
         if let Source::File(path) = &src {
             self.probe(path.clone());
+            self.shelf_sync(cx.scale);
         }
         self.live.waiting = Some(src);
         self.try_open(cx);
@@ -472,10 +594,37 @@ impl View {
             e.set_rate(speed);
         }
         e.set_loop(looping);
-        if let Err(err) = e.open(&src, start, play) {
-            self.live.file = false;
-            self.apply(Cmd::Event(Event::Error(err)), cx);
+        match e.open(&src, start, play) {
+            Ok(()) => {
+                // what the player picked on this file before the engine had it (the pick waits in the engine for the metadata)
+                if let Some(a) = self.live.audio {
+                    e.select_audio(a);
+                }
+                if let Some(k) = self.live.sub_track {
+                    e.select_sub(Some(k));
+                }
+            }
+            Err(err) => {
+                self.live.file = false;
+                self.apply(Cmd::Event(Event::Error(err)), cx);
+            }
         }
+    }
+
+    /// `Fx::LoadSubs`: a subtitle file is read and parsed on a thread of its own; its cues come back as an event (none, when it cannot be
+    /// read: the file is then not asked for again and shows nothing).
+    fn load_subs(&mut self, path: PathBuf) {
+        let (inbox, hwnd) = (self.live.inbox.clone(), self.live.hwnd);
+        if hwnd == 0 {
+            return;
+        }
+        let _ = thread::Builder::new().name("videoview-subs".into()).spawn(move || {
+            let cues = subs::read(&path).unwrap_or_default();
+            if let Ok(mut q) = inbox.lock() {
+                q.push(Cmd::Event(Event::Cues { source: SubSource::File(path), cues }));
+            }
+            window::post(hwnd, MSG_PROBE, 0, 0);
+        });
     }
 
     /// Makes the engine if there is none. False: not yet (the device is not settled; the retry is the wake timer's) or never (the error is
@@ -511,28 +660,131 @@ impl View {
         }
         live.file = false;
         live.waiting = None;
+        (live.audio, live.sub_track) = (None, None);
+        live.probe = None;
+        live.previews = Previews::default();
         live.forget_frame(art);
         if let Some(e) = live.engine.as_mut() {
             e.close();
         }
     }
 
-    /// Reads the facts of a file on a thread of its own and leaves them for the UI thread as an `Event::Media`.
-    fn probe(&self, path: PathBuf) {
-        let (inbox, hwnd) = (self.live.inbox.clone(), self.live.hwnd);
-        let _ = thread::Builder::new().name("videoview-probe".into()).spawn(move || {
-            let event = match probe::open(&path) {
-                Ok((_, mut media)) => {
-                    named(&mut media);
-                    Event::Media(Box::new(media))
+    /// Starts the probe thread of a file (the one of the last file stops): it reads the facts, the chapters and the subtitle files beside
+    /// the file, and leaves them for the UI thread as an `Event::Media`; it then keeps the file's reader for the seek bar's previews.
+    fn probe(&mut self, path: PathBuf) {
+        let (inbox, left, hwnd) = (self.live.inbox.clone(), self.live.left.clone(), self.live.hwnd);
+        self.live.file_gen += 1;
+        self.live.previews = Previews::default();
+        let file = self.live.file_gen;
+        self.live.probe = probe::spawn(path, winrust_common::lang(), move |out| {
+            match out {
+                probe::Out::Media(found) => {
+                    let event = match found {
+                        Ok(mut media) => {
+                            named(&mut media);
+                            Event::Media(media)
+                        }
+                        Err(e) => Event::Error(e),
+                    };
+                    if let Ok(mut q) = inbox.lock() {
+                        q.push(Cmd::Event(event));
+                    }
                 }
-                Err(e) => Event::Error(e),
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(Cmd::Event(event));
+                probe::Out::Thumb { bucket, thumb } => {
+                    if let Ok(mut q) = left.lock() {
+                        q.push(Delivery::Thumb { file, bucket, pixels: thumb.map(|t| t.pixels) });
+                    }
+                }
             }
             window::post(hwnd, MSG_PROBE, 0, 0);
         });
+    }
+
+    /// Step 3.4. Asks the probe thread for the preview of the bucket the pointer is on (the newest ask replaces one that has not started),
+    /// when it is on the bar and the file has no frame for that bucket yet. Called after every command, so a drag keeps asking.
+    fn sync_preview(&mut self) {
+        let p = &self.player;
+        let want = p.hover.filter(|_| p.duration > 0.0 && self.live.probe.is_some()).map(seek::bucket);
+        let pv = &mut self.live.previews;
+        pv.want = want;
+        if let (Some(b), Some(w)) = (want, &self.live.probe)
+            && !pv.px.contains_key(&b)
+            && !pv.none.contains(&b)
+            && pv.asked != Some(b)
+        {
+            w.ask(b, seek::bucket_time(b, p.duration), (seek::PREVIEW_W * self.live.scale.max(1.0)).ceil() as u32);
+            pv.asked = Some(b);
+        }
+    }
+
+    /// Step 3.4. Asks the shelf thread for the thumbnails and properties of the queue's files when the queue is not the one it was last
+    /// asked about: the files nearest the open one first. What it already gave for files that are no longer in the queue is let go.
+    fn shelf_sync(&mut self, scale: f32) {
+        let Self { live, player, art, .. } = self;
+        let files: Vec<PathBuf> = player.queue.entries().iter().map(|e| e.path.clone()).collect();
+        if files == live.shelf_for {
+            return;
+        }
+        let keep: HashSet<&PathBuf> = files.iter().collect();
+        live.thumb_px.retain(|p, _| keep.contains(p));
+        art.thumbs.retain(|p, _| keep.contains(p));
+        player.shelf.retain(|p, _| keep.contains(p));
+        let at = player.queue.index();
+        let mut order: Vec<usize> = (0..files.len()).collect();
+        order.sort_by_key(|&i| (i.abs_diff(at), i));
+        let ask: Vec<PathBuf> = order.into_iter().take(SHELF_FILES).map(|i| files[i].clone()).collect();
+        live.shelf_for = files;
+        if live.shelf.is_none() {
+            let (left, hwnd) = (live.left.clone(), live.hwnd);
+            live.shelf = shelf::spawn(move |row| {
+                if let Ok(mut q) = left.lock() {
+                    q.push(Delivery::Row(row));
+                }
+                window::post(hwnd, MSG_SHELF, 0, 0);
+            });
+        }
+        // a little more than the thumbnail is wide, so that a frame of another shape still covers it
+        let side = (look::side::THUMB.0 * scale.max(1.0) * 1.3).ceil() as i32;
+        if let Some(s) = &live.shelf {
+            s.want(ask, side);
+        }
+    }
+
+    /// Step 3.4. What the probe and shelf threads left: a preview frame, and the facts and the thumbnail of a queue file.
+    fn take_deliveries(&mut self, cx: &mut Cx) {
+        let list = self.live.left.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for d in list {
+            match d {
+                Delivery::Thumb { file, bucket, pixels } if file == self.live.file_gen => {
+                    let pv = &mut self.live.previews;
+                    match pixels {
+                        Some(px) => {
+                            pv.px.insert(bucket, px);
+                        }
+                        None => {
+                            pv.none.insert(bucket);
+                        }
+                    }
+                    if pv.asked == Some(bucket) {
+                        pv.asked = None;
+                    }
+                    // the pointer has moved on while it was made: the bucket it is on now is asked for
+                    self.sync_preview();
+                    cx.invalidate();
+                }
+                Delivery::Thumb { .. } => {}
+                Delivery::Row(row) => {
+                    if row.duration > 0.0 || row.frame.is_some() {
+                        self.player.shelf.insert(row.path.clone(), RowFacts { duration: row.duration, frame: row.frame.unwrap_or((0, 0)) });
+                    }
+                    if let Some(px) = row.pixels.filter(|_| self.live.shelf_for.contains(&row.path)) {
+                        self.live.thumb_px.insert(row.path, px);
+                        self.live.thumbs_new = true;
+                    }
+                    cx.invalidate();
+                }
+            }
+        }
     }
 
     // --- what reaches outside the process --------------------------------------------------------------------------------
@@ -663,6 +915,14 @@ impl View {
             MSG_ENGINE => {
                 let Some(e) = self.live.engine.as_mut() else { return };
                 for ev in e.events() {
+                    // the engine numbers the file's subtitle tracks by their place in its own list: the model's ids are the probe's
+                    let ev = match ev {
+                        Event::Cues { source: SubSource::Embedded(k), cues } => match self.player.media.as_ref().and_then(|m| m.subs.get(k as usize)) {
+                            Some(t) => Event::Cues { source: SubSource::Embedded(t.id), cues },
+                            None => continue,
+                        },
+                        ev => ev,
+                    };
                     self.apply(Cmd::Event(ev), cx);
                 }
             }
@@ -671,7 +931,9 @@ impl View {
                 for c in cmds {
                     self.apply(c, cx);
                 }
+                self.take_deliveries(cx);
             }
+            MSG_SHELF => self.take_deliveries(cx),
             MSG_TICK => self.tick(cx),
             _ => {}
         }
@@ -805,6 +1067,161 @@ impl View {
         self.live.smtc = None;
         self.live.ticker = None;
         self.live.engine = None;
+        self.live.probe = None;
+        self.live.shelf = None;
     }
 
+}
+
+/// Steps 3.4 and 3.5 on the whole window with the real engine and threads (the self-test's `Drive`), on clips the test makes itself.
+#[cfg(test)]
+mod tests_3b {
+    use std::path::Path;
+    use std::time::Instant;
+
+    use super::super::selftest::Drive;
+    use super::*;
+    use crate::engine::mf::synth;
+    use crate::view::{controls, side};
+
+    const SPACE: u32 = 0x20;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("winrust-vv-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The window open on `first` of a folder of copies of the synthesised clip, paused at the start, or `None` (said) where this machine
+    /// cannot make the clip or play it.
+    fn window(dir: &Path, names: &[&str]) -> Option<(Drive, synth::Clip)> {
+        let Some(clip) = synth::make(true) else {
+            eprintln!("skipped: this machine has no H.264 or AAC encoder");
+            return None;
+        };
+        for n in names {
+            std::fs::copy(&clip.path, dir.join(n)).unwrap();
+        }
+        let Ok(mut d) = Drive::new(&dir.join(names[0]), None) else {
+            eprintln!("skipped: no Direct2D here");
+            return None;
+        };
+        let up = d.until(20_000, |v| v.player.error.is_some() || (v.player.opened && v.player.media.is_some() && v.live.cur.is_some()));
+        if !up || d.view.borrow().player.error.is_some() {
+            eprintln!("skipped: the clip does not play here");
+            return None;
+        }
+        d.key(SPACE);
+        d.pump(200, true);
+        Some((d, clip))
+    }
+
+    /// A point on the seek bar of the window as it is now.
+    fn on_bar(d: &Drive, fraction: f32) -> (f32, f32) {
+        let v = d.view.borrow();
+        let lay = layout(v.size, &v.player, anim::now_ms());
+        let ctl = lay.controls.expect("the controls");
+        let x = ctl.x + 32.0 + (ctl.w - 64.0) * fraction;
+        let y = (ctl.y as i32..(ctl.y + ctl.h) as i32).map(|y| y as f32).find(|&y| controls::hover_at(&lay, &v.player, x, y).is_some()).expect("the bar is somewhere in the controls");
+        (x, y)
+    }
+
+    #[test]
+    fn the_bar_shows_the_frame_under_the_pointer_and_lets_it_go_with_the_pointer() {
+        let dir = temp_dir("live-preview");
+        let Some((mut d, _clip)) = window(&dir, &["a.mp4"]) else { return };
+        assert!(d.view.borrow().art.preview.is_none(), "no preview with no pointer on the bar");
+        for (fraction, key) in [(0.15f32, 0.0f64), (0.9, 3.0)] {
+            let (x, y) = on_bar(&d, fraction);
+            let from = Instant::now();
+            d.pointer(x, y);
+            // the pointer is on a whole pixel, so the fraction is near the one asked, not the same
+            let bucket = d.view.borrow().player.hover.map(seek::bucket).expect("the bar is hovered");
+            assert!(bucket.abs_diff(seek::bucket(fraction)) <= 1, "bucket {bucket} for {fraction}");
+            let shown = d.until(10_000, |v| v.live.previews.shown == Some(bucket) && v.art.preview.is_some());
+            assert!(shown, "the preview of bucket {bucket} comes");
+            eprintln!("pointer at {fraction}: the preview was on the GPU after {} ms", from.elapsed().as_millis());
+            let v = d.view.borrow();
+            let pic = v.art.preview.as_ref().unwrap();
+            assert_eq!((pic.w, pic.h), (synth::W as f32, synth::H as f32));
+            // the frame the probe made for it is the key frame at or before the bucket's time: red at the start, yellow past three seconds
+            let px = &v.live.previews.px[&bucket];
+            let want = synth::colour_of((key * f64::from(synth::FPS)) as u32);
+            assert!(synth::alike(synth::colour_at(px, 80, 30), want), "bucket {bucket}: {:?}, wanted {want:?}", synth::colour_at(px, 80, 30));
+        }
+        // a pointer back where it was has the picture at once, from what was kept
+        let cached = d.view.borrow().live.previews.px.len();
+        let (x, y) = on_bar(&d, 0.15);
+        d.pointer(x, y);
+        d.pump(60, true);
+        assert!(d.view.borrow().live.previews.shown == Some(seek::bucket(0.15)) && d.view.borrow().live.previews.px.len() == cached);
+        // and off the bar it goes
+        d.pointer(500.0, 150.0);
+        d.pump(60, true);
+        assert!(d.view.borrow().art.preview.is_none() && d.view.borrow().live.previews.want.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_queue_rows_get_their_length_their_frame_and_their_thumbnail_from_the_shelf() {
+        let dir = temp_dir("live-rows");
+        let Some((mut d, _clip)) = window(&dir, &["a.mp4", "b.mp4", "c.mp4"]) else { return };
+        let b = dir.join("b.mp4");
+        let from = Instant::now();
+        let got = d.until(20_000, |v| v.player.shelf.len() == 3);
+        let v = d.view.borrow();
+        eprintln!("the shelf had {} of 3 rows after {} ms; thumbnails {}", v.player.shelf.len(), from.elapsed().as_millis(), v.art.thumbs.len());
+        assert!(got, "the shelf answers for the three files");
+        let facts = v.player.shelf[&b];
+        assert!((facts.duration - 4.0).abs() < 0.2 && facts.frame == (synth::W, synth::H), "{facts:?}");
+        // the row of a file that is not open says what the shelf found, and not what the demo table keeps
+        let (length, short) = side::row_facts(&v.player, 1);
+        assert_eq!((length.map(|l| (l - 4.0).abs() < 0.2), short), (Some(true), Some(synth::H)));
+        if v.live.thumb_px.is_empty() {
+            eprintln!("the shell made no thumbnails here: the rest is skipped");
+            return;
+        }
+        assert!(v.live.thumb_px.contains_key(&b));
+        drop(v);
+        d.pump(100, true);
+        assert!(d.view.borrow().art.thumbs.contains_key(&b), "the row's thumbnail is on the GPU");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_subtitle_file_beside_the_video_is_listed_read_on_its_own_thread_and_shown_with_c() {
+        let dir = temp_dir("live-subs");
+        std::fs::write(dir.join("a.srt"), "1\r\n00:00:00,000 --> 00:00:03,900\r\nHello <i>subtitles</i>\r\n").unwrap();
+        std::fs::write(dir.join("b.srt"), "this is no subtitle file at all").unwrap();
+        let Some((mut d, _clip)) = window(&dir, &["a.mp4"]) else { return };
+        assert!(d.until(10_000, |v| !v.player.media.as_ref().is_none_or(|m| m.sub_files.is_empty())), "the probe lists the file beside the video");
+        assert_eq!(d.view.borrow().player.media.as_ref().unwrap().sub_files.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), vec!["a.srt"]);
+        assert_eq!(d.view.borrow().player.subtitle(), None, "none is shown until it is asked for");
+        d.pointer(500.0, 150.0);
+        d.key(0x43); // C
+        let from = Instant::now();
+        assert!(d.until(10_000, |v| v.player.subtitle().is_some()), "the cues of the file arrive and show");
+        eprintln!("the subtitle file was read and shown {} ms after C", from.elapsed().as_millis());
+        assert_eq!(d.view.borrow().player.subtitle().as_deref(), Some("Hello subtitles"));
+        d.key(0x43);
+        d.pump(100, true);
+        assert_eq!(d.view.borrow().player.subtitle(), None, "the next C turns them off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_subtitle_file_that_cannot_be_read_shows_nothing_and_is_not_asked_for_again() {
+        let dir = temp_dir("live-subs-bad");
+        std::fs::write(dir.join("a.srt"), [0xFFu8, 0xFE, 0x00, 0x01, 0x02]).unwrap();
+        let Some((mut d, _clip)) = window(&dir, &["a.mp4"]) else { return };
+        assert!(d.until(10_000, |v| !v.player.media.as_ref().is_none_or(|m| m.sub_files.is_empty())));
+        d.pointer(500.0, 150.0);
+        d.key(0x43);
+        d.pump(600, true);
+        let v = d.view.borrow();
+        assert_eq!(v.player.subtitle(), None);
+        assert!(v.player.sub.is_some(), "the file is the chosen source, with no cues");
+        drop(v);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

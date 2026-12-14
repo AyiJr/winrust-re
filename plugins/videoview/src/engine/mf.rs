@@ -27,11 +27,12 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFact
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
-use windows::Win32::System::Variant::{VT_I4, VT_I8, VT_LPWSTR, VT_R8, VT_UI4, VT_UI8};
+use windows::Win32::System::Variant::{VT_CLSID, VT_I4, VT_I8, VT_LPWSTR, VT_R8, VT_UI4, VT_UI8};
 use windows::core::{BSTR, HRESULT, Interface, implement};
 use winrust_ui::gfx::{Gfx, Picture, Surface};
 
 use super::{Caps, Config, Engine, EngineKind, Frame, FrameData, Stats};
+use crate::timedtext::InBand;
 use crate::types::{ErrorKind, Event, MSG_ENGINE, Pixels, PlayError, Secs, Source};
 
 /// Media Foundation is started for as long as this lives (it counts, so every user of it makes one). Also makes sure the thread has
@@ -341,6 +342,12 @@ pub struct MediaFoundation {
     volume: (u8, bool),
     rate: f32,
     looped: bool,
+    /// The audio stream the player picked and the subtitle track, both as their ordinals (among the file's audio streams, among the engine's text tracks):
+    /// kept until the metadata is there, and for the tracks to be told again.
+    audio_pick: Option<u32>,
+    sub_pick: Option<u32>,
+    /// The file's subtitle tracks, once its metadata is there (step 3.5).
+    text: Option<InBand>,
     /// How long the GPU waits after a transfer took, in total, for the numbers of the self-test.
     gpu_wait: Duration,
     /// The HRESULT of the last transfer that failed (0 when the last one worked), for the self-test.
@@ -386,6 +393,9 @@ fn make(cfg: Config) -> Result<MediaFoundation, PlayError> {
         buffering: false,
         fresh: false,
         serial: 0,
+        audio_pick: None,
+        sub_pick: None,
+        text: None,
         volume: (100, false),
         rate: 1.0,
         looped: false,
@@ -540,6 +550,11 @@ impl MediaFoundation {
             match MF_MEDIA_ENGINE_EVENT(ev as i32) {
                 MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA => {
                     self.opened = true;
+                    self.text = InBand::new(&e);
+                    if let (Some(t), Some(k)) = (self.text.as_mut(), self.sub_pick) {
+                        t.select(Some(k));
+                    }
+                    self.apply_audio();
                     let d = e.GetDuration();
                     out.push(Event::Opened { duration: if d.is_finite() && d > 0.0 { d } else { 0.0 } });
                     if self.start > 0.0 {
@@ -572,9 +587,43 @@ impl MediaFoundation {
                 }
                 MF_MEDIA_ENGINE_EVENT_TIMEUPDATE | MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED => out.push(Event::Position(now)),
                 MF_MEDIA_ENGINE_EVENT_ENDED => out.push(Event::Ended),
+                TEXT_CUES => out.extend(self.text.iter_mut().flat_map(|t| std::mem::take(&mut t.ready))),
                 MF_MEDIA_ENGINE_EVENT_ERROR => out.push(Event::Error(engine_error(p1, p2))),
                 _ => {}
             }
+        }
+    }
+}
+
+/// What the engine says when the subtitle tracks have cues for the player (no event of the engine's own has this number).
+const TEXT_CUES: MF_MEDIA_ENGINE_EVENT = MF_MEDIA_ENGINE_EVENT(0x7FFF_0001);
+
+/// The major type of one of the engine's streams (`MFMediaType_Audio`, `MFMediaType_Video`, ...).
+fn stream_major(e: &IMFMediaEngineEx, i: u32) -> Option<windows::core::GUID> {
+    // SAFETY: the variant is read as a class id only when it says it is one, and cleared after.
+    unsafe {
+        let mut pv = e.GetStreamAttribute(i, &MF_MT_MAJOR_TYPE).ok()?;
+        let a = &pv.Anonymous.Anonymous;
+        let g = (a.vt == VT_CLSID && !a.Anonymous.puuid.is_null()).then(|| *a.Anonymous.puuid);
+        let _ = PropVariantClear(&mut pv);
+        g
+    }
+}
+
+impl MediaFoundation {
+    /// Plays the audio stream the player picked (once the file is open): that one is selected and the file's other audio streams are not.
+    /// The engine does not number its streams as the source reader does (it puts the picture first), so a stream is named by its place among
+    /// the audio streams, which both keep in the file's order.
+    fn apply_audio(&self) {
+        let (Some(want), Some(e), true) = (self.audio_pick, self.engine.as_ref(), self.opened) else { return };
+        // SAFETY: plain calls on the engine instance.
+        unsafe {
+            let audio: Vec<u32> = (0..e.GetNumberOfStreams().unwrap_or(0)).filter(|&i| stream_major(e, i) == Some(MFMediaType_Audio)).collect();
+            let Some(&want) = audio.get(want as usize) else { return };
+            for &i in &audio {
+                let _ = e.SetStreamSelection(i, i == want);
+            }
+            let _ = e.ApplyStreamSelections();
         }
     }
 }
@@ -633,6 +682,7 @@ impl Engine for MediaFoundation {
         self.slots = [None, None];
         self.stage = None;
         (self.opened, self.want_play, self.buffering, self.fresh) = (false, false, false, false);
+        (self.audio_pick, self.sub_pick, self.text) = (None, None, None);
     }
 
     fn play(&mut self) {
@@ -693,6 +743,21 @@ impl Engine for MediaFoundation {
         }
     }
 
+    /// `track` is the ordinal of the audio stream among the file's audio streams (the window maps the probe's stream indexes to it).
+    fn select_audio(&mut self, track: u32) {
+        self.audio_pick = Some(track);
+        self.apply_audio();
+    }
+
+    /// `track` is the ordinal of the text track among the engine's (the window maps the probe's subtitle streams to them). The cues come
+    /// back as `Event::Cues` with the file's own times: the window applies the delay (`set_sub_delay` stays the trait's no-op).
+    fn select_sub(&mut self, track: Option<u32>) {
+        self.sub_pick = track;
+        if let Some(t) = self.text.as_mut() {
+            t.select(track);
+        }
+    }
+
     fn set_loop(&mut self, on: bool) {
         self.looped = on;
         if let Some(e) = self.engine.as_ref() {
@@ -721,6 +786,12 @@ impl Engine for MediaFoundation {
     fn frame_due(&mut self) -> bool {
         // asked every time, even when a frame is already waiting: the engine moves on (and finishes a seek) only as it is ticked
         let Some(e) = self.engine.as_ref().filter(|_| self.opened) else { return false };
+        // the subtitle tracks of the file are looked at on the window's ticks too; what they found is announced like the engine's events
+        if let Some(t) = self.text.as_mut()
+            && t.poll()
+        {
+            self.hub.push((self.gen_, TEXT_CUES.0 as u32, 0, 0));
+        }
         let base: &IMFMediaEngine = e;
         let mut pts = 0i64;
         // SAFETY: the raw vtable call, because S_OK (a new frame) and S_FALSE (none) both come back as success from the bindings.
@@ -1255,6 +1326,11 @@ pub(crate) mod synth {
     /// The clip, or `None` where this machine has no H.264 (or AAC) encoder: a test then skips. A failure after the encoder was
     /// accepted is not a missing encoder, and panics.
     pub fn make(audio: bool) -> Option<Clip> {
+        make_with(usize::from(audio))
+    }
+
+    /// The same with `audio` sound tracks (a tone each: 440 Hz, 880 Hz, ...), `None` as above.
+    pub fn make_with(audio: usize) -> Option<Clip> {
         static N: AtomicU32 = AtomicU32::new(0);
         let _mf = Startup::new().ok()?;
         let path = std::env::temp_dir().join(format!("winrust-vv-synth-{}-{}.mp4", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -1286,7 +1362,8 @@ pub(crate) mod synth {
             input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1)).ok()?;
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, W * 4).ok()?; // positive: rows top-down
             writer.SetInputMediaType(video, &input, None).ok()?;
-            let sound = if audio {
+            let mut sound = Vec::new();
+            for _ in 0..audio {
                 let out = MFCreateMediaType().ok()?;
                 out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
                 out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).ok()?;
@@ -1304,10 +1381,8 @@ pub(crate) mod synth {
                 input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).ok()?;
                 input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192_000).ok()?;
                 writer.SetInputMediaType(stream, &input, None).ok()?;
-                Some(stream)
-            } else {
-                None
-            };
+                sound.push(stream);
+            }
             writer.BeginWriting().ok()?;
             let sample = |data: &[u8], time: i64, dur: i64| -> IMFSample {
                 let buf = MFCreateMemoryBuffer(data.len() as u32).expect("a buffer");
@@ -1325,10 +1400,10 @@ pub(crate) mod synth {
             let step = 10_000_000 / i64::from(FPS);
             for n in 0..FRAMES {
                 writer.WriteSample(video, &sample(&picture(n), i64::from(n) * step, step)).expect("a video sample");
-                if let Some(a) = sound {
+                for (k, &a) in sound.iter().enumerate() {
                     let mut pcm = Vec::with_capacity(48_000 / FPS as usize * 4);
                     for i in 0..48_000 / FPS {
-                        let v = ((f64::from(n * (48_000 / FPS) + i) * std::f64::consts::TAU * 440.0 / 48_000.0).sin() * 3000.0) as i16;
+                        let v = ((f64::from(n * (48_000 / FPS) + i) * std::f64::consts::TAU * 440.0 * (k + 1) as f64 / 48_000.0).sin() * 3000.0) as i16;
                         pcm.extend_from_slice(&v.to_le_bytes());
                         pcm.extend_from_slice(&v.to_le_bytes());
                     }
@@ -1369,6 +1444,121 @@ pub(crate) mod synth {
     }
 }
 
+/// Step 3.5: the tracks of a file, on clips the tests make.
+#[cfg(test)]
+mod tracks {
+    use super::synth;
+    use super::*;
+    use crate::types::SubSource;
+
+    /// The engine's streams as (major type is audio, selected), in the engine's order.
+    fn streams(r: &Rig) -> Vec<(bool, bool)> {
+        let e = r.eng.engine.as_ref().expect("an engine");
+        // SAFETY: plain queries.
+        unsafe { (0..e.GetNumberOfStreams().unwrap()).map(|i| (stream_major(e, i) == Some(MFMediaType_Audio), e.GetStreamSelection(i).unwrap().as_bool())).collect() }
+    }
+
+    fn open(r: &mut Rig, clip: &synth::Clip, play: bool) {
+        let from = r.log.len();
+        r.eng.open(&Source::File(clip.path.clone()), 0.0, play).expect("the clip opens");
+        r.wait_event(15_000, from, |e| matches!(e, Event::Opened { .. } | Event::Error(_))).expect("an event about the open");
+        assert!(matches!(r.log.iter().skip(from).find(|(_, e)| matches!(e, Event::Opened { .. } | Event::Error(_))).map(|(_, e)| e), Some(Event::Opened { .. })));
+    }
+
+    fn rig() -> Option<Rig> {
+        match Rig::new(None) {
+            Ok(mut r) => {
+                r.eng.set_volume(0, true);
+                Some(r)
+            }
+            Err(e) => {
+                eprintln!("skipped: no media engine here: {}", e.detail);
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn the_audio_track_is_switched_before_and_after_the_file_is_open_and_the_clip_goes_on_playing() {
+        let Some(clip) = synth::make_with(2) else {
+            eprintln!("skipped: this machine has no H.264 or AAC encoder");
+            return;
+        };
+        let Some(mut r) = rig() else { return };
+        let (_probe, media) = crate::probe::open(&clip.path).expect("the probe opens the clip");
+        if media.audio.len() != 2 {
+            eprintln!("skipped: the sink writer made {} audio streams, not two", media.audio.len());
+            return;
+        }
+        open(&mut r, &clip, true);
+        let all = streams(&r);
+        let audio: Vec<usize> = (0..all.len()).filter(|&i| all[i].0).collect();
+        eprintln!("the engine's streams (audio, selected) {all:?}; the probe's audio ids {:?}", media.audio.iter().map(|t| t.id).collect::<Vec<_>>());
+        assert_eq!(audio.len(), 2, "two audio streams in the engine too");
+        for want in [1u32, 0, 1, 0] {
+            r.eng.select_audio(want);
+            let now = streams(&r);
+            assert!(audio.iter().enumerate().all(|(k, &i)| now[i].1 == (k as u32 == want)), "only audio stream {want} is selected: {now:?}");
+            // the clip plays on with the track
+            let at = r.eng.position();
+            r.wait(600, |_| false);
+            assert!(r.eng.position() > at + 0.2, "the clip stopped after the switch to {want}: {at} -> {}", r.eng.position());
+            assert!(!r.log.iter().any(|(_, e)| matches!(e, Event::Error(_))), "an error after the switch: {:?}", r.log.last());
+        }
+        // a track that is not there is left alone
+        r.eng.select_audio(7);
+        assert_eq!(streams(&r).iter().filter(|s| s.0 && s.1).count(), 1, "the audio choice is left alone");        // a pick made before the metadata waits for it, and is gone with the file
+        r.eng.close();
+        r.eng.select_audio(1);
+        open(&mut r, &clip, false);
+        assert_eq!(r.eng.audio_pick, None, "a new file starts with its own tracks");
+    }
+
+    #[test]
+    fn a_file_without_subtitle_tracks_says_nothing_and_a_track_made_through_the_api_gives_its_cues() {
+        let Some(clip) = synth::make(true) else {
+            eprintln!("skipped: this machine has no H.264 or AAC encoder");
+            return;
+        };
+        let Some(mut r) = rig() else { return };
+        r.eng.select_sub(Some(0)); // before the file: waits, and is let go with `open`
+        open(&mut r, &clip, false);
+        let Some(tt) = r.eng.text.as_ref().map(|t| t.tt.clone()) else {
+            eprintln!("skipped: the engine has no timed text interface");
+            return;
+        };
+        r.eng.select_sub(Some(0));
+        r.wait(1_500, |_| false);
+        assert!(r.log.iter().all(|(_, e)| !matches!(e, Event::Cues { .. } | Event::Error(_))), "a file with no subtitles says nothing: {:?}", r.log);
+        // a track made through the API, with the same interface the container's tracks come through
+        // SAFETY: plain calls.
+        unsafe {
+            let track = match tt.AddTrack(windows::core::w!("Test"), windows::core::w!("en"), MF_TIMED_TEXT_TRACK_KIND_SUBTITLES) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("skipped: the engine refuses a track made by the API: {e}");
+                    return;
+                }
+            };
+            let list = track.GetCueList().expect("a cue list");
+            list.AddTextCue(1.0, 1.5, windows::core::w!("Hello"), None).expect("a cue");
+            list.AddTextCue(3.0, 0.5, windows::core::w!("Bye"), None).expect("a cue");
+        }
+        r.eng.select_sub(Some(0));
+        let got = r.wait_event(5_000, 0, |e| matches!(e, Event::Cues { .. }));
+        let Some(at) = got else {
+            eprintln!("the track made through the API gave no cues: the text tracks listed are {}", r.eng.text.as_ref().map_or(0, |t| t.tracks_len()));
+            return;
+        };
+        let Event::Cues { source, cues } = &r.log[at].1 else { unreachable!() };
+        assert_eq!(*source, SubSource::Embedded(0));
+        let got: Vec<_> = cues.iter().map(|c| (c.start, c.end, c.text.as_str())).collect();
+        assert_eq!(got, vec![(1.0, 2.5, "Hello"), (3.0, 3.5, "Bye")]);
+        // the same cues are not said twice
+        r.wait(1_200, |_| false);
+        assert_eq!(r.log.iter().filter(|(_, e)| matches!(e, Event::Cues { .. })).count(), 1);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::synth::{self, alike, colour_at, colour_of, number_of};
