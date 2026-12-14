@@ -30,18 +30,21 @@ use winrust_ui::{
     gfx::{Canvas, Picture, Rect},
 };
 
-use crate::engine::Engine;
 use crate::look;
 use crate::model::Player;
 use crate::types::{Cmd, Fx, Ms, Pixels, Pop, Settings, Stand};
 
 pub mod controls;
 pub mod demo;
+mod live;
 pub mod mini;
 pub mod popovers;
+pub mod selftest;
 pub mod side;
 pub mod stage;
 pub mod top;
+
+pub use live::Paths;
 
 /// The first id of each part; a part names its items `BASE + n` with `n` under a thousand.
 pub mod ids {
@@ -68,8 +71,7 @@ pub enum Ev {
     Double,
     /// The wheel turned over it: positive is away from the user.
     Wheel { dy: f32 },
-    /// The pointer moved over it with no button held.
-    // step 3.1: the host has no pointer-move callback yet, so nothing sends this; `Poke`, `BarHover` and `MiniHover` wait for it.
+    /// The pointer moved over it with no button held: `App::pointer` asks the part where the pointer is (`controls::hover_at`).
     Hover { x: f32, y: f32 },
 }
 
@@ -168,23 +170,24 @@ pub fn layout(size: (f32, f32), p: &Player, now: Ms) -> Layout {
 /// The player and what it shows.
 pub struct View {
     pub player: Player,
-    /// What plays the file. None until step 3.1 opens one, and in the demos.
-    engine: Option<Box<dyn Engine>>,
     art: Art,
     /// A demo's pictures, waiting for a canvas to be put on the GPU with.
     stills: Option<demo::Stills>,
     /// The window as the last frame drew it: the pointer's events are read against it.
     size: (f32, f32),
+    /// The engine, the threads and the files; nothing in it runs without a window (`live.rs`).
+    live: live::Live,
 }
 
 impl View {
+    /// A window with nothing open, that touches nothing outside itself: no settings are read or written.
     pub fn new() -> Self {
         Self::with(Player::new(Settings::default(), Vec::new()), None)
     }
 
     /// A view of a player that already is somewhere, with stills in place of video (the demos).
     pub fn with(player: Player, stills: Option<demo::Stills>) -> Self {
-        Self { player, engine: None, art: Art::default(), stills, size: look::window::SIZE }
+        Self { player, art: Art::default(), stills, size: look::window::SIZE, live: live::Live::new() }
     }
 
     /// The window's title and its Alt+Tab card: "<file> — Video player", or just the program's name with nothing open.
@@ -231,10 +234,9 @@ impl View {
         self.run(fx, cx);
     }
 
+    /// Runs what the command asked for (`live.rs`), and draws the window again: a command changed something.
     fn run(&mut self, fx: Vec<Fx>, cx: &mut Cx) {
-        // step 3.1: run each `Fx` against the engine, the shell and the host (`Cx::stand` for full screen and the mini player,
-        // `Cursor::Hidden`, the labelled toast). Until then a command only changes the model.
-        drop(fx);
+        self.exec(fx, cx);
         cx.invalidate();
     }
 }
@@ -260,6 +262,7 @@ impl App for View {
     fn draw(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
         self.size = f.size;
         self.upload(c);
+        self.live.show(c, &mut self.art);
         let lay = layout(f.size, &self.player, f.now);
         let (p, art) = (&self.player, &self.art);
         c.fill(lay.window, 0.0, look::WIN);
@@ -310,7 +313,28 @@ impl App for View {
     }
 
     fn wake(&mut self, cx: &mut Cx) {
-        self.apply(Cmd::Tick, cx);
+        self.on_wake(cx);
+    }
+
+    fn pointer(&mut self, at: Option<(f32, f32)>, cx: &mut Cx) {
+        self.on_pointer(at, cx);
+    }
+
+    fn message(&mut self, msg: u32, _wp: usize, _lp: isize, cx: &mut Cx) {
+        self.on_message(msg, cx);
+    }
+
+    fn start(&mut self, hwnd: isize) {
+        self.start_live(hwnd);
+    }
+
+    fn command(&mut self, tag: u32, _choice: usize, cx: &mut Cx) {
+        self.on_command(tag, cx);
+    }
+
+    fn close(&mut self, cx: &mut Cx) -> bool {
+        self.on_close(cx);
+        true
     }
 
     fn drag_over(&mut self, _paths: &[String], _x: f32, _y: f32) -> bool {

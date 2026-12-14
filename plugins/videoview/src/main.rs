@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
-// The skeleton (PLAN step 0.1): most of the modules are empty until their step fills them, so nothing is "used" yet. Taken out in step 3.1,
-// when the view runs the model and the engine.
+// What the later steps fill (the shell, the transport controls, the shelf, the timed text, the single instance) is empty or not yet called:
+// its stubs are not dead, they are waiting. Taken out as the last of those steps lands.
 #![allow(dead_code)]
 //! videoview [file | folder] ...   The video player of WinRust:RE, a window of `winrust-ui` in the Obsidian design.
 //!
@@ -8,6 +8,10 @@
 //! videoview --render-all <dir>                                every state, dark and light, scale 1 and 1.5
 //! videoview --bench [open|hover|menu|scroll|resize|rest]      what the window costs (windows off the screen)
 //! videoview --selftest window                                 the host, on windows off the screen
+//! videoview --selftest engine <clip> [folder]                 the engine alone, on a window nobody sees
+//! videoview --selftest probe <clip> [folder]                  the facts and the preview frames of a file
+//! videoview --selftest play <clip> [folder]                   the whole window with the real engine: open, play, pause, seek, speed, the
+//!                                                             end; pictures of the window and a report go to the folder (no window shown)
 //!
 //! The states are the mockup's "Preview states" (`view::demo::STATES`); a name that is not one is an error, not a picture.
 //! No window, no engine and no file of the user is touched by a render.
@@ -123,13 +127,16 @@ fn main() {
         match args.get(i + 1).map(String::as_str) {
             Some("engine") => quit(engine::mf::selftest(&args[i + 2..]) as u32),
             Some("probe") => quit(probe::selftest(&args[i + 2..]) as u32),
+            Some("play") => quit(view::selftest::run(&args[i + 2..]) as u32),
             _ => {}
         }
     }
     if let Some(code) = winrust_ui::render::cli(&args, view::demo::demo, &STATES) {
         quit(code as u32);
     }
-    let app = view::View::new();
+    // what is not a switch is a file or a folder to open
+    let files = args.iter().filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from).collect();
+    let app = view::View::live(view::Paths::user(), files);
     let code = run(Box::new(app), Options { class: "WinRustVideo", size: (1040.0, 585.0), icon: 1, place_file: place_path("videoview") });
     quit(code as u32);
 }

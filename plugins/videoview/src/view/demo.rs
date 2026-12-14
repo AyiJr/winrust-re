@@ -20,7 +20,7 @@ use crate::types::{
 
 /// What `--render-all` goes through: the mockup's "Preview states" list (`VP:570-579`) and the two placements of `Main`
 /// (PLAN 5.2), in the order of the plan's table. `--render` accepts exactly these names.
-pub const STATES: [&str; 29] = [
+pub const STATES: [&str; 33] = [
     // playback
     "paused", "playing", "buffering", "up-next", "finished",
     // controls
@@ -37,12 +37,17 @@ pub const STATES: [&str; 29] = [
     "ab-loop", "speed-150", "subs-large", "subs-off",
     // window
     "fullscreen", "mini", "mini-playing",
+    // what comes and goes on the picture (step 3.1; the mockup has no state for them)
+    "hud", "toast", "toast-action", "flash",
 ];
 
 /// The clock the demo's commands are given, and a time that never comes: a timer set there (the resumed chip, the up-next countdown,
 /// the controls of "playing") stands still whatever clock draws the frame, as the mockup's pinned states do.
 const NOW: Ms = 1_000_000;
 const HELD: Ms = Ms::MAX / 2;
+/// When the host's `--render` takes its picture: 1 400 ms after the first frame, which is at `NOW`. A notice that comes and goes (the
+/// HUD, a toast, the flash) is given a start that many milliseconds before, so the picture catches it in the middle of its time.
+const SHOT: Ms = NOW + 1_400;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // the stills
@@ -341,6 +346,8 @@ pub fn player(state: &str) -> Player {
         "playing" => p.ui_at = HELD,
         "buffering" => {
             say(&mut p, Cmd::Event(Event::Buffering(true)));
+            // the mockup's own stand-in for a file on the network (`VP:461`): the engine has what is two seconds ahead, no more
+            p.buffered = vec![(0.0, t + 2.0)];
             p.ui_pin = Some(true);
         }
         "up-next" | "finished" => {
@@ -373,6 +380,17 @@ pub fn player(state: &str) -> Player {
     // what the commands flashed on the way is not part of the state
     p.hud = None;
     p.toast = None;
+    // the notices come after that, with the start the picture finds them at
+    let came = |p: &mut Player, c: Cmd, ago: Ms| drop(p.apply(c, SHOT - ago));
+    match state {
+        "hud" => {
+            came(&mut p, Cmd::VolumeStep(5), 300);
+        }
+        "toast" => came(&mut p, Cmd::Event(Event::Saved(None)), 1000),
+        "toast-action" => came(&mut p, Cmd::Event(Event::Saved(Some(PathBuf::from(r"C:\Users\You\Videos\Screenshots\Aurora 04-37.png")))), 1000),
+        "flash" => came(&mut p, Cmd::SaveFrame, 110),
+        _ => {}
+    }
     p
 }
 
@@ -391,15 +409,16 @@ mod tests {
 
     #[test]
     fn the_states_are_the_plans_and_each_is_made() {
-        // 5 playback, 3 controls, 3 menus, 2 side panel, 6 file, 3 picture, 4 extras, 3 window
-        assert_eq!(STATES.len(), 29);
+        // 5 playback, 3 controls, 3 menus, 2 side panel, 6 file, 3 picture, 4 extras, 3 window, 4 notices
+        assert_eq!(STATES.len(), 33);
         let mut seen = STATES.to_vec();
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), STATES.len(), "a name twice");
         for s in STATES {
             let p = player(s);
-            assert!(p.hud.is_none() && p.toast.is_none(), "{s}");
+            // what the commands flashed on the way is not part of a state, but the four notices are the states of their own
+            assert_eq!((p.hud.is_some(), p.toast.is_some(), p.flash.is_some()), (s == "hud", s.starts_with("toast"), s == "flash"), "{s}");
             // every state but the empty window has a file, and all but the failed one a picture of the file's own shape
             assert_eq!(p.queue.is_empty(), s == "nothing-open", "{s}");
             let st = stills(&p);
@@ -452,6 +471,16 @@ mod tests {
         // window
         assert_eq!((at("fullscreen").stand, at("mini").stand, at("mini-playing").stand), (Stand::Full, Stand::Mini, Stand::Mini));
         assert!(at("mini").mini_chrome_visible() && !at("mini-playing").mini_chrome_visible());
+        // notices: each is mid-way through its time when the host's picture is taken, and not after the next second
+        let hud = at("hud");
+        assert_eq!(hud.hud(SHOT).map(|h| h.text.as_str()), Some("77%"));
+        assert!(hud.hud(SHOT + 700).is_none() && hud.volume == 77);
+        let toast = at("toast");
+        assert!(toast.toast(SHOT).is_some_and(|t| t.action.is_none()) && toast.toast(SHOT + 3500).is_none());
+        let action = at("toast-action");
+        assert!(action.toast(SHOT).is_some_and(|t| t.action.as_ref().is_some_and(|a| matches!(*a.then, Cmd::Reveal(_)))));
+        let flash = at("flash");
+        assert!(flash.flashing(SHOT) && !flash.flashing(SHOT + 400) && flash.toast(SHOT).is_none());
     }
 
     #[test]

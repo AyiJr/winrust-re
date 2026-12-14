@@ -126,11 +126,14 @@ fn clock(p: &Player) -> (String, String) {
     (if p.remaining { time::remaining(t, p.duration) } else { time::time(t) }, format!("\u{a0}/ {}", time::time(p.duration)))
 }
 
-/// How far the file is buffered: the lighter part of the bar ahead of the position.
+/// How far the file is buffered: the lighter part of the bar ahead of the position. The end of the engine's stretch that holds the
+/// position (the stretches come sorted and apart); nothing for a file that is not on the network, and nothing past the file's end.
 fn buffered_until(p: &Player) -> Secs {
-    // step 3.1: the engine's buffered range goes here (the model has no field for it yet). Until then this is the mockup's own
-    // stand-in for a file on the network (`VP:461`): four minutes ahead, two seconds while it waits.
-    if p.media.as_ref().is_some_and(|m| m.network) { (position(p) + if p.buffering { 2.0 } else { 240.0 }).min(p.duration) } else { 0.0 }
+    if !p.media.as_ref().is_some_and(|m| m.network) {
+        return 0.0;
+    }
+    let t = position(p);
+    p.buffered.iter().find(|&&(a, b)| a <= t && t <= b).map_or(0.0, |&(_, b)| if p.duration > 0.0 { b.min(p.duration) } else { b })
 }
 
 /// The slider's value under the pointer at `x`: 0 at the track's left end, 100 at its right one.
@@ -434,6 +437,17 @@ fn draw_row(c: &mut Canvas<'_>, f: &mut Frame<'_>, ctl: Rect, p: &Player, live: 
     });
 }
 
+/// What a pointer at `(x, y)` with no button held means for the seek bar: its hover, when it is over the bar and the bar is there to be
+/// taken (the controls show and no popover covers them). The pointer's other moves are `Cmd::Poke` and `Cmd::BarLeave`, which the view
+/// sends; only this part knows where the bar is.
+pub fn hover_at(lay: &Layout, p: &Player, x: f32, y: f32) -> Option<Cmd> {
+    let bar = bar(lay.controls?);
+    if !lay.ui || p.pop.is_some() || !bar.contains(x, y) {
+        return None;
+    }
+    hit(ids::CONTROLS + BAR, Ev::Hover { x, y }, lay, p)
+}
+
 pub fn hit(id: Id, ev: Ev, lay: &Layout, p: &Player) -> Option<Cmd> {
     let ctl = lay.controls?;
     // the wheel is the volume anywhere over the picture (`VP:545`), the controls included
@@ -556,6 +570,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_over_the_bar_hovers_it_and_one_anywhere_else_does_not() {
+        let (p, lay) = at("no-subtitles", SOLO);
+        assert_eq!(hover_at(&lay, &p, 860.0, 575.0), Some(Cmd::BarHover(0.75)));
+        assert_eq!((hover_at(&lay, &p, 860.0, 500.0), hover_at(&lay, &p, 10.0, 575.0)), (None, None), "above the bar, and left of it");
+        // controls that are not shown are not there to be hovered, and a popover covers them
+        let (hidden, lay) = at("hidden", SOLO);
+        assert_eq!(hover_at(&lay, &hidden, 860.0, 575.0), None);
+        let (more, lay) = at("more", SOLO);
+        assert_eq!(hover_at(&lay, &more, 860.0, 575.0), None);
+        let (nothing, lay) = at("nothing-open", SOLO);
+        assert_eq!(hover_at(&lay, &nothing, 860.0, 575.0), None);
+    }
+
+    #[test]
     fn each_button_sends_its_command() {
         let click = |n: Id| send("paused", n, CLICK);
         assert_eq!(click(TIME), Some(Cmd::ToggleRemaining));
@@ -612,8 +640,16 @@ mod tests {
         assert_eq!((position(&p), clock(&p).0.as_str()), (768.0, "−00:00"));
         // only a file on the network has a buffered part, and it never runs past the end
         assert_eq!(buffered_until(&p), 0.0);
-        let net = demo::player("buffering");
-        assert_eq!(buffered_until(&net), 1914.0);
+        let mut net = demo::player("buffering");
+        assert_eq!(buffered_until(&net), 1914.0, "what the engine holds around the position");
+        net.buffered = vec![(0.0, 100.0), (1900.0, 1950.0)];
+        assert_eq!(buffered_until(&net), 1950.0, "the stretch that has the position");
+        net.buffered = vec![(0.0, 100.0)];
+        assert_eq!(buffered_until(&net), 0.0, "none has it");
+        net.buffered = vec![(1900.0, 99_999.0)];
+        assert_eq!(buffered_until(&net), net.duration, "never past the end");
+        net.media = None;
+        assert_eq!(buffered_until(&net), 0.0);
         assert_eq!((line(sb::LABEL_TIME), line(sb::LABEL_CHAPTER), line(sb::MARK_FONT)), (16.0, 15.0, 12.0));
     }
 }

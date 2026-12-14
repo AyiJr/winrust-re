@@ -100,6 +100,9 @@ pub struct Player {
     pub playing: bool,
     pub ended: bool,
     pub buffering: bool,
+    /// The stretches of the file the engine holds in memory, seconds from the start (`Stats::buffered`); the view sets it. Only a file on
+    /// the network shows it on the bar.
+    pub buffered: Vec<(Secs, Secs)>,
     pub speed: f32,
     /// The slowest and the fastest speed the engine takes (`Caps::rate`); the view sets it from the engine.
     pub rate: (f32, f32),
@@ -169,6 +172,7 @@ impl Player {
             playing: false,
             ended: false,
             buffering: false,
+            buffered: Vec::new(),
             speed: 1.0,
             rate: (rule::SPEEDS[0], rule::SPEEDS[rule::SPEEDS.len() - 1]),
             volume: settings.volume.min(100),
@@ -561,6 +565,8 @@ impl Player {
             }
             Cmd::SetSide(s) => {
                 self.side = s;
+                // the More popover's "File details" row comes here: the row is done with, and so is the popover
+                self.pop = None;
                 save(&mut fx);
             }
             Cmd::TogglePop(p) => {
@@ -986,6 +992,7 @@ impl Player {
         self.playing = true;
         self.ended = false;
         self.buffering = false;
+        self.buffered.clear();
         self.up_next = None;
         self.ab = None;
         self.hover = None;
@@ -1499,6 +1506,23 @@ mod tests {
         assert_eq!(p.stage_width(1200.0), 880.0);
         p.stand = Stand::Mini;
         assert_eq!(p.stage_width(1200.0), 1200.0);
+    }
+
+    #[test]
+    fn a_side_panel_chosen_from_the_more_popover_closes_the_popover() {
+        let mut p = player(1, 0);
+        p.apply(Cmd::TogglePop(Pop::More), 0);
+        assert_eq!(p.pop, Some(Pop::More));
+        p.apply(Cmd::SetSide(Some(Side::Details)), 0);
+        assert_eq!((p.side, p.pop), (Some(Side::Details), None));
+    }
+
+    #[test]
+    fn a_new_file_starts_with_nothing_buffered() {
+        let mut p = player(2, 0);
+        p.buffered = vec![(0.0, 40.0)];
+        p.apply(Cmd::Next, 0);
+        assert!(p.buffered.is_empty());
     }
 
     #[test]
