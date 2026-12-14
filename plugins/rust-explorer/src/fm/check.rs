@@ -446,7 +446,7 @@ fn selftest() -> i32 {
     rep.check(probe::nc_hit(hwnd, 400.0, 2.0) == HT_TOP && probe::nc_hit(hwnd, 400.0, 300.0) == HT_CLIENT, "the top edge is HTTOP, the list the client's");
 
     // everything of the design is named
-    let named = [ID_BACK, ID_FWD, ID_UP, ID_ADDR_PILL, ID_SEARCH, ID_VIEW, ID_VIEW + 1, ID_PV, ID_MORE, ID_NEWTAB, ID_TAB, ID_TAB + 1, ID_PC, ID_DRIVE + 3, ID_EJECT + 2, ID_COLS, ID_COLS + 3, ID_PV_OPEN];
+    let named = [ID_BACK, ID_FWD, ID_UP, ID_ADDR_PILL, ID_SEARCH, ID_VIEW, ID_VIEW + 1, ID_PV, ID_MORE, ID_NEWTAB, ID_TAB, ID_TAB + 1, ID_PC, ID_DRIVE + 3, ID_MAPDRIVE, ID_EJECT + 2, ID_COLS, ID_COLS + 3, ID_PV_OPEN];
     let missing: Vec<Id> = named.iter().copied().filter(|&i| !has(hwnd, i)).collect();
     rep.check(missing.is_empty(), &format!("the tabs, arrows, address, search, view switch, sidebar, header and preview are named (missing: {missing:?})"));
     rep.check(has(hwnd, row_id(ID_LIST, 0)) && has(hwnd, row_id(ID_LIST, 9)) && !has(hwnd, row_id(ID_LIST, 10)), "the ten rows of the folder are named, and no more");
@@ -469,6 +469,10 @@ fn selftest() -> i32 {
     rep.check(has(hwnd, ID_TAB + 2), "Ctrl+T: a third tab");
     ctrl_key(hwnd, 0x57);
     rep.check(!has(hwnd, ID_TAB + 2), "Ctrl+W: it is gone again");
+    ctrl_key(hwnd, 0x4E);
+    rep.check(has(hwnd, ID_TAB + 2), "Ctrl+N: a third tab too");
+    ctrl_key(hwnd, 0x57);
+    rep.check(!has(hwnd, ID_TAB + 2), "Ctrl+W: and gone");
     click_id(hwnd, ID_TAB + 1, false);
     probe::pump(200);
     rep.check(title(hwnd).ends_with("Downloads"), "a click on the second tab shows its folder");
@@ -578,9 +582,10 @@ fn live_parts(rep: &mut Report, o: &Options) {
     probe::pump(200);
     rep.check(flag.load(std::sync::atomic::Ordering::Relaxed), "a deferred job runs after the window's call, with nothing of the window borrowed");
     // a new folder and its name
-    ctrl_key(hwnd, 0x4E);
+    probe::with_core(hwnd, |c| c.key(0x4E, Mods { ctrl: true, shift: true }, false, now_ms()));
+    probe::frame(hwnd);
     probe::pump(200);
-    rep.check(d.join("New folder").is_dir() || d.join("Новая папка").is_dir(), "Ctrl+N makes the folder on disk");
+    rep.check(d.join("New folder").is_dir() || d.join("Новая папка").is_dir(), "Ctrl+Shift+N makes the folder on disk");
     typed(hwnd, "Docs");
     plain_key(hwnd, 0x0D);
     probe::pump(200);

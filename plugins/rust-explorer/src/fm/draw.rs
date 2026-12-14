@@ -434,7 +434,7 @@ impl Fm {
         c.fill(r, 0.0, SIDE);
         c.fill(Rect::new(r.x + r.w - 1.0, r.y, 1.0, r.h), 0.0, ink(0.05));
         let (np, nd) = (self.places.quick.len(), self.places.drives.len());
-        let content_h = 10.0 + 28.0 + np as f32 * 33.0 + 10.0 + 33.0 + nd as f32 * 54.0 + 10.0 + 33.0 + 10.0;
+        let content_h = 10.0 + 28.0 + np as f32 * 33.0 + 10.0 + 33.0 + nd as f32 * 54.0 + 33.0 + 10.0 + 33.0 + 10.0;
         let mut side = std::mem::take(&mut self.side);
         let pc_cur = self.at_pc() && !self.searching();
         let bin_cur = self.at_bin();
@@ -501,6 +501,16 @@ impl Fm {
                 c.text(&free, Rect::new(track.x + track.w + 8.0, by, fw + 2.0, 14.0), Font::new(11.5, 400).tabular(), look::free_colour(used, T3), Align::End);
                 places_geo.push((b, d.root.clone()));
             }
+            // "Map network drive…" ends the drives: Windows' own dialog (#23)
+            let b = Rect::new(x, v.at(y), wd, 32.0);
+            y += 33.0;
+            let hot = f.item(ID_MAPDRIVE, b);
+            f.hand();
+            let map = t!("Подключить сетевой диск…", "Map network drive…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…");
+            f.tip(map); // the pane is narrow: the whole of it when it does not fit
+            plate(c, b, false, hot.hover, false);
+            c.icon(PLUS, (b.x + 10.0 + 8.0, b.cy()), 16.0, 1.9, T3, 0.0);
+            c.text_fit(map, Rect::new(b.x + 36.0, b.y, b.w - 46.0, b.h), BODY_M, T2, Align::Start);
             // the Recycle Bin closes the list
             y += 10.0;
             let b = Rect::new(x, v.at(y), wd, 32.0);

@@ -101,6 +101,8 @@ impl Fm {
             0x43 if ctrl => self.copy(false, cx),
             0x58 if ctrl => self.copy(true, cx),
             0x56 if ctrl => self.paste(),
+            // Ctrl+N: another tab, like the + button; Ctrl+Shift+N: a new folder, as Explorer has it (after upstream v0.8.2)
+            0x4E if ctrl && !shift => self.tab_new(cx),
             0x4E if ctrl => self.new_entry(true, cx),
             0x54 if ctrl => self.tab_new(cx),
             0x57 if ctrl && !shift => self.close_tab_or_window(cx),
@@ -486,6 +488,11 @@ impl App for Fm {
             }
             ID_PC => {
                 if b == Button::Middle { self.tab_open(pc_dir(), cx) } else { self.go(pc_dir(), cx) }
+            }
+            ID_MAPDRIVE => {
+                if b == Button::Left {
+                    self.be.run(self.hwnd, Do::MapDrive);
+                }
             }
             ID_BIN => {
                 if b == Button::Middle { self.tab_open(bin_dir(), cx) } else { self.go(bin_dir(), cx) }
