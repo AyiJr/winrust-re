@@ -34,6 +34,8 @@
 
 > [!WARNING]
 > O WinRust RE desliga a Pesquisa do Windows, esconde a barra de tarefas e pode substituir o Explorer como shell. O exe não tem assinatura de código, então o SmartScreen vai avisar. Um ponto de restauração é criado antes da instalação se a Proteção do Sistema estiver ativa, e toda mudança é desfeita na desinstalação, mas teste primeiro num PC reserva ou numa VM.
+>
+> **Baixe somente pelo [GitHub Releases](https://github.com/limeflash/winrust-re/releases).** O WinRust RE não tem site: `winrust.com` não é nosso.
 
 ## Recursos
 

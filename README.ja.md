@@ -34,6 +34,8 @@
 
 > [!WARNING]
 > WinRust RE は Windows Search を無効にし、タスク バーを隠し、エクスプローラーに代わってシェルになることもできます。exe はコード署名されていないため、SmartScreen の警告が出ます。システムの保護が有効なら、インストール前に復元ポイントが作られ、アンインストールですべての変更が元に戻りますが、まずは予備の PC か仮想マシンで試してください。
+>
+> **ダウンロードは [GitHub Releases](https://github.com/limeflash/winrust-re/releases) からのみ。** WinRust RE に公式サイトはありません。`winrust.com` は当プロジェクトとは無関係です。
 
 ## 機能
 

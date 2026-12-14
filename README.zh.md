@@ -34,6 +34,8 @@
 
 > [!WARNING]
 > WinRust RE 会关闭 Windows 搜索、隐藏任务栏，还可以代替资源管理器成为外壳。exe 没有代码签名，所以 SmartScreen 会发出警告。如果已开启系统保护，安装前会创建还原点，卸载时会撤销所有改动，但请先在备用电脑或虚拟机上试用。
+>
+> **请只从 [GitHub Releases](https://github.com/limeflash/winrust-re/releases) 下载。** WinRust RE 没有官方网站：`winrust.com` 与本项目无关。
 
 ## 功能
 
