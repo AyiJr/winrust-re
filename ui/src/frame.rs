@@ -156,6 +156,8 @@ pub struct Cx {
     pub hwnd: isize,
     /// Alt was held with the key (the panels never asked: `Mods` is theirs and stays as it is).
     pub alt: bool,
+    /// The key is held down and repeating (not the first key-down): a command that must happen once per press ignores it.
+    pub repeat: bool,
     /// The item that has the keyboard focus (an application window; the panels leave it empty).
     pub focus: Option<Id>,
     /// Shift and Ctrl as they were at the last click or key (an application window).

@@ -16,6 +16,8 @@ struct Log {
     drags: Vec<Id>,
     commands: Vec<(u32, usize)>,
     doubles: u32,
+    /// The keys the app was given and whether each was an auto-repeat.
+    keys: Vec<(u32, bool)>,
 }
 
 struct Fake(Rc<RefCell<Log>>);
@@ -43,6 +45,10 @@ impl App for Fake {
     }
     fn drag(&mut self, id: Id, _x: f32, _y: f32, _cx: &mut Cx) {
         self.0.borrow_mut().drags.push(id);
+    }
+    fn key(&mut self, vk: u32, _mods: Mods, cx: &mut Cx) -> bool {
+        self.0.borrow_mut().keys.push((vk, cx.repeat));
+        false
     }
     fn command(&mut self, tag: u32, choice: usize, _cx: &mut Cx) {
         self.0.borrow_mut().commands.push((tag, choice));
@@ -155,6 +161,18 @@ fn a_menu_opened_by_a_click_is_chosen_with_the_keys_or_the_pointer_and_comes_bac
     r.frame();
     r.click(menu_row_id(0, 0));
     assert_eq!(r.log.borrow().commands.last(), Some(&(7, 0)));
+}
+
+#[test]
+fn the_app_is_told_when_a_key_is_an_auto_repeat_and_only_for_that_key() {
+    let mut r = Rig::new();
+    let ctrl = Mods { ctrl: true, shift: false };
+    r.core.key(0x57, ctrl, false, r.t);
+    r.core.repeating = true; // what the window sets for a key-down with bit 30 of lParam
+    r.core.key(0x57, ctrl, false, r.t);
+    r.core.repeating = false;
+    r.core.key(0x57, ctrl, false, r.t);
+    assert_eq!(r.log.borrow().keys, vec![(0x57, false), (0x57, true), (0x57, false)]);
 }
 
 #[test]

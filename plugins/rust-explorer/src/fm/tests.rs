@@ -30,16 +30,20 @@ struct T {
     toasts: Vec<String>,
     /// The last question the window put up: its tag and what it said.
     dialog: Option<(u32, winrust_ui::widgets::overlay::Dialog)>,
+    /// How many times the window asked to be closed.
+    closed: usize,
+    /// The keys that follow are auto-repeats of a key held down.
+    repeat: bool,
 }
 
 impl T {
     fn new(state: &str) -> Self {
         let (fm, fake) = build(state);
-        Self { fm, fake, focus: None, menu: None, toasts: Vec::new(), dialog: None }
+        Self { fm, fake, focus: None, menu: None, toasts: Vec::new(), dialog: None, closed: 0, repeat: false }
     }
 
     fn cx(&self, alt: bool) -> Cx {
-        Cx { alt, focus: self.focus, scale: 1.0, ..Cx::default() }
+        Cx { alt, repeat: self.repeat, focus: self.focus, scale: 1.0, ..Cx::default() }
     }
 
     /// What the host does with what the app asked for.
@@ -50,6 +54,7 @@ impl T {
                 Req::Menu { tag, items, .. } => self.menu = Some((tag, items)),
                 Req::Toast { text, .. } => self.toasts.push(text),
                 Req::Dialog { tag, dialog } => self.dialog = Some((tag, dialog)),
+                Req::Close => self.closed += 1,
                 _ => {}
             }
         }
@@ -306,9 +311,29 @@ fn tabs_open_close_and_cycle_like_the_old_window() {
     t.key(VK_TAB, true, true, false);
     assert_eq!(t.fm.active, 0);
     t.ctrl(W);
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0), "the window stays while there is a tab to close");
+    // Ctrl+W on the last tab closes the window (#371)
     t.ctrl(W);
-    assert_eq!(t.fm.tabs.len(), 1, "the last one stays");
-    t.ctrl(W);
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 1));
+}
+
+#[test]
+fn a_held_ctrl_w_closes_one_tab_not_every_tab_and_then_the_window() {
+    let mut t = T::new("folder");
+    assert!(t.ctrl(W));
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0));
+    // the key stays down: Windows repeats the key-down, and the repeats are used up without doing anything
+    t.repeat = true;
+    for _ in 0..5 {
+        assert!(t.ctrl(W), "a repeat is used, so nothing else takes it");
+    }
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0));
+    t.repeat = false;
+    // Ctrl+Shift+W is not Ctrl+W
+    assert!(!t.key(W, true, true, false));
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0));
+    // the tab's cross and a middle click on a tab keep the last tab, as before
+    t.fm.tab_close(0, &mut Cx::default());
     assert_eq!(t.fm.tabs.len(), 1);
 }
 

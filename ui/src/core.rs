@@ -156,6 +156,8 @@ pub struct Core {
     pub hwnd: isize,
     /// Shift and Ctrl at the last click or key: what the host tells it (`Cx::mods`).
     pub held: Mods,
+    /// The key-down being handled is an auto-repeat of a key held down: what the host tells it, for the one call of `key` (`Cx::repeat`).
+    pub repeating: bool,
     born: u64,
     redraw: bool,
     host: Vec<HostReq>,
@@ -183,6 +185,7 @@ impl Core {
             cursor: None,
             hwnd: 0,
             held: Mods::default(),
+            repeating: false,
             born: now,
             redraw: false,
             host: Vec::new(),
@@ -431,6 +434,7 @@ impl Core {
         }
         let mut cx = self.cx();
         cx.alt = alt;
+        cx.repeat = self.repeating;
         let used = self.app.key(vk, mods, &mut cx);
         self.finish(cx, now);
         if used {

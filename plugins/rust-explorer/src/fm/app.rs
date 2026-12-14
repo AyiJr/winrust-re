@@ -101,7 +101,7 @@ impl Fm {
             0x56 if ctrl => self.paste(),
             0x4E if ctrl => self.new_entry(true, cx),
             0x54 if ctrl => self.tab_new(cx),
-            0x57 if ctrl => self.tab_close(self.active, cx),
+            0x57 if ctrl && !shift => self.close_tab_or_window(cx),
             VK_TAB if ctrl => self.tab_next(shift, cx),
             0x4D if ctrl => self.toggle_view(cx),
             0x4C if ctrl => self.addr_begin(cx),
@@ -122,6 +122,19 @@ impl Fm {
             }
         }
         true
+    }
+
+    /// Ctrl+W: closes the shown tab, and the window when it was the last one (#371). Once per press: a held key repeats, and would run
+    /// through every tab and then close the window. (The tab's cross and a middle click keep the last tab: they call `tab_close`.)
+    fn close_tab_or_window(&mut self, cx: &mut Cx) {
+        if cx.repeat {
+            return;
+        }
+        if self.tabs.len() > 1 {
+            self.tab_close(self.active, cx);
+        } else {
+            cx.close_window();
+        }
     }
 
     fn item_or_folder_menu_from_key(&mut self, cx: &mut Cx) {
