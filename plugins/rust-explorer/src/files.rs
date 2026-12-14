@@ -44,6 +44,17 @@ pub(crate) fn net_connect(h: HWND, p: &Path) -> bool {
     p.is_dir()
 }
 
+/// Windows' own "Map Network Drive" dialog, owned by `h` (#23). Blocks until it is closed: call it on a thread of its own.
+/// True when a drive was connected.
+pub(crate) fn map_drive_dialog(h: HWND) -> bool {
+    use windows_sys::Win32::NetworkManagement::WNet::{RESOURCETYPE_DISK, WNetConnectionDialog};
+    // SAFETY: COM for this thread (the dialog is the shell's wizard), then a plain call with our own window as the owner.
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        WNetConnectionDialog(h as _, RESOURCETYPE_DISK) == 0
+    }
+}
+
 /// Same list as photoview's EXTS.
 pub(crate) fn is_pic(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"].contains(&e.to_ascii_lowercase().as_str()))

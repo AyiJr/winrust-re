@@ -65,6 +65,8 @@ pub const MAX_PLACES: usize = (ID_PC - ID_PLACE) as usize;
 pub const ID_PC: Id = 300;
 pub const ID_DRIVE: Id = 310; // 310..350
 pub const ID_EJECT: Id = 350; // 350..390
+/// The sidebar's "Map network drive…" row, under the drives: no place, it opens Windows' own dialog.
+pub const ID_MAPDRIVE: Id = 394;
 /// The Recycle Bin of the sidebar.
 pub const ID_BIN: Id = 395;
 pub const ID_COLS: Id = 400; // 400..528: the header's titles and grips

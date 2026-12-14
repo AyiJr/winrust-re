@@ -14,7 +14,7 @@ use super::{
     backend::{Backend, BinDone, BinItem, BinOp, Clock, Do, Facts, Flag, Found, JobView, Opts, Places},
     bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE, sort_bin},
     demo::{Fake, build},
-    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TAB_HOP, MSG_TICK},
+    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_PLACES, MSG_RELOAD, MSG_TAB_HOP, MSG_TICK},
     model::*,
     ops::*,
     text,
@@ -1287,6 +1287,26 @@ fn window_place_parses_and_rejects_junk() {
     assert!(super::parse_place("max 0 0 800").is_none());
     assert!(super::parse_place("big 0 0 800 600").is_none());
     assert!(super::parse_place("").is_none());
+}
+
+#[test]
+fn map_network_drive_in_the_sidebar_asks_for_windows_dialog_and_goes_nowhere() {
+    let mut t = T::new("folder");
+    t.fake.take_calls();
+    t.click(ID_MAPDRIVE, Button::Left);
+    assert_eq!(t.calls(), ["MapDrive"]);
+    assert_eq!((t.dir().as_str(), t.fm.tabs.len()), (r"C:\", 2), "it is no place: the folder and the tabs stay");
+    // the other buttons do nothing with it (no menu, no tab)
+    t.click(ID_MAPDRIVE, Button::Middle);
+    t.click(ID_MAPDRIVE, Button::Right);
+    assert!(t.calls().is_empty() && t.menu.is_none() && t.fm.tabs.len() == 2);
+    // the dialog closed: the drives are listed again, with the one it connected
+    let before = t.fm.places.drives.len();
+    t.fm.places.drives.pop();
+    t.message(MSG_PLACES);
+    assert_eq!(t.fm.places.drives.len(), before);
+    // its id is clear of the drives' eject buttons and of the bin
+    assert!(ID_EJECT + 40 <= ID_MAPDRIVE && ID_MAPDRIVE < ID_BIN);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

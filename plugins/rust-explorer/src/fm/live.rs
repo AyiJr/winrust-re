@@ -275,6 +275,12 @@ pub fn run(owner: isize, d: Do) {
                 post_boxed(owner, MSG_NET, (p, ok));
             });
         }
+        Do::MapDrive => {
+            std::thread::spawn(move || {
+                crate::files::map_drive_dialog(hw(owner));
+                post(owner, MSG_PLACES);
+            });
+        }
         Do::Clip { paths, cut } => _ = crate::sh::clip_set(h, &paths, cut),
         Do::Paste(dir) => defer(move || {
             crate::paste(hw(owner), &dir);

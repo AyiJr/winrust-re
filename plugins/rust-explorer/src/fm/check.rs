@@ -446,7 +446,7 @@ fn selftest() -> i32 {
     rep.check(probe::nc_hit(hwnd, 400.0, 2.0) == HT_TOP && probe::nc_hit(hwnd, 400.0, 300.0) == HT_CLIENT, "the top edge is HTTOP, the list the client's");
 
     // everything of the design is named
-    let named = [ID_BACK, ID_FWD, ID_UP, ID_ADDR_PILL, ID_SEARCH, ID_VIEW, ID_VIEW + 1, ID_PV, ID_MORE, ID_NEWTAB, ID_TAB, ID_TAB + 1, ID_PC, ID_DRIVE + 3, ID_EJECT + 2, ID_COLS, ID_COLS + 3, ID_PV_OPEN];
+    let named = [ID_BACK, ID_FWD, ID_UP, ID_ADDR_PILL, ID_SEARCH, ID_VIEW, ID_VIEW + 1, ID_PV, ID_MORE, ID_NEWTAB, ID_TAB, ID_TAB + 1, ID_PC, ID_DRIVE + 3, ID_MAPDRIVE, ID_EJECT + 2, ID_COLS, ID_COLS + 3, ID_PV_OPEN];
     let missing: Vec<Id> = named.iter().copied().filter(|&i| !has(hwnd, i)).collect();
     rep.check(missing.is_empty(), &format!("the tabs, arrows, address, search, view switch, sidebar, header and preview are named (missing: {missing:?})"));
     rep.check(has(hwnd, row_id(ID_LIST, 0)) && has(hwnd, row_id(ID_LIST, 9)) && !has(hwnd, row_id(ID_LIST, 10)), "the ten rows of the folder are named, and no more");
