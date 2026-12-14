@@ -71,6 +71,9 @@ impl App for Disk {
                 if let Some(t) = hovered {
                     if b == Button::Right {
                         self.open_menu(Some(t), x, y, cx);
+                    } else if cx.mods.ctrl {
+                        // Ctrl+click shows a folder (or a file) in the file manager instead of going into it (#369)
+                        self.reveal(Some(t));
                     } else if self.data.as_ref().is_some_and(|d| d.is_dir(t)) {
                         self.open(t);
                     } else {
@@ -82,6 +85,8 @@ impl App for Disk {
                 if let Some(r) = hovered {
                     if b == Button::Right {
                         self.open_menu(Some(r), x, y, cx);
+                    } else if cx.mods.ctrl {
+                        self.reveal(Some(r)); // the same in the list (#369)
                     } else if self.data.as_ref().is_some_and(|d| d.is_dir(r)) {
                         self.open(r);
                     } else {

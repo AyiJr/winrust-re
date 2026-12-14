@@ -14,7 +14,7 @@ use super::{
     backend::{Backend, BinDone, BinItem, BinOp, Clock, Do, Facts, Flag, Found, JobView, Opts, Places},
     bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE, sort_bin},
     demo::{Fake, build},
-    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TICK},
+    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TAB_HOP, MSG_TICK},
     model::*,
     ops::*,
     text,
@@ -30,16 +30,20 @@ struct T {
     toasts: Vec<String>,
     /// The last question the window put up: its tag and what it said.
     dialog: Option<(u32, winrust_ui::widgets::overlay::Dialog)>,
+    /// How many times the window asked to be closed.
+    closed: usize,
+    /// The keys that follow are auto-repeats of a key held down.
+    repeat: bool,
 }
 
 impl T {
     fn new(state: &str) -> Self {
         let (fm, fake) = build(state);
-        Self { fm, fake, focus: None, menu: None, toasts: Vec::new(), dialog: None }
+        Self { fm, fake, focus: None, menu: None, toasts: Vec::new(), dialog: None, closed: 0, repeat: false }
     }
 
     fn cx(&self, alt: bool) -> Cx {
-        Cx { alt, focus: self.focus, scale: 1.0, ..Cx::default() }
+        Cx { alt, repeat: self.repeat, focus: self.focus, scale: 1.0, ..Cx::default() }
     }
 
     /// What the host does with what the app asked for.
@@ -50,6 +54,7 @@ impl T {
                 Req::Menu { tag, items, .. } => self.menu = Some((tag, items)),
                 Req::Toast { text, .. } => self.toasts.push(text),
                 Req::Dialog { tag, dialog } => self.dialog = Some((tag, dialog)),
+                Req::Close => self.closed += 1,
                 _ => {}
             }
         }
@@ -306,9 +311,29 @@ fn tabs_open_close_and_cycle_like_the_old_window() {
     t.key(VK_TAB, true, true, false);
     assert_eq!(t.fm.active, 0);
     t.ctrl(W);
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0), "the window stays while there is a tab to close");
+    // Ctrl+W on the last tab closes the window (#371)
     t.ctrl(W);
-    assert_eq!(t.fm.tabs.len(), 1, "the last one stays");
-    t.ctrl(W);
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 1));
+}
+
+#[test]
+fn a_held_ctrl_w_closes_one_tab_not_every_tab_and_then_the_window() {
+    let mut t = T::new("folder");
+    assert!(t.ctrl(W));
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0));
+    // the key stays down: Windows repeats the key-down, and the repeats are used up without doing anything
+    t.repeat = true;
+    for _ in 0..5 {
+        assert!(t.ctrl(W), "a repeat is used, so nothing else takes it");
+    }
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0));
+    t.repeat = false;
+    // Ctrl+Shift+W is not Ctrl+W
+    assert!(!t.key(W, true, true, false));
+    assert_eq!((t.fm.tabs.len(), t.closed), (1, 0));
+    // the tab's cross and a middle click on a tab keep the last tab, as before
+    t.fm.tab_close(0, &mut Cx::default());
     assert_eq!(t.fm.tabs.len(), 1);
 }
 
@@ -359,6 +384,29 @@ fn ctrl_l_and_f4_edit_the_address_a_path_goes_there_and_question_mark_searches()
     t.press(VK_RETURN);
     assert_eq!(t.fm.query.as_deref(), Some("readme"));
     assert!(t.calls().contains(&"search readme".to_string()));
+}
+
+#[test]
+fn a_share_typed_in_the_address_box_that_is_not_open_asks_for_the_login_on_a_worker_and_opens_when_it_is_there() {
+    let mut t = T::new("folder");
+    t.ctrl(L);
+    t.fm.addr.set_text(r"\\nas\media\films");
+    t.press(VK_RETURN);
+    // nothing is waited for here: the window asked the machine, and the box neither opened nor shook yet
+    assert!(t.calls().contains(&r#"NetConnect("\\\\nas\\media\\films")"#.to_string()), "{:?}", t.calls());
+    assert!(t.fm.addr_edit && !t.fm.addr_bad);
+    // the login failed or was cancelled
+    t.fm.net_done(PathBuf::from(r"\\nas\media\films"), false, &mut Cx::default());
+    assert!(t.fm.addr_edit && t.fm.addr_bad);
+    // it worked: the folder opens (a folder of the fake machine stands for the share)
+    t.fm.net_done(PathBuf::from(r"C:\Projects\atlas"), true, &mut Cx::default());
+    assert_eq!(t.dir(), r"C:\Projects\atlas");
+    assert!(!t.fm.addr_edit);
+    // a path that is no share is not sent to the login
+    t.ctrl(L);
+    t.fm.addr.set_text(r"C:\no\such\folder");
+    t.press(VK_RETURN);
+    assert!(t.fm.addr_bad && !t.calls().iter().any(|c| c.starts_with("NetConnect")));
 }
 
 #[test]
@@ -682,6 +730,19 @@ fn the_folders_menu_changes_the_view_the_sort_and_the_grouping() {
 }
 
 #[test]
+fn paste_is_greyed_out_when_the_clipboard_has_nothing_to_paste() {
+    let mut t = T::new("folder");
+    let paste_off = |t: &mut T| {
+        t.click(ID_MORE, Button::Left);
+        let (_, items) = t.menu.take().unwrap();
+        items.iter().find(|m| m.value == Some(F_PASTE)).expect("a Paste row").disabled
+    };
+    assert!(!paste_off(&mut t), "files on the clipboard");
+    t.fake.clip_empty.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(paste_off(&mut t), "nothing to paste");
+}
+
+#[test]
 fn a_drop_on_a_crumb_a_place_or_a_folder_row_moves_on_a_drive_and_copies_across() {
     let mut t = T::new("folder");
     // the frame's layout, by hand: where things are
@@ -717,6 +778,52 @@ fn a_drop_on_a_crumb_a_place_or_a_folder_row_moves_on_a_drive_and_copies_across(
     assert_eq!(calls[2], r#"DropOn { paths: ["C:\\Temp\\winhelper.exe"], to: "C:\\Windows", copy: false }"#);
     t.fm.drag_leave(&mut cx);
     assert!(t.fm.drop_hl.is_none());
+}
+
+#[test]
+fn files_dropped_on_a_tab_go_into_that_tabs_folder_and_a_stay_over_another_tab_shows_it_once() {
+    let mut t = T::new("folder");
+    t.fm.geo.tabs = vec![Rect::new(10.0, 7.0, 160.0, 32.0), Rect::new(172.0, 7.0, 160.0, 32.0)];
+    let other = t.fm.tabs[1].clone();
+    let from = vec![r"D:\Photos\a.jpg".to_string()];
+    let mut cx = Cx::default();
+    // over the other tab: it is lit, and a drop goes into its folder (another drive: a copy)
+    assert!(t.fm.drag_over(&from, 200.0, 20.0));
+    assert!(matches!(&t.fm.drop_hl, Some(DropAt::Tab(1, p)) if *p == other), "{:?}", t.fm.drop_hl);
+    t.fm.drag_effect(&from, false);
+    t.fm.drop(from.clone(), 200.0, 20.0, &mut cx);
+    // over the shown tab: into the folder shown
+    t.fm.drag_leave(&mut cx);
+    assert!(t.fm.drag_over(&from, 50.0, 20.0));
+    t.fm.drag_effect(&from, false);
+    t.fm.drop(from.clone(), 50.0, 20.0, &mut cx);
+    // files already in that folder, and a folder onto its own tab, are no drop
+    let inside = vec![other.join("x.txt").to_string_lossy().into_owned()];
+    assert!(!t.fm.drag_over(&inside, 200.0, 20.0));
+    assert!(!t.fm.drag_over(&[other.to_string_lossy().into_owned()], 200.0, 20.0));
+    let calls = t.calls();
+    assert_eq!(calls[0], format!(r#"DropOn {{ paths: ["D:\\Photos\\a.jpg"], to: {:?}, copy: true }}"#, other.to_string_lossy()));
+    assert_eq!(calls[1], r#"DropOn { paths: ["D:\\Photos\\a.jpg"], to: "C:\\", copy: true }"#);
+    assert!(calls.iter().all(|c| !c.starts_with("TabHop")), "no stay long enough yet: {calls:?}");
+    // This PC and the bin hold no folder to drop into
+    t.fm.tabs[1] = pc_dir();
+    assert!(!t.fm.drag_over(&from, 200.0, 20.0));
+    t.fm.tabs[1] = bin_dir();
+    assert!(!t.fm.drag_over(&from, 200.0, 20.0));
+    // the stay: 700 ms over a tab that is not shown asks for it, once; leaving starts it again; the shown tab never asks
+    t.fm.drag_leave(&mut cx);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 1000), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 1600), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 1700), Some(1));
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 3000), None, "once for a stay");
+    assert_eq!(t.fm.tab_dwell_due(500.0, 300.0, 3100), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 3200), None);
+    assert_eq!(t.fm.tab_dwell_due(200.0, 20.0, 3900), Some(1), "a new stay");
+    assert_eq!(t.fm.tab_dwell_due(50.0, 20.0, 9000), None);
+    assert_eq!(t.fm.tab_dwell_due(50.0, 20.0, 19000), None, "the shown tab is already shown");
+    // the window shows the tab it was asked for
+    t.fm.message(MSG_TAB_HOP, 1, 0, &mut cx);
+    assert_eq!(t.fm.active, 1);
 }
 
 #[test]

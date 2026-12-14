@@ -222,7 +222,8 @@ fn build_handler(sp: &Spec, paths: &[PathBuf], first: u32) -> Option<(Box<dyn Ba
         let data: IDataObject = crate::sh::ui(HWND::default(), paths).ok()?;
         let init: IShellExtInit = CoCreateInstance(&GUID::from_u128(sp.clsid), None, CLSCTX_ALL).ok()?;
         let key = Key::class(&sp.key)?;
-        let folder = parent_pidl(paths.first()?);
+        // a selection from several folders has no one folder to name: the data object says where each item is
+        let folder = if crate::sh::one_folder(paths) { parent_pidl(paths.first()?) } else { None };
         let r = init.Initialize(folder.map(|p| p as *const ITEMIDLIST), &data, Some(key.0));
         if let Some(p) = folder { CoTaskMemFree(Some(p as *const c_void)); }
         r.ok()?;
@@ -256,8 +257,13 @@ fn build_defaults(paths: &[PathBuf], keys: &[String]) -> Option<(Box<dyn Backend
             }
             abs.push(pidl);
         }
-        let parent: IShellFolder = SHBindToParent(*abs.first()?, None).ok()?;
-        let mut kids: Vec<*mut ITEMIDLIST> = abs.iter().map(|&p| ILFindLastID(p)).collect();
+        // items of several folders (both desktop folders, search results) are bound to the desktop folder by their full lists: the
+        // first item's folder would give a same-named file of its own to every verb
+        let (parent, mut kids): (IShellFolder, Vec<*mut ITEMIDLIST>) = if crate::sh::one_folder(paths) {
+            (SHBindToParent(*abs.first()?, None).ok()?, abs.iter().map(|&p| ILFindLastID(p)).collect())
+        } else {
+            (windows::Win32::UI::Shell::SHGetDesktopFolder().ok()?, abs.clone())
+        };
         // the keys: a volatile copy of each `shell` branch
         let root = format!(r"Software\WinRustTmp\{}-{}", std::process::id(), N.fetch_add(1, Relaxed));
         let mut made: Vec<Key> = Vec::new();
@@ -680,6 +686,24 @@ mod tests {
         assert_eq!(assoc_keys(std::slice::from_ref(&dir)), ["Directory", "Folder", "AllFilesystemObjects"]);
         assert_eq!(assoc_keys(&[PathBuf::from("a.txt"), PathBuf::from("b.png")]), ["*", "AllFilesystemObjects"]);
         assert_eq!(assoc_keys(&[PathBuf::from("a.txt"), dir]), ["AllFilesystemObjects"], "a folder among files: only what both share");
+    }
+
+    /// The shell's own commands for files of two folders (the user's Desktop and the Public one) are asked of the desktop folder by
+    /// the full lists, and it makes a menu. Temp files, no keys of the registry, nothing is run.
+    #[test]
+    fn the_default_menu_of_files_from_two_folders_is_made() {
+        crate::sh::init();
+        let root = std::env::temp_dir().join(format!("rx-more-two-{}", std::process::id()));
+        let paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
+        for p in &paths {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let built = build_defaults(&paths, &[]);
+        let _ = std::fs::remove_dir_all(&root);
+        let (be, items) = built.expect("a menu");
+        std::mem::forget(be); // its drop would delete a registry branch that this test never made
+        assert!(!items.is_empty());
     }
 
     /// The whole list of a real temp file, built the way the desktop builds it for a slow shell (handler by handler, with budgets)

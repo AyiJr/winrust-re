@@ -186,11 +186,13 @@ pub struct Fake {
     era: AtomicU32,
     /// Windows' single-click option, as a test sets it.
     pub single: AtomicBool,
+    /// The clipboard holds nothing Paste can take, as a test sets it.
+    pub clip_empty: AtomicBool,
 }
 
 impl Default for Fake {
     fn default() -> Self {
-        Self { fs: Mutex::new(tree()), drives: Mutex::new(drive_list()), bin: Mutex::new(bin_list()), pins: Mutex::new(vec![p(r"C:\Projects")]), flags: Mutex::new((false, true)), job: Mutex::new(None), calls: Mutex::new(Vec::new()), era: AtomicU32::new(1), single: AtomicBool::new(false) }
+        Self { fs: Mutex::new(tree()), drives: Mutex::new(drive_list()), bin: Mutex::new(bin_list()), pins: Mutex::new(vec![p(r"C:\Projects")]), flags: Mutex::new((false, true)), job: Mutex::new(None), calls: Mutex::new(Vec::new()), era: AtomicU32::new(1), single: AtomicBool::new(false), clip_empty: AtomicBool::new(false) }
     }
 }
 
@@ -362,6 +364,10 @@ impl Backend for Fake {
 
     fn single_click(&self) -> bool {
         self.single.load(Relaxed)
+    }
+
+    fn can_paste(&self) -> bool {
+        !self.clip_empty.load(Relaxed)
     }
 
     fn bin_items(&self) -> Vec<BinItem> {

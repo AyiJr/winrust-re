@@ -163,6 +163,8 @@ pub enum DropAt {
     Place(PathBuf),
     /// A folder row.
     Row(usize, PathBuf),
+    /// A tab: the folder it holds.
+    Tab(usize, PathBuf),
     /// The folder shown.
     Here,
 }
@@ -240,6 +242,8 @@ pub struct Fm {
     pub fx_move: std::cell::Cell<bool>,
     /// A tab being dragged by the pointer: its index.
     pub tab_drag: Option<usize>,
+    /// Files are dragged over this tab (not the shown one) since this time (ms); `u64::MAX` once it was asked to open.
+    pub tab_dwell: Option<(usize, u64)>,
     /// When the folder last changed (the rows come in over 260 ms), and whether the first frame of that has been seen.
     pub nav_at: u64,
     pub nav_fresh: bool,
@@ -324,6 +328,7 @@ impl Fm {
             fx_ctrl: std::cell::Cell::new(false),
             fx_move: std::cell::Cell::new(false),
             tab_drag: None,
+            tab_dwell: None,
             nav_at: 0,
             nav_fresh: false,
             hook: Hook::None,

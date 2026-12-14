@@ -88,6 +88,26 @@ fn a_click_on_a_folder_goes_in_and_backspace_comes_out_and_selects_where_it_was(
 }
 
 #[test]
+fn a_ctrl_click_shows_a_folder_or_a_file_in_the_file_manager_and_goes_nowhere() {
+    let (mut d, f) = disk();
+    let ctrl_click = |d: &mut Disk, id: Id| {
+        let mut cx = Cx { mods: Mods { ctrl: true, shift: false }, ..Cx::default() };
+        d.click(id, Button::Left, 100.0, 100.0, &mut cx);
+        d.ensure_layout(MAP);
+    };
+    let games = tile_of(&d, "Games");
+    ctrl_click(&mut d, games);
+    assert_eq!(f.log.lock().unwrap().reveals, vec!["C:\\Games".to_string()]);
+    assert!(d.nav.at_root(), "a folder is shown, not opened");
+    go(&mut d, &["Users", "Alex", "Videos"]);
+    let n = d.nav.path().len();
+    let file = tile_of(&d, "render-final.mov");
+    ctrl_click(&mut d, file);
+    assert_eq!(f.log.lock().unwrap().reveals.len(), 2);
+    assert_eq!((d.nav.path().len(), d.sel), (n, None), "nothing was opened or selected");
+}
+
+#[test]
 fn a_click_on_a_file_selects_it_and_another_click_lets_go() {
     let (mut d, _) = disk();
     go(&mut d, &["Users", "Alex", "Videos"]);

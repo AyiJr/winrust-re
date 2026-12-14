@@ -16,6 +16,34 @@ pub(crate) fn tool(name: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// `\\server\share` of a path that starts with one (no `\\?\` or `\\.\` form), the part Windows connects to.
+pub(crate) fn unc_share(p: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    match p.components().next()? {
+        Component::Prefix(pf) => match pf.kind() {
+            Prefix::UNC(server, share) if !share.is_empty() => Some(PathBuf::from(format!(r"\\{}\{}", server.to_string_lossy(), share.to_string_lossy()))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Opens the share `\\server\share` that `p` is on, and Windows asks for the login when the share needs one (#23). Blocks while the
+/// server answers and the box is open: call it on a thread of its own. True when `p` is a folder afterwards.
+pub(crate) fn net_connect(h: HWND, p: &Path) -> bool {
+    use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
+    let Some(share) = unc_share(p) else { return false };
+    let mut name = w(&share.to_string_lossy());
+    // SAFETY: a zeroed NETRESOURCEW with only the type and the remote name set, which stays alive during the call.
+    unsafe {
+        let mut rn: NETRESOURCEW = std::mem::zeroed();
+        rn.dwType = RESOURCETYPE_DISK;
+        rn.lpRemoteName = name.as_mut_ptr();
+        WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY);
+    }
+    p.is_dir()
+}
+
 /// Same list as photoview's EXTS.
 pub(crate) fn is_pic(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"].contains(&e.to_ascii_lowercase().as_str()))
@@ -55,7 +83,8 @@ pub(crate) fn paste(h: HWND, dir: &PathBuf) {
         let _ = sh::paste_items(h, dir);
         return;
     };
-    let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
+    // a name already in `dir` goes to the shell, which asks what to do with it (replace, skip, decide for each); our copier would only rename (#433)
+    let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && !jobs::clashes(&paths, dir) && jobs::writable(dir);
     if fast && !jobs::busy() {
         // the clipboard is emptied when the move has arrived (cut_finished, from WM_JOB), not before: a failed or cancelled move keeps its cut
         if cut { *PENDING_CUT.lock().unwrap() = paths.clone(); }
@@ -197,6 +226,17 @@ mod tests {
         assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\a"), p(r"C:\b")], false))), "it was copied again meanwhile");
         assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\z")], true))), "something else was cut meanwhile");
         assert!(!super::clears_cut(&pending, true, None));
+    }
+
+    #[test]
+    fn the_share_to_log_in_to_is_the_server_and_share_of_a_unc_path_and_nothing_else() {
+        let p = |s: &str| unc_share(Path::new(s));
+        assert_eq!(p(r"\\nas\media"), Some(PathBuf::from(r"\\nas\media")));
+        assert_eq!(p(r"\\nas\media\films\2020"), Some(PathBuf::from(r"\\nas\media")), "a folder in it: the share is what is connected");
+        assert_eq!(p(r"\\NAS\Media\"), Some(PathBuf::from(r"\\NAS\Media")));
+        for other in [r"C:\Users", r"D:", r"\\?\C:\Users", r"\\.\COM1", r"\\nas", "", "media", r"/nas/media"] {
+            assert_eq!(p(other), None, "{other}");
+        }
     }
 
     #[test]

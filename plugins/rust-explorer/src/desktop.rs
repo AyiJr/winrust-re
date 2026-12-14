@@ -372,10 +372,25 @@ pub(crate) unsafe fn setup_list(h: HWND, list: HWND, inst: HINSTANCE, fi: &mut S
                     put(list, LVM_SETTEXTCOLOR, 0, 0x00FF_FFFF);
                     reload_wall();
                     // grey (not ClearType) smoothing: on a live wallpaper the labels sit on a colour key, where ClearType leaves coloured fringes
-                    put(list, WM_SETFONT, windows_sys::Win32::Graphics::Gdi::CreateFontW(-gdi::sc(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, w(gdi::ui_face()).as_ptr()) as usize, 1);
+                    set_label_font(list);
                     // like explorer's desktop: wallpaper apps look for a SHELLDLL_DefView under Progman
                     CreateWindowExW(0, w("SHELLDLL_DefView").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                     SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
+}
+
+thread_local! {
+    /// The font of the icon labels (ours: it is made again when the scale changes).
+    static LABEL_FONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// The icon labels' font at the current scale; the one made before is deleted once the list has the new one.
+#[allow(unsafe_op_in_unsafe_fn)]
+pub(crate) unsafe fn set_label_font(list: HWND) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateFontW, DeleteObject};
+    let f = CreateFontW(-gdi::sc(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, w(gdi::ui_face()).as_ptr()) as isize;
+    put(list, WM_SETFONT, f as usize, 1);
+    let old = LABEL_FONT.replace(f);
+    if old != 0 { DeleteObject(old as _); }
 }
 
 fn register_resident() {

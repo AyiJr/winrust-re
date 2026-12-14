@@ -107,6 +107,11 @@ pub enum Flag {
 pub enum Do {
     /// A file: its default app, or the photo viewer for a picture.
     Open(PathBuf),
+    /// Files were dragged over this tab long enough: the window shows it (`MSG_TAB_HOP`; a drag has no `Cx` to do it with).
+    TabHop(usize),
+    /// A `\\server\share` typed in the address box that is not open: Windows asks for the login, on a worker (it waits for the server
+    /// and the box). The window gets `MSG_NET` with a `Box<(PathBuf, bool)>`: the path and whether it is a folder now.
+    NetConnect(PathBuf),
     /// "Run as administrator".
     RunAs(PathBuf),
     Clip { paths: Vec<PathBuf>, cut: bool },
@@ -186,6 +191,10 @@ pub trait Backend: Send + Sync {
     fn single_click(&self) -> bool {
         false
     }
+    /// The clipboard holds something Paste can take (files, or shell items such as a phone's), else Paste is greyed out (#438).
+    fn can_paste(&self) -> bool {
+        true
+    }
     /// What the Recycle Bin holds (the bin is a place of the window like This PC: it is no folder).
     fn bin_items(&self) -> Vec<BinItem> {
         Vec::new()
@@ -239,6 +248,10 @@ impl Backend for Real {
 
     fn bar(&self) -> bool {
         super::live::bar()
+    }
+
+    fn can_paste(&self) -> bool {
+        crate::sh::can_paste()
     }
 
     fn places(&self) -> Places {

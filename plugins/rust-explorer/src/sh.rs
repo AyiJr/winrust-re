@@ -1,7 +1,7 @@
 //! Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 
 use std::{ffi::c_void, path::PathBuf};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
 #[derive(Clone, Copy)]
 pub enum Op { Copy, Move, Delete }
@@ -21,11 +21,14 @@ pub fn init() { unsafe { let _ = OleInitialize(None); } }
 use winrust_common::wide_os as wide;
 
 /// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
+/// A name that is taken in `to` gets Explorer's own box (replace, skip, decide for each; a replaced file goes to the Recycle Bin); a copy
+/// into the folder it came from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file
+/// under the name people open (#433).
 pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {
     unsafe {
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         fo.SetOwnerWindow(HWND(h))?;
-        fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_RENAMEONCOLLISION })?;
+        fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR })?;
         let item = |p: &PathBuf| SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(p).as_ptr()), None);
         let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
         for p in from {
@@ -37,8 +40,9 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<
             }
         }
         fo.PerformOperations()?;
-        // a delete the user cancelled in the shell's dialog is no error of PerformOperations: it says so here
-        if matches!(op, Op::Delete) && fo.GetAnyOperationsAborted()?.as_bool() {
+        // a delete, or a paste onto a taken name, that the user cancelled in the shell's dialog is no error of PerformOperations: it
+        // says so here (a cut keeps the clipboard, a drop tells its source nothing moved)
+        if fo.GetAnyOperationsAborted()?.as_bool() {
             return Err(windows::Win32::Foundation::E_ABORT.into());
         }
         Ok(())
@@ -63,6 +67,11 @@ pub fn clip_set(h: *mut c_void, paths: &[PathBuf], cut: bool) -> Result<()> {
         data.SetData(&fmt, &med, true)?; // the data object owns the memory from here
         OleSetClipboard(&data)
     }
+}
+
+/// Something Paste can take is on the clipboard: files, or shell items such as a phone's (#160). Without either it is greyed out (#438).
+pub fn can_paste() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() }
 }
 
 /// What is on the system clipboard as files: (paths, cut?). None = no files there.
@@ -92,7 +101,7 @@ pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<bool> {
         if o.QueryGetData(&fmt) != S_OK { return Ok(false); }
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         fo.SetOwnerWindow(HWND(h))?;
-        fo.SetOperationFlags(FOF_RENAMEONCOLLISION)?;
+        fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?; // a taken name is asked about, like Explorer (#433)
         let dest: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(to).as_ptr()), None)?;
         fo.CopyItems(&o, &dest)?;
         fo.PerformOperations()?;
@@ -105,7 +114,14 @@ pub fn clip_clear() { unsafe { let _ = OleSetClipboard(None); } }
 struct Pidls(Vec<*mut ITEMIDLIST>);
 impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }
 
-/// A shell UI object (IContextMenu, IDataObject...) for items that all live in one folder.
+/// Whether all the items sit in one folder. The desktop lists the user's Desktop and the Public one together, and search results
+/// come from anywhere, so a selection can span folders (and hold the same name twice).
+pub(crate) fn one_folder(paths: &[PathBuf]) -> bool {
+    paths.windows(2).all(|p| p[0].parent() == p[1].parent())
+}
+
+/// A shell UI object (IContextMenu, IDataObject...) for the items. Items of one folder are asked of that folder; items of several
+/// are asked of the desktop folder by their full item id lists, so none is taken for a same-named file of the first one's folder.
 pub(crate) fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
     unsafe {
         let mut abs = Pidls(vec![]);
@@ -113,6 +129,10 @@ pub(crate) fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
             let mut pidl = std::ptr::null_mut();
             SHParseDisplayName(PCWSTR(wide(p).as_ptr()), None, &mut pidl, 0, None)?;
             abs.0.push(pidl);
+        }
+        if !one_folder(paths) {
+            let ids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|p| p.cast_const()).collect();
+            return SHGetDesktopFolder()?.GetUIObjectOf(h, &ids, None);
         }
         let parent: IShellFolder = SHBindToParent(abs.0[0], None)?;
         let kids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|&p| ILFindLastID(p) as *const _).collect();
@@ -319,6 +339,36 @@ mod tests {
         for other in [r"C:\Windows\explorer.exe", r"C:\Program Files\Telegram Desktop\Telegram.exe", r"C:\Program Files\WinRust\topbar.exe", "", r"C:\"] {
             assert!(!is_our_exe(std::path::Path::new(other)), "{other}");
         }
+    }
+
+    /// Two folders each with a `same.txt` (the user's Desktop and the Public one): the data object of a selection of both holds each
+    /// file once, not the first one's twice. Temp files only; nothing is run.
+    #[test]
+    fn a_selection_from_two_folders_keeps_same_named_files_distinct() {
+        init();
+        let root = std::env::temp_dir().join(format!("rx-mixed-desktop-{}", std::process::id()));
+        let paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
+        for p in &paths {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"desktop selection fixture").unwrap();
+        }
+        assert!(!one_folder(&paths));
+        let data: Result<IDataObject> = ui(HWND::default(), &paths);
+        let menu: Result<IContextMenu> = ui(HWND::default(), &paths);
+        let got = data.as_ref().ok().and_then(|d| hdrop_paths(d).ok());
+        // the shell answers with long names; TEMP may be a short one (RUNNER~1)
+        let real = |v: &[PathBuf]| { let mut v: Vec<PathBuf> = v.iter().map(|p| std::fs::canonicalize(p).unwrap()).collect(); v.sort(); v };
+        let (got, want) = (got.map(|g| real(&g)), real(&paths));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, Some(want));
+        assert!(menu.is_ok(), "{:?}", menu.err());
+    }
+
+    #[test]
+    fn items_of_one_folder_are_bound_to_it() {
+        let a = PathBuf::from(r"C:\a\x.txt");
+        assert!(one_folder(&[]) && one_folder(&[a.clone()]) && one_folder(&[a.clone(), PathBuf::from(r"C:\a\y.txt")]));
+        assert!(!one_folder(&[a, PathBuf::from(r"C:\b\x.txt")]));
     }
 
     /// The Recycle Bin on the desktop is dragged like any icon: the shell makes a data object for its address, which is what

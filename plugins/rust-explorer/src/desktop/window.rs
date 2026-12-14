@@ -422,6 +422,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
         }
         match m {
             WM_CREATE => {
+                gdi::set_dpi(windows_sys::Win32::UI::HiDpi::GetDpiForWindow(h)); // the window's own, not the system's
                 let inst = GetModuleHandleW(ptr::null());
                 // the bar may run elevated, we do not: what its menu for files chose must not be dropped (UIPI)
                 ChangeWindowMessageFilterEx(h, winrust_common::filemenu::act_msg(), MSGFLT_ALLOW, ptr::null_mut());
@@ -445,6 +446,19 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     let hw = h as isize;
                     watch::Watch::start(d, move |_| { PostMessageW(hw as HWND, WM_DESKWATCH, 0, 0); })
                 }).collect());
+                0
+            }
+            // the display scale changed (#384): the icon spacing and the labels' font follow. Not the suggested rectangle: the desktop
+            // covers the whole virtual screen, whatever the monitors' scales.
+            WM_DPICHANGED => {
+                let dpi = (wp & 0xFFFF) as u32;
+                if dpi == 0 || gdi::sc(96) == dpi as i32 { return 0; }
+                gdi::set_dpi(dpi);
+                let list = ST.with_borrow(|st| st.list);
+                apply_icon_size(list);
+                set_label_font(list);
+                place_desk_list(list);
+                InvalidateRect(list, ptr::null(), 1);
                 0
             }
             // the bar came, went or changed size (it sets the work area), or the screen changed: the icon list follows

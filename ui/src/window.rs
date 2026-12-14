@@ -725,7 +725,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let (m, alt) = mods();
-            let used = with(hwnd, |h| h.core.key(wp as u32, m, alt, now)).unwrap_or(false);
+            // bit 30 of lParam: the key was already down (auto-repeat)
+            let repeat = lp & (1 << 30) != 0;
+            let used = with(hwnd, |h| {
+                h.core.repeating = repeat;
+                let used = h.core.key(wp as u32, m, alt, now);
+                h.core.repeating = false;
+                used
+            })
+            .unwrap_or(false);
             if used {
                 event(hwnd, |_| None);
                 return 0;

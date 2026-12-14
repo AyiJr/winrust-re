@@ -413,7 +413,7 @@ impl Fm {
                 MenuItem::new(t!("Папку", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹")).value(F_NEW_FOLDER),
                 MenuItem::new(t!("Текстовый документ", "Text document", ja: "テキスト ドキュメント", pt: "Documento de texto", zh: "文本文档")).value(F_NEW_TEXT),
             ]));
-            v.push(MenuItem::new(t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴")).icon(ic::PASTE).kbd("Ctrl+V").disabled(self.in_zip() || self.searching()).value(F_PASTE));
+            v.push(MenuItem::new(t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴")).icon(ic::PASTE).kbd("Ctrl+V").disabled(self.in_zip() || self.searching() || !self.be.can_paste()).value(F_PASTE));
         } else {
             v.push(MenuItem::sep());
         }
@@ -599,10 +599,28 @@ impl Fm {
             self.addr_edit = false;
             self.go(p, cx);
             cx.focus(ID_LIST);
+        } else if crate::files::unc_share(&p).is_some() {
+            // a share that is not open yet: Windows asks for the login (#23), on a worker; `net_done` hears how it went
+            self.be.run(self.hwnd, Do::NetConnect(p));
         } else {
-            self.addr_bad = true;
-            cx.toast(tf!("Не удаётся найти «{}»", "Can\u{2019}t find \u{201C}{}\u{201D}", ja: "「{}」が見つかりません", pt: "Não foi possível encontrar \u{201C}{}\u{201D}", zh: "找不到「{}」", text), None);
-            cx.invalidate();
+            self.not_found(&text, cx);
+        }
+    }
+
+    fn not_found(&mut self, text: &str, cx: &mut Cx) {
+        self.addr_bad = true;
+        cx.toast(tf!("Не удаётся найти «{}»", "Can\u{2019}t find \u{201C}{}\u{201D}", ja: "「{}」が見つかりません", pt: "Não foi possível encontrar \u{201C}{}\u{201D}", zh: "找不到「{}」", text), None);
+        cx.invalidate();
+    }
+
+    /// The login for `p` is over: the folder opens when the share is there now, else the box shakes as for any path that is not found.
+    pub fn net_done(&mut self, p: PathBuf, ok: bool, cx: &mut Cx) {
+        if ok {
+            self.addr_edit = false;
+            self.go(p, cx);
+            cx.focus(ID_LIST);
+        } else if self.addr_edit {
+            self.not_found(&p.to_string_lossy(), cx);
         }
     }
 
