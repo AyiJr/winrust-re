@@ -413,7 +413,7 @@ impl Fm {
                 MenuItem::new(t!("Папку", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹")).value(F_NEW_FOLDER),
                 MenuItem::new(t!("Текстовый документ", "Text document", ja: "テキスト ドキュメント", pt: "Documento de texto", zh: "文本文档")).value(F_NEW_TEXT),
             ]));
-            v.push(MenuItem::new(t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴")).icon(ic::PASTE).kbd("Ctrl+V").disabled(self.in_zip() || self.searching()).value(F_PASTE));
+            v.push(MenuItem::new(t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴")).icon(ic::PASTE).kbd("Ctrl+V").disabled(self.in_zip() || self.searching() || !self.be.can_paste()).value(F_PASTE));
         } else {
             v.push(MenuItem::sep());
         }

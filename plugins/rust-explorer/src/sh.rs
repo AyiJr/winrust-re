@@ -1,7 +1,7 @@
 //! Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 
 use std::{ffi::c_void, path::PathBuf};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
 #[derive(Clone, Copy)]
 pub enum Op { Copy, Move, Delete }
@@ -21,11 +21,14 @@ pub fn init() { unsafe { let _ = OleInitialize(None); } }
 use winrust_common::wide_os as wide;
 
 /// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
+/// A name that is taken in `to` gets Explorer's own box (replace, skip, decide for each; a replaced file goes to the Recycle Bin); a copy
+/// into the folder it came from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file
+/// under the name people open (#433).
 pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {
     unsafe {
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         fo.SetOwnerWindow(HWND(h))?;
-        fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_RENAMEONCOLLISION })?;
+        fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR })?;
         let item = |p: &PathBuf| SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(p).as_ptr()), None);
         let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
         for p in from {
@@ -37,8 +40,9 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<
             }
         }
         fo.PerformOperations()?;
-        // a delete the user cancelled in the shell's dialog is no error of PerformOperations: it says so here
-        if matches!(op, Op::Delete) && fo.GetAnyOperationsAborted()?.as_bool() {
+        // a delete, or a paste onto a taken name, that the user cancelled in the shell's dialog is no error of PerformOperations: it
+        // says so here (a cut keeps the clipboard, a drop tells its source nothing moved)
+        if fo.GetAnyOperationsAborted()?.as_bool() {
             return Err(windows::Win32::Foundation::E_ABORT.into());
         }
         Ok(())
@@ -63,6 +67,11 @@ pub fn clip_set(h: *mut c_void, paths: &[PathBuf], cut: bool) -> Result<()> {
         data.SetData(&fmt, &med, true)?; // the data object owns the memory from here
         OleSetClipboard(&data)
     }
+}
+
+/// Something Paste can take is on the clipboard: files, or shell items such as a phone's (#160). Without either it is greyed out (#438).
+pub fn can_paste() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() }
 }
 
 /// What is on the system clipboard as files: (paths, cut?). None = no files there.
@@ -92,7 +101,7 @@ pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<bool> {
         if o.QueryGetData(&fmt) != S_OK { return Ok(false); }
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         fo.SetOwnerWindow(HWND(h))?;
-        fo.SetOperationFlags(FOF_RENAMEONCOLLISION)?;
+        fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?; // a taken name is asked about, like Explorer (#433)
         let dest: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(to).as_ptr()), None)?;
         fo.CopyItems(&o, &dest)?;
         fo.PerformOperations()?;

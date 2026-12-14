@@ -682,6 +682,19 @@ fn the_folders_menu_changes_the_view_the_sort_and_the_grouping() {
 }
 
 #[test]
+fn paste_is_greyed_out_when_the_clipboard_has_nothing_to_paste() {
+    let mut t = T::new("folder");
+    let paste_off = |t: &mut T| {
+        t.click(ID_MORE, Button::Left);
+        let (_, items) = t.menu.take().unwrap();
+        items.iter().find(|m| m.value == Some(F_PASTE)).expect("a Paste row").disabled
+    };
+    assert!(!paste_off(&mut t), "files on the clipboard");
+    t.fake.clip_empty.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(paste_off(&mut t), "nothing to paste");
+}
+
+#[test]
 fn a_drop_on_a_crumb_a_place_or_a_folder_row_moves_on_a_drive_and_copies_across() {
     let mut t = T::new("folder");
     // the frame's layout, by hand: where things are

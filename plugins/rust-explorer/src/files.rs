@@ -55,7 +55,8 @@ pub(crate) fn paste(h: HWND, dir: &PathBuf) {
         let _ = sh::paste_items(h, dir);
         return;
     };
-    let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
+    // a name already in `dir` goes to the shell, which asks what to do with it (replace, skip, decide for each); our copier would only rename (#433)
+    let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && !jobs::clashes(&paths, dir) && jobs::writable(dir);
     if fast && !jobs::busy() {
         // the clipboard is emptied when the move has arrived (cut_finished, from WM_JOB), not before: a failed or cancelled move keeps its cut
         if cut { *PENDING_CUT.lock().unwrap() = paths.clone(); }

@@ -186,6 +186,10 @@ pub trait Backend: Send + Sync {
     fn single_click(&self) -> bool {
         false
     }
+    /// The clipboard holds something Paste can take (files, or shell items such as a phone's), else Paste is greyed out (#438).
+    fn can_paste(&self) -> bool {
+        true
+    }
     /// What the Recycle Bin holds (the bin is a place of the window like This PC: it is no folder).
     fn bin_items(&self) -> Vec<BinItem> {
         Vec::new()
@@ -239,6 +243,10 @@ impl Backend for Real {
 
     fn bar(&self) -> bool {
         super::live::bar()
+    }
+
+    fn can_paste(&self) -> bool {
+        crate::sh::can_paste()
     }
 
     fn places(&self) -> Places {
