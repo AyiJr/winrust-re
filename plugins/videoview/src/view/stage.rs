@@ -471,7 +471,12 @@ fn error_card(c: &mut Canvas<'_>, f: &mut Frame<'_>, s: Rect, p: &Player, dy: f3
     let (title_line, text_line) = (side::line(card::ERR_TITLE), look::BODY.size * card::ERR_LINE);
     let title = wrap(&title, w, |t| c.measure(t, card::ERR_TITLE));
     let text = wrap(&reason(err.kind, &err.codec), w, |t| c.measure(t, look::BODY));
-    let show = t!("Показать в папке", "Show in folder", ja: "フォルダーに表示", pt: "Mostrar na pasta", zh: "在文件夹中显示");
+    // a file that is gone cannot be shown in its folder: that card offers to pick another one instead
+    let (first, show) = if err.kind == ErrorKind::NotFound {
+        (BROWSE, t!("Выбрать видео", "Browse Videos", ja: "ビデオを選択", pt: "Procurar vídeos", zh: "浏览视频"))
+    } else {
+        (ERR_SHOW, t!("Показать в папке", "Show in folder", ja: "フォルダーに表示", pt: "Mostrar na pasta", zh: "在文件夹中显示"))
+    };
     let next = t!("Следующее видео", "Next video", ja: "次のビデオ", pt: "Próximo vídeo", zh: "下一个视频");
     // a codec the Store has a decoder for gets a button to its page, and that is then the card's main button
     let store = t!("Установить декодер", "Get the decoder", ja: "デコーダーを入手", pt: "Obter o decodificador", zh: "获取解码器");
@@ -494,7 +499,7 @@ fn error_card(c: &mut Canvas<'_>, f: &mut Frame<'_>, s: Rect, p: &Player, dy: f3
     y += centred_lines(c, &title, (s.cx(), y), w, card::ERR_TITLE, look::T1, title_line) + card::ERR_TEXT_GAP;
     y += centred_lines(c, &text, (s.cx(), y), w, look::BODY, look::T2, text_line) + card::ERR_GAP + card::ERR_BUTTONS_TOP;
     let at = row(s.cx(), y, card::ERR_BUTTON_H, &widths, card::ERR_BUTTON_GAP);
-    side::button(c, f, ERR_SHOW, at[0], show, card_button(false), None);
+    side::button(c, f, first, at[0], show, card_button(false), None);
     let mut rest = at[1..].iter();
     if has_store && let Some(r) = rest.next() {
         side::button(c, f, ERR_STORE, *r, store, card_button(true), None);
