@@ -181,8 +181,16 @@ struct DialogState {
 struct ToastState {
     text: String,
     undo: Option<u32>,
+    /// The button's text; None is "Undo".
+    label: Option<String>,
     bottom: f32,
     born: u64,
+}
+
+impl ToastState {
+    fn label(&self) -> &str {
+        self.label.as_deref().unwrap_or("Undo")
+    }
 }
 
 struct TipState {
@@ -292,7 +300,18 @@ impl Overlays {
     }
 
     pub fn show_toast(&mut self, text: String, undo: Option<u32>, bottom: f32, now: u64) {
-        self.toast = Some(ToastState { text, undo, bottom, born: now });
+        self.show_toast_labelled(text, undo, None, bottom, now);
+    }
+
+    /// A toast whose button (when it has an action, `undo`) says `label` instead of "Undo".
+    pub fn show_toast_labelled(&mut self, text: String, undo: Option<u32>, label: Option<String>, bottom: f32, now: u64) {
+        self.toast = Some(ToastState { text, undo, label, bottom, born: now });
+    }
+
+    /// The text of the toast's button, if there is a toast with one.
+    #[must_use]
+    pub fn toast_label(&self) -> Option<&str> {
+        self.toast.as_ref().filter(|t| t.undo.is_some()).map(ToastState::label)
     }
 
     pub fn close_menu(&mut self) {
@@ -538,7 +557,8 @@ impl Overlays {
         };
         let label = Font::new(13.0, 600);
         let text_w = c.measure(&t.text, BODY).ceil();
-        let undo_w = if t.undo.is_some() { 12.0 + c.measure("Undo", label).ceil() + 12.0 } else { 10.0 };
+        let action = t.label().to_owned();
+        let undo_w = if t.undo.is_some() { 12.0 + c.measure(&action, label).ceil() + 12.0 } else { 10.0 };
         let w = 16.0 + text_w + 12.0 + undo_w + 6.0;
         let r = Rect::new(((win.w - w) / 2.0).round(), win.h - t.bottom - 40.0, w, 40.0);
         let undo = t.undo.is_some();
@@ -555,7 +575,7 @@ impl Overlays {
                     let hot = f.item(TOAST_UNDO, b);
                     f.hand();
                     c.fill(b, 14.0, Rgba::white(0.1 + 0.06 * hot.hover));
-                    c.text("Undo", b, label, look::accent().accent_text(), Align::Center);
+                    c.text(&action, b, label, look::accent().accent_text(), Align::Center);
                 }
             });
         });
@@ -810,5 +830,18 @@ mod tests {
         assert!(o.toast.is_none());
         o.show_toast("x".into(), Some(5), 18.0, 0);
         assert_eq!(o.click(TOAST_UNDO, 10), Some((5, 0)), "Undo comes back as a command");
+    }
+
+    #[test]
+    fn a_toast_button_says_undo_unless_the_app_gave_it_a_label() {
+        let mut o = Overlays::default();
+        assert_eq!(o.toast_label(), None, "no toast");
+        o.show_toast("Moved".into(), None, 18.0, 0);
+        assert_eq!(o.toast_label(), None, "a toast with no action has no button");
+        o.show_toast("Moved".into(), Some(5), 18.0, 0);
+        assert_eq!(o.toast_label(), Some("Undo"), "what every program had before");
+        o.show_toast_labelled("Saved frame".into(), Some(9), Some("Show".into()), 18.0, 0);
+        assert_eq!(o.toast_label(), Some("Show"));
+        assert_eq!(o.click(TOAST_UNDO, 10), Some((9, 0)), "its click is the same command");
     }
 }

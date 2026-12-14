@@ -20,7 +20,7 @@ pub(super) struct Shared {
 /// The D3D11, D2D and DirectComposition devices; replaced as a whole when the GPU is lost.
 pub(super) struct Dev {
     pub(super) epoch: u32,
-    d3d: ID3D11Device,
+    pub(super) d3d: ID3D11Device,
     pub(super) d2d: ID2D1Device,
     pub(super) dcomp: Option<IDCompositionDesktopDevice>,
     pub(super) targets: RefCell<HashMap<isize, Tgt>>,
@@ -85,6 +85,24 @@ pub(super) fn dev() -> Result<Rc<Dev>> {
     let d = Rc::new(create_dev(&sh.factory, composing())?);
     DEV.set(Some(d.clone()));
     Ok(d)
+}
+
+/// The LUID of the adapter this thread draws on, as `(high << 32) | low`, so that another program part (the video player's decoder) can put its
+/// own device on the same adapter: a shared texture (`Canvas::shared_picture`) does not cross adapters. `None` when the thread is on a software
+/// renderer (WARP, or the hardware device is still on its way: see `hardware_pending`); frames are then copied through the CPU.
+pub fn adapter_luid() -> Option<i64> {
+    use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1};
+    let d = dev().ok()?;
+    // SAFETY: plain queries on the device's adapter; every object is local.
+    unsafe {
+        let a: IDXGIAdapter1 = d.d3d.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.cast().ok()?;
+        let desc = a.GetDesc1().ok()?;
+        // WARP says it is software through the flag, and by its vendor (Microsoft) on builds that leave the flag out
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || desc.VendorId == 0x1414 {
+            return None;
+        }
+        Some((i64::from(desc.AdapterLuid.HighPart) << 32) | i64::from(desc.AdapterLuid.LowPart))
+    }
 }
 
 /// The adapter the primary monitor (where the bar lives) is plugged into: frames for it need no copy between adapters.

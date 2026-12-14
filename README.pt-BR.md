@@ -197,6 +197,20 @@ Abra uma imagem em cerca de 47 milissegundos: ela é decodificada enquanto a jan
 <tr>
 <td width="50%" valign="middle">
 
+### Player de vídeo
+
+Um player pequeno sobre os codecs do próprio Windows: prévias ao buscar, legendas, velocidade, a pasta como fila, mini player. HEVC e AV1 precisam das extensões da Store; um motor mpv opcional está nos planos.
+
+[Código →](plugins/videoview)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/video-light.webp"><img src="docs/screenshots/video.webp" width="100%" alt="O player de vídeo em pausa: uma aurora boreal com uma legenda, a barra de progresso por capítulos e os botões embaixo, e à direita a fila com os cinco vídeos da pasta"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### Um instalador que desfaz
 
 Ligue os programas que quiser, com uma prévia ao vivo de cada um, em um de cinco idiomas. Remove all deixa o Windows como estava, com cada valor salvo restaurado.
@@ -228,7 +242,7 @@ Ligue os programas que quiser, com uma prévia ao vivo de cada um, em um de cinc
 
 1. Baixe o `WinRust.exe` da [última versão](https://github.com/limeflash/winrust-re/releases/latest) (Windows 10 ou 11, x64) ou [compile você mesmo](#compilar).
 2. Execute como administrador. O SmartScreen avisa sobre um exe sem assinatura: **Mais informações → Executar assim mesmo**.
-3. A janela abre com os programas recomendados ligados: a barra, a busca, o Gerenciador de Tarefas, as Configurações, o Terminal, o WinRust Disk e o visualizador de fotos, com o Explorer mantido. Ligue o rust-explorer para torná-lo o shell, desligue o que não quiser e aperte **Install**. Os componentes entram na ordem certa; um que falhe não para os outros, e a última página lista o resultado de cada um.
+3. A janela abre com os programas recomendados ligados: a barra, a busca, o Gerenciador de Tarefas, as Configurações, o Terminal, o WinRust Disk, o visualizador de fotos e o player de vídeo, com o Explorer mantido. Ligue o rust-explorer para torná-lo o shell, desligue o que não quiser e aperte **Install**. Os componentes entram na ordem certa; um que falhe não para os outros, e a última página lista o resultado de cada um.
 
 Se o UAC pedir a senha de outro administrador, as suas configurações ainda vão para o usuário conectado; se o instalador não souber quem é, ele para antes de mudar qualquer coisa.
 
@@ -244,7 +258,7 @@ Se o UAC pedir a senha de outro administrador, as suas configurações ainda vã
 | rtaskmgr | `taskmgr.exe` é redirecionado para ele (o arquivo do sistema fica intacto); instala o rs-du; as chaves da página Velocidade são opcionais e desfeitas na desinstalação |
 | topbar | Esconde a barra de tarefas padrão; instala reshell, rs-du e um bloco opcional no perfil do PowerShell (`zoxide`, `rg`, `eza`, `bat`, inativo se faltarem) |
 | rust-explorer | As pastas abrem nele; o Explorer deixa de ser o shell (e volta se a barra falhar); em instalações novas ajusta InventorySvc, DoSvc e o limite de divisão do svchost quando seus valores podem ser salvos. Requer o topbar |
-| Configurações, Terminal, Disk, visualizador de fotos | Só os próprios arquivos e um atalho no Iniciar, e para o visualizador uma entrada em "Abrir com" |
+| Configurações, Terminal, Disk, visualizador de fotos, player de vídeo | Só os próprios arquivos e um atalho no Iniciar, e para o visualizador e o player uma entrada em "Abrir com" |
 | debloat (linha de comando) | Serviços e políticas; valores antigos salvos e restaurados na desinstalação |
 | purge (linha de comando) | **Irreversível.** Remove os apps que vêm com o Windows de todos os usuários e da imagem; `purge.exe` sozinho só lista |
 
@@ -277,6 +291,7 @@ flowchart LR
     search["rust-search"]
     disk["WinRust Disk"]
     photos["Visualizador de fotos"]
+    video["Player de vídeo"]
   end
   ui[("winrust-ui<br/>Direct2D · DirectComposition · widgets")]
   installer -- "instala, salva os originais" --> shell
@@ -311,7 +326,7 @@ src/          o instalador (plugin-launcher.exe, publicado como WinRust.exe): ta
 common/       winrust-common: idiomas (t!/tf!), estilos e paletas, registro, processos, leitor de MFT
 ui/           winrust-ui: host de janela, renderizador Direct2D/DirectComposition, widgets, --render/--selftest/--bench
 plugins/      um crate por programa: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
-              rust-term, rust-search (workspace próprio), rs-du, debloat, purge
+              videoview, rust-term, rust-search (workspace próprio), rs-du, debloat, purge
 ReShell/      reshell: atalhos da área de trabalho e o vigia da barra
 scripts/      build, atualizar um plugin, release, as imagens do README
 ```

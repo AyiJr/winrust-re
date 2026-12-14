@@ -39,7 +39,7 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "topbar.exe" | "reshell.exe" => vec![bar_dir().join(name)],
         "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)], // and the copy that is the app alone
         "rs-shell.exe" => vec![rx_dir().join(name)],
-        "winrust-disk.exe" | "photoview.exe" | "rust-settings.exe" | "rs-term.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
+        "winrust-disk.exe" | "photoview.exe" | "videoview.exe" | "rust-settings.exe" | "rs-term.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
         _ => vec![],
     }
 }
@@ -309,4 +309,21 @@ fn enable() -> Result<(), String> {
         self_exe().display()
     );
     run("powershell", &["-NoProfile", "-Command", &task])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_released_file_has_a_place_to_be_updated_in() {
+        for (name, _) in PAYLOAD {
+            assert!(!targets(name).is_empty(), "{name} is in payload.txt but the updater would never replace an installed copy");
+        }
+    }
+
+    #[test]
+    fn the_video_player_is_updated_where_the_installer_puts_it() {
+        assert_eq!(targets("videoview.exe"), [vv_dir().join("videoview.exe")]);
+    }
 }

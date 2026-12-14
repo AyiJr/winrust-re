@@ -1,11 +1,11 @@
-//! What is done with files, by the file manager and the desktop: open (in our photo viewer or the file's app), run as
+//! What is done with files, by the file manager and the desktop: open (in our photo viewer or video player, or the file's app), run as
 //! administrator, properties, a new folder or file, paste, and things inside a .zip taken out as real files first.
 
 use super::*;
 
 pub(crate) const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<String>> (the error, if any)
 
-/// Our own tools installed by the launcher (photoview, winrust-disk; the terminal is `winrust_common::terminal`): the exe in Program Files, None when not installed.
+/// Our own tools installed by the launcher (photoview, videoview, winrust-disk; the terminal is `winrust_common::terminal`): the exe in Program Files, None when not installed.
 pub(crate) fn tool(name: &str) -> Option<PathBuf> {
     let pf = PathBuf::from(env::var_os("ProgramFiles")?);
     // the disk map: a copy installed under its old name (wiztree) stays in use until the next update moves it
@@ -58,6 +58,16 @@ pub(crate) fn map_drive_dialog(h: HWND) -> bool {
 /// Same list as photoview's EXTS.
 pub(crate) fn is_pic(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Same list as videoview's EXTS (the one the thumbnails use, `fm::look::is_video`; a test keeps the three in step).
+pub(crate) fn is_vid(p: &std::path::Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| fm::look::is_video(&e.to_ascii_lowercase()))
+}
+
+/// Our own viewer for a file, by the name of its tool: the photo viewer for a picture, the video player for a video.
+pub(crate) fn viewer_for(p: &std::path::Path) -> Option<&'static str> {
+    if is_pic(p) { Some("photoview") } else if is_vid(p) { Some("videoview") } else { None }
 }
 
 pub(crate) fn properties(path: &Path) {
@@ -162,7 +172,7 @@ pub(crate) fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 /// A `.zip` by its name.
 pub(crate) fn look_zip(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) }
 
-/// A file: in the photo viewer when it is a picture, in its own app otherwise. A file inside a zip is taken out into the temp folder first.
+/// A file: in the photo viewer when it is a picture, in the video player when it is a video, in its own app otherwise. A file inside a zip is taken out into the temp folder first.
 /// `done` is the message the window gets (wp = `Box<(PathBuf, isize)>`: the file as asked for and the shell's answer, 33 and up is
 /// success) once the start returned; 0 for none.
 pub(crate) fn open_file(h: HWND, p: PathBuf, done: u32) {
@@ -177,7 +187,8 @@ pub(crate) fn open_file(h: HWND, p: PathBuf, done: u32) {
         },
         None => p,
     };
-    if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) {
+    // not installed: the shell's own default, as for any other file
+    if let Some(exe) = viewer_for(&p).and_then(tool) {
         let _ = std::process::Command::new(exe).arg(&p).spawn();
         told(h as isize, done, asked, 33);
     } else {
@@ -237,6 +248,35 @@ mod tests {
         assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\a"), p(r"C:\b")], false))), "it was copied again meanwhile");
         assert!(!super::clears_cut(&pending, true, Some((vec![p(r"C:\z")], true))), "something else was cut meanwhile");
         assert!(!super::clears_cut(&pending, true, None));
+    }
+
+    #[test]
+    fn a_picture_opens_in_the_photo_viewer_a_video_in_the_player_and_the_rest_in_their_own_app() {
+        let v = |s: &str| viewer_for(Path::new(s));
+        assert_eq!(v(r"C:\p\a.JPG"), Some("photoview"));
+        assert_eq!(v(r"C:\p\a.heic"), Some("photoview"));
+        for ext in ["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "MP4", "Mkv"] {
+            assert_eq!(v(&format!(r"C:\v\clip.{ext}")), Some("videoview"), "{ext}");
+        }
+        for other in [r"C:\v\clip", r"C:\v\clip.mp3", r"C:\v\clip.mp4.txt", r"C:\v\mp4", r"C:\v\notes.txt", r"C:\v\a.exe", r"C:\v\a.zip", ""] {
+            assert_eq!(v(other), None, "{other}");
+        }
+    }
+
+    /// The player's list (`videoview/src/main.rs`) is the one the file manager opens by: a format added there opens in it from here too.
+    #[test]
+    fn the_players_extensions_are_the_ones_the_file_manager_sends_to_it() {
+        let main = include_str!("../../videoview/src/main.rs");
+        let list = main.lines().find(|l| l.contains("pub const EXTS")).and_then(|l| l.split_once('=')).expect("videoview's EXTS");
+        let exts: Vec<&str> = list.1.trim().trim_start_matches('[').trim_end_matches(';').trim_end_matches(']').split(',').map(|e| e.trim().trim_matches('"')).collect();
+        assert!(exts.len() >= 7 && exts.contains(&"mp4"), "{exts:?}");
+        for e in &exts {
+            assert!(is_vid(Path::new(&format!("x.{e}"))), "the player opens .{e} and the file manager does not send it");
+        }
+        // and nothing else is sent: every extension the file manager calls a video is one of the player's
+        for e in ["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "3gp", "ts", "mpg", "flv", "mp3"] {
+            assert_eq!(is_vid(Path::new(&format!("x.{e}"))), exts.contains(&e), ".{e}");
+        }
     }
 
     #[test]

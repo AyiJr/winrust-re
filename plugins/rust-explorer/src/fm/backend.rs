@@ -105,7 +105,7 @@ pub enum Flag {
 /// What the window asks to have done.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    /// A file: its default app, or the photo viewer for a picture.
+    /// A file: its default app, or the photo viewer for a picture and the video player for a video.
     Open(PathBuf),
     /// Files were dragged over this tab long enough: the window shows it (`MSG_TAB_HOP`; a drag has no `Cx` to do it with).
     TabHop(usize),

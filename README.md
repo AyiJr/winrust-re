@@ -197,6 +197,20 @@ Open a picture in about 47 milliseconds: it decodes while the window is still be
 <tr>
 <td width="50%" valign="middle">
 
+### Video player
+
+A small player on Windows' own codecs: previews as you seek, subtitles, speed, the folder as a queue, a mini player. HEVC and AV1 need the Store extensions; an optional mpv engine is planned.
+
+[Source →](plugins/videoview)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/video-light.webp"><img src="docs/screenshots/video.webp" width="100%" alt="The video player paused on an aurora with a subtitle, the seek bar in chapters and the buttons under it, and the folder's queue of five videos on the right"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### An installer that undoes
 
 Switch on the programs you want, with a live preview of each, in one of five languages. Remove all puts Windows back as it was, every saved value restored.
@@ -228,7 +242,7 @@ Switch on the programs you want, with a live preview of each, in one of five lan
 
 1. Download `WinRust.exe` from the [latest release](https://github.com/limeflash/winrust-re/releases/latest) (Windows 10 or 11, x64), or [build it](#build).
 2. Run it as administrator. SmartScreen warns about an unsigned exe: **More info → Run anyway**.
-3. The window opens with the recommended programs switched on: the bar, search, Task Manager, Settings, the Terminal, WinRust Disk and the photo viewer, with Explorer left in place. Switch on rust-explorer to make it the shell, switch off what you don't want, and press **Install**. Components go in the right order; one that fails does not stop the others, and the last page lists each with its result.
+3. The window opens with the recommended programs switched on: the bar, search, Task Manager, Settings, the Terminal, WinRust Disk, the photo viewer and the video player, with Explorer left in place. Switch on rust-explorer to make it the shell, switch off what you don't want, and press **Install**. Components go in the right order; one that fails does not stop the others, and the last page lists each with its result.
 
 If UAC asks for another administrator's password, your own settings still go to the user who is signed in; if the installer cannot tell who that is, it stops before changing anything.
 
@@ -244,7 +258,7 @@ If UAC asks for another administrator's password, your own settings still go to 
 | rtaskmgr | `taskmgr.exe` is redirected to it (the system file is untouched); installs rs-du; the Speed page's switches are opt-in and undone on uninstall |
 | topbar | Hides the stock taskbar; installs reshell, rs-du and an optional PowerShell profile block (`zoxide`, `rg`, `eza`, `bat`, idle if missing) |
 | rust-explorer | Folders open in it; Explorer stops being the shell (and comes back if the bar fails); on fresh installs adjusts InventorySvc, DoSvc and the svchost split threshold when their values can be backed up. Requires topbar |
-| Settings, Terminal, Disk, Photo viewer | Nothing but their files and a Start shortcut, and for the viewer an "Open with" entry |
+| Settings, Terminal, Disk, Photo viewer, Video player | Nothing but their files and a Start shortcut, and for the viewer and the player an "Open with" entry |
 | debloat (command line) | Services and policies; old values saved and restored on uninstall |
 | purge (command line) | **Irreversible.** Removes the bundled apps for all users and from the image; `purge.exe` alone only lists |
 
@@ -277,6 +291,7 @@ flowchart LR
     search["rust-search"]
     disk["WinRust Disk"]
     photos["Photo viewer"]
+    video["Video player"]
   end
   ui[("winrust-ui<br/>Direct2D · DirectComposition · widgets")]
   installer -- "installs, saves the originals" --> shell
@@ -311,7 +326,7 @@ src/          the installer (plugin-launcher.exe, shipped as WinRust.exe): PLUGI
 common/       winrust-common: languages (t!/tf!), styles and palettes, registry, processes, MFT reader
 ui/           winrust-ui: window host, Direct2D/DirectComposition renderer, widgets, --render/--selftest/--bench
 plugins/      one crate per program: topbar, rust-explorer, rs-shell, rust-settings, rtaskmgr-win32, winrust-disk, photoview,
-              rust-term, rust-search (own workspace), rs-du, debloat, purge
+              videoview, rust-term, rust-search (own workspace), rs-du, debloat, purge
 ReShell/      reshell: desktop hotkeys and the bar's watchdog
 scripts/      build, update one plugin, release, the README pictures
 ```

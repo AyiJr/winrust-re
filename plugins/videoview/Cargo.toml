@@ -1,0 +1,19 @@
+[package]
+rust-version.workspace = true
+name = "videoview"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+winrust-common = { path = "../../common" }
+winrust-ui = { path = "../../ui" }
+# The features the plan expects the player to need (PLAN 1.7), all of them already built for the topbar, so that the steps that use Media
+# Foundation, the shell and the transport controls do not each edit this file. The compiler settles the exact list at step 0.3.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Foundation", "Media", "Storage_Streams"] }
+
+windows-core = "0.62" # the `implement` macro of engine/mf.rs (the engine's notify callback) refers to this crate by name, as in the topbar
+
+[build-dependencies]
+embed-resource = "3"

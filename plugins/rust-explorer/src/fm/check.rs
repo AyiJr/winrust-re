@@ -190,11 +190,11 @@ fn launch() -> i32 {
     if std::fs::copy(system.join(r"System32\where.exe"), &exe).is_err() {
         return 1;
     }
-    // the same checks the request makes on the window's thread before the shell is called: a file in a zip? our viewer for a picture?
+    // the same checks the request makes on the window's thread before the shell is called: a file in a zip? our viewer for a picture or a video?
     let n = 2000;
     let t = Instant::now();
     for _ in 0..n {
-        std::hint::black_box((crate::zip_names(std::slice::from_ref(&exe)).is_some(), crate::tool("photoview").is_some() && crate::is_pic(&exe)));
+        std::hint::black_box((crate::zip_names(std::slice::from_ref(&exe)).is_some(), crate::viewer_for(&exe).and_then(crate::tool).is_some()));
     }
     println!("the request's own checks on the window's thread: {:.1} us", t.elapsed().as_secs_f64() * 1e6 / f64::from(n));
     let (mut thread_ms, mut call_ms) = (Vec::new(), Vec::new());

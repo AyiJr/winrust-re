@@ -72,9 +72,9 @@ fn the_safe_set_installs_without_a_question_in_the_order_of_the_table() {
     assert_eq!(a.phase, Phase::Busy);
     settle(&mut a);
     assert_eq!(a.phase, Phase::Done);
-    assert_eq!(asked(&be), ["install rust-search", "install rtaskmgr-win32", "install topbar", "install winrust-disk", "install photoview", "install rust-settings", "install rs-term"]);
+    assert_eq!(asked(&be), ["install rust-search", "install rtaskmgr-win32", "install topbar", "install winrust-disk", "install photoview", "install videoview", "install rust-settings", "install rs-term"]);
     let fin = a.fin.as_ref().unwrap();
-    assert!(fin.ok() && fin.added == 7 && fin.removed == 0 && fin.chips.len() == 7);
+    assert!(fin.ok() && fin.added == 8 && fin.removed == 0 && fin.chips.len() == 8);
     assert!(a.model.installed(index_of("topbar").unwrap()), "what is installed is read again");
 }
 
@@ -139,7 +139,7 @@ fn a_failed_step_is_listed_and_the_others_still_go_in() {
     settle(&mut a);
     let fin = a.fin.as_ref().unwrap();
     assert!(!fin.ok() && fin.errors.len() == 1 && fin.errors[0].starts_with("topbar: "));
-    assert_eq!(fin.added, 6, "the other six went in");
+    assert_eq!(fin.added, 7, "the other seven went in");
     assert_eq!(fin.chips.iter().filter(|c| !c.1).count(), 1);
 }
 
@@ -198,7 +198,7 @@ fn the_switch_of_the_language_changes_the_texts_and_the_title_and_says_what_it_d
     assert_eq!(toasts(&cx).len(), 1);
     assert!(cx.reqs.iter().any(|r| matches!(r, Req::Title(t) if t == "Установка WinRust")));
     let (label, _) = a.install_button();
-    assert_eq!(label, "Установить 7 модулей");
+    assert_eq!(label, "Установить 8 модулей");
 }
 
 #[test]
@@ -272,10 +272,10 @@ fn the_terminal_has_a_switch_of_its_own() {
 fn the_selected_count_and_size_follow_the_switches() {
     let be = Arc::new(Fake::new());
     let mut a = app(&be);
-    assert_eq!(a.model.selected().0, 7);
+    assert_eq!(a.model.selected().0, 8);
     click(&mut a, row("search"));
-    assert_eq!(a.model.selected().0, 6);
-    assert_eq!(a.install_button().0, "Install 6 modules");
+    assert_eq!(a.model.selected().0, 7);
+    assert_eq!(a.install_button().0, "Install 7 modules");
 }
 
 #[test]

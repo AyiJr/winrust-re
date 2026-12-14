@@ -219,7 +219,7 @@ pub fn launcher_all() -> Vec<App> {
     launcher_order(all(), |a| ranks.as_ref().and_then(|m| m.get(&a.path)).copied().unwrap_or(REST))
 }
 
-const OURS: [&str; 7] = ["rust-explorer.exe", "rtaskmgr-win32.exe", "rust-settings.exe", "warp-oss.exe", "rs-term.exe", "photoview.exe", "winrust-disk.exe"]; // by exe, the order they are listed in
+const OURS: [&str; 8] = ["rust-explorer.exe", "rtaskmgr-win32.exe", "rust-settings.exe", "warp-oss.exe", "rs-term.exe", "photoview.exe", "videoview.exe", "winrust-disk.exe"]; // by exe, the order they are listed in
 const BROWSER_RANK: u8 = 10;
 const GLYPH_RANK: u8 = 20;
 const REST: u8 = 30;
@@ -236,7 +236,7 @@ fn launcher_order(mut list: Vec<App>, rank: impl Fn(&App) -> u8) -> Vec<App> {
     list
 }
 
-/// 0..=6 one of ours (in the order of [`OURS`]), 20 a built-in app with a design glyph, 30 any other. A shortcut that only runs a
+/// 0..=7 one of ours (in the order of [`OURS`]), 20 a built-in app with a design glyph, 30 any other. A shortcut that only runs a
 /// shell (the Visual Studio and Node.js prompts all target cmd.exe or PowerShell) wears the terminal glyph but is not a built-in app.
 fn rank_of(exe: &str, glyph: bool) -> u8 {
     const SHELLS: [&str; 3] = ["cmd.exe", "powershell.exe", "pwsh.exe"];
@@ -1177,6 +1177,7 @@ pub fn sleep_now() {
 const G_TERMINAL: &str = "M4 5h16v14H4zM7.5 10l3 2.5-3 2.5M13 15h4";
 const G_PHOTOS: &str = "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9.5h.01";
 const G_DISK: &str = "M4 4h9v10H4zM15 4h5v6h-5zM15 12h5v8h-5zM4 16h9v4H4z";
+const G_VIDEO: &str = "M4 6h16v12H4zM10 9.5v5l4.5-2.5z"; // the video player's mockup (VideoPlayer.dc.html): a screen with a play triangle
 const G_CALC: &str = "M6 3h12v18H6zM9 7h6M9 11h.01M12 11h.01M15 11h.01M9 14h.01M12 14h.01M15 14h.01M9 17h.01M12 17h.01M15 17h.01";
 const G_NOTEPAD: &str = "M6 3h9l3 3v15H6zM9 9h6M9 13h6M9 17h4";
 const G_CALENDAR: &str = "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4";
@@ -1201,6 +1202,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("warp-oss.exe", G_TERMINAL), // WinRust Terminal, the Warp-based one the installer downloads
     ("rs-term.exe", G_TERMINAL), // the old built-in terminal's exe; its crate is rust-term
     ("photoview.exe", G_PHOTOS),
+    ("videoview.exe", G_VIDEO),
     ("winrust-disk.exe", G_DISK),
     ("wiztree.exe", G_DISK), // the name before v0.5.10: shortcuts and pins made then still point at it
     // Windows: the design's tables
@@ -1282,6 +1284,7 @@ pub fn glyph_tint(d: &str) -> (u32, u32) {
     [
         (G_GEAR, (0xa9b1c4, 0x596178)),
         (G_PHOTOS, (0xff9cba, 0xd6507d)),
+        (G_VIDEO, (0xff8a65, 0xd6452b)), // the player's own tile (look::tile::FROM, TO)
         (G_DISK, (0x66d8c0, 0x21806c)),
         (G_NOTEPAD, (0xffc56e, 0xdf861c)),
         (G_CALENDAR, (0xff8a8a, 0xcf3b45)),
@@ -1381,6 +1384,8 @@ mod tests {
         assert_eq!(builtin_glyph(r"C:\Program Files\rust-settings\Rust-Settings.exe", no), Some(G_GEAR));
         assert_eq!(builtin_glyph(r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rs-term\rs-term.exe", no), Some(G_TERMINAL));
         assert_eq!(builtin_glyph(r"C:\x\photoview.exe", no), Some(G_PHOTOS));
+        assert_eq!(builtin_glyph(r"C:\Program Files\videoview\VideoView.exe", no), Some(G_VIDEO));
+        assert_eq!(glyph_tint(G_VIDEO), (0xff8a65, 0xd6452b), "the orange of the player's tile, not the dark default");
         assert_eq!(builtin_glyph(r"C:\x\winrust-disk.exe", no), Some(G_DISK));
         assert_eq!(builtin_glyph(r"C:\x\wiztree.exe", no), Some(G_DISK), "a pin made under the old name");
     }
@@ -1654,7 +1659,9 @@ mod tests {
         assert_eq!(pick_browser(Some(""), &e(&["notepad.exe", "7zfm.exe"])), None, "none installed: nothing goes up");
         assert_eq!(rank_of("rust-settings.exe", true), 2);
         assert_eq!(rank_of("warp-oss.exe", true), 3, "WinRust Terminal, where the old terminal was");
-        assert_eq!(rank_of("winrust-disk.exe", true), 6);
+        assert_eq!(rank_of("photoview.exe", true), 5);
+        assert_eq!(rank_of("videoview.exe", true), 6, "the video player stands right after the photo viewer");
+        assert_eq!(rank_of("winrust-disk.exe", true), 7);
         assert_eq!(rank_of("x.exe", true), GLYPH_RANK);
         assert_eq!(rank_of("powershell.exe", true), REST, "a prompt shortcut is not a built-in app");
         assert_eq!(rank_of("wt.exe", true), GLYPH_RANK);

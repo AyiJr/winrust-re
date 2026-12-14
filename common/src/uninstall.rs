@@ -343,8 +343,8 @@ pub fn find(programs: &[Program], target: &str) -> Found {
 }
 
 /// The exes of WinRust itself: the shell's parts are not apps to remove one by one (WinRust has its own uninstaller).
-const OWN: [&str; 20] = [
-    "topbar.exe", "reshell.exe", "rs-shell.exe", "rust-explorer.exe", "rust-settings.exe", "rs-term.exe", "warp-oss.exe", "photoview.exe", "winrust-disk.exe", "wiztree.exe",
+const OWN: [&str; 21] = [
+    "topbar.exe", "reshell.exe", "rs-shell.exe", "rust-explorer.exe", "rust-settings.exe", "rs-term.exe", "warp-oss.exe", "photoview.exe", "videoview.exe", "winrust-disk.exe", "wiztree.exe",
     "rs-du.exe", "rs.exe", "rs-launcher.exe", "purge.exe", "debloat.exe", "winrust.exe", "plugin-launcher.exe", "rtaskmgr-win32.exe", "task manager.exe", "reshell-service.exe",
 ];
 
@@ -470,6 +470,7 @@ mod tests {
     #[test]
     fn winrusts_own_parts_are_known_by_file() {
         assert!(is_own(r"C:\Program Files\WinRust\topbar.exe") && is_own(r"c:\x\Rust-Settings.exe") && is_own("RS-TERM.EXE"));
+        assert!(is_own(r"C:\Program Files\videoview\VideoView.exe"), "the player is one of ours, like the photo viewer");
         assert!(!is_own(r"C:\Program Files\Other\topbar-clone.exe"));
     }
 

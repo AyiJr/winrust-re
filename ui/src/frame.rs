@@ -172,13 +172,29 @@ pub enum Req {
     /// A one-shot timer: `App::wake` runs after this many milliseconds.
     Wake(u32),
     Menu { tag: u32, items: Vec<MenuItem>, at: Rect },
-    Toast { text: String, undo: Option<u32>, bottom: f32 },
+    /// `label` is the text of the toast's button; None is "Undo".
+    Toast { text: String, undo: Option<u32>, label: Option<String>, bottom: f32 },
     Dialog { tag: u32, dialog: Dialog },
     Focus(Id),
     Title(String),
     Cursor(Cursor),
     Clipboard(String),
+    Stand(Stand),
     Close,
+}
+
+/// How the window stands on the screen: the host remembers the `Normal` place and gives it back, and only that place is saved
+/// for the next run.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Stand {
+    /// The window as the user placed it (the saved place; maximized or not).
+    #[default]
+    Normal,
+    /// Over the whole monitor it is on, with no frame: full screen. Corners and shadow go, as for a maximized window.
+    Full,
+    /// A small window of `w` x `h` DIPs (the client area) in the bottom right corner of the work area, above other windows: the mini
+    /// player. Its size is the app's to choose; `App::min_size` must allow it.
+    Float { w: f32, h: f32 },
 }
 
 impl Cx {
@@ -234,7 +250,17 @@ impl Cx {
 
     /// Like [`Cx::toast`], `bottom` DIPs above the window's lower edge.
     pub fn toast_at(&mut self, text: impl Into<String>, undo: Option<u32>, bottom: f32) {
-        self.reqs.push(Req::Toast { text: text.into(), undo, bottom });
+        self.reqs.push(Req::Toast { text: text.into(), undo, label: None, bottom });
+    }
+
+    /// A toast whose button says `label` (not "Undo"); a click on it comes back as `App::command(tag, 0)`.
+    pub fn toast_action(&mut self, text: impl Into<String>, label: impl Into<String>, tag: u32, bottom: f32) {
+        self.reqs.push(Req::Toast { text: text.into(), undo: Some(tag), label: Some(label.into()), bottom });
+    }
+
+    /// Full screen, the mini player, or back to the normal window (see [`Stand`]); asking for the stand it is in changes nothing.
+    pub fn stand(&mut self, s: Stand) {
+        self.reqs.push(Req::Stand(s));
     }
 
     /// A dialog over a scrim; the button pressed comes back as `App::command(tag, button)`.
@@ -327,6 +353,8 @@ pub enum Cursor {
     Move,
     /// The arrow with the little wheel: something the pointer asked for is being started (`IDC_APPSTARTING`).
     Working,
+    /// No cursor at all while the pointer is over the item (full screen video with its controls hidden).
+    Hidden,
 }
 
 /// What the window knows of an item from the frame it drew last: where it is, and what the pointer may do over it.

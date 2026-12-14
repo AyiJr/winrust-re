@@ -35,6 +35,7 @@ pub enum Shot {
     Term,
     Set,
     Photo,
+    Video,
     Tree,
     Debloat,
     Purge,
@@ -96,6 +97,7 @@ impl Shot {
             Shot::Term => include_bytes!("../../assets/installer/term.png"),
             Shot::Set => include_bytes!("../../assets/installer/set.png"),
             Shot::Photo => include_bytes!("../../assets/installer/photo.png"),
+            Shot::Video => include_bytes!("../../assets/installer/video.png"),
             Shot::Tree => include_bytes!("../../assets/installer/tree.png"),
             Shot::Debloat | Shot::Purge => return None,
         })
@@ -154,7 +156,7 @@ pub const FOLDER_FRONT: &str = "M2.5 9.5A1.5 1.5 0 0 1 4 8h16a1.5 1.5 0 0 1 1.5 
 pub const PULSE_BOX: &str = "M6 3.5h12A3.5 3.5 0 0 1 21.5 7v10a3.5 3.5 0 0 1-3.5 3.5H6A3.5 3.5 0 0 1 2.5 17V7A3.5 3.5 0 0 1 6 3.5z";
 pub const PULSE_LINE: &str = "M5 13h3.2l2-5 3.4 9 2-4H19";
 
-pub static ROWS: [Row; 13] = [
+pub static ROWS: [Row; 14] = [
     Row {
         id: "topbar",
         name: "topbar",
@@ -390,6 +392,29 @@ pub static ROWS: [Row; 13] = [
         replaces: Some(["Photos", "Фотографии", "フォト", "Fotos", "照片"]),
         new: false,
         source: Source::Plugin("photoview"),
+    },
+    Row {
+        id: "video",
+        name: "videoview",
+        group: 1,
+        key: "",
+        title: "Video player",
+        short: ["Light video player, added to Open with", "Лёгкий видеоплеер, пункт «Открыть с помощью»", "軽量なビデオ プレーヤー。「プログラムから開く」に追加されます", "Reprodutor de vídeo leve, adicionado a Abrir com", "轻量的视频播放器，会加入“打开方式”"],
+        long: [
+            "Plays videos with Windows' own codecs and hardware decoding: previews on the seek bar, subtitles, speed, a queue from the folder and a mini player.",
+            "Играет видео кодеками Windows с аппаратным декодированием: превью на полосе перемотки, субтитры, скорость, очередь из папки и мини-плеер.",
+            "Windows 標準のコーデックとハードウェア デコードで動画を再生します。シーク バーのプレビュー、字幕、再生速度、フォルダーの再生キュー、ミニ プレーヤーを備えています。",
+            "Reproduz vídeos com os codecs do próprio Windows e decodificação por hardware: pré-visualização na barra de busca, legendas, velocidade, fila da pasta e mini player.",
+            "使用 Windows 自带的编解码器和硬件解码播放视频：进度条预览、字幕、倍速、文件夹播放队列和迷你播放器。",
+        ],
+        icon: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM10 9.5v5l4.5-2.5z",
+        tile: Tile::Gradient(0xff8a65, 0xd6452b),
+        shot: Shot::Video,
+        size_mb: 1.3,
+        ram: "—",
+        replaces: Some(["Movies & TV", "Кино и ТВ", "映画 & テレビ", "Filmes e TV", "电影和电视"]),
+        new: true,
+        source: Source::Plugin("videoview"),
     },
     Row {
         id: "disk",

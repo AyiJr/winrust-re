@@ -1,8 +1,8 @@
-//! winrust-disk, photoview, rust-settings, the old rs-term, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
+//! winrust-disk, photoview, videoview, rust-settings, the old rs-term, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
 use crate::*;
 use winrust_common::disk;
 
-// ---------- winrust-disk, photoview, rs-term, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
+// ---------- winrust-disk, photoview, videoview, rs-term, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
 
 pub(crate) fn wz_dir() -> PathBuf {
     program_files().join(disk::NAME)
@@ -10,6 +10,10 @@ pub(crate) fn wz_dir() -> PathBuf {
 
 pub(crate) fn pv_dir() -> PathBuf {
     program_files().join("photoview")
+}
+
+pub(crate) fn vv_dir() -> PathBuf {
+    program_files().join("videoview")
 }
 
 pub(crate) fn st_dir() -> PathBuf {
@@ -204,6 +208,77 @@ pub(crate) fn pv_uninstall() -> Result<(), String> {
     tool_remove("photoview.exe", &pv_dir(), Some("Photo viewer"))
 }
 
+pub(crate) const VV_EXTS: [&str; 7] = ["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv"]; // keep in step with videoview's EXTS
+pub(crate) const VV_PROG: &str = "WinRustVideo";
+pub(crate) const VV_APP: &str = "WinRust Video Player";
+const VV_CLASSES: &str = r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes";
+const VV_CAPS: &str = r"HKEY_LOCAL_MACHINE\SOFTWARE\WinRust\VideoView\Capabilities";
+
+/// The `.reg` that adds the video player to "Open with" and Default apps: its ProgID, its Capabilities and one `OpenWithProgids`
+/// value per extension. Never a default of its own: the default stays the user's choice, as for the photo viewer. `exe` is the
+/// installed path. Pure, so a test can read what would go into the registry.
+fn vv_reg(exe: &Path) -> String {
+    let exe = exe.display().to_string().replace('\\', r"\\");
+    let mut l = vec![
+        "Windows Registry Editor Version 5.00".to_string(),
+        String::new(),
+        format!(r"[{VV_CLASSES}\{VV_PROG}]"),
+        "@=\"Video\"".to_string(),
+        String::new(),
+        format!(r"[{VV_CLASSES}\{VV_PROG}\shell\open\command]"),
+        format!("@=\"\\\"{exe}\\\" \\\"%1\\\"\""),
+        String::new(),
+        format!("[{VV_CAPS}]"),
+        format!("\"ApplicationName\"=\"{VV_APP}\""),
+        "\"ApplicationDescription\"=\"Fast video player\"".to_string(),
+        String::new(),
+        format!(r"[{VV_CAPS}\FileAssociations]"),
+    ];
+    l.extend(VV_EXTS.iter().map(|e| format!("\".{e}\"=\"{VV_PROG}\"")));
+    l.extend([String::new(), r"[HKEY_LOCAL_MACHINE\SOFTWARE\RegisteredApplications]".to_string(), format!("\"{VV_APP}\"=\"SOFTWARE\\\\WinRust\\\\VideoView\\\\Capabilities\"")]);
+    for e in VV_EXTS {
+        l.extend([String::new(), format!(r"[{VV_CLASSES}\.{e}\OpenWithProgids]"), format!("\"{VV_PROG}\"=hex(0):")]);
+    }
+    l.push(String::new());
+    l.join("\r\n")
+}
+
+/// The `reg delete` calls that take all of `vv_reg` back out: what the install added, and nothing else under the extensions.
+fn vv_removals() -> Vec<Vec<String>> {
+    let del = |key: String, value: Option<&str>| {
+        let mut a = vec!["delete".to_string(), key];
+        if let Some(v) = value {
+            a.extend(["/v".to_string(), v.to_string()]);
+        }
+        a.push("/f".to_string());
+        a
+    };
+    let mut all: Vec<Vec<String>> = VV_EXTS.iter().map(|e| del(format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), Some(VV_PROG))).collect();
+    all.push(del(r"HKLM\SOFTWARE\RegisteredApplications".to_string(), Some(VV_APP)));
+    all.push(del(format!(r"HKLM\SOFTWARE\Classes\{VV_PROG}"), None));
+    all.push(del(r"HKLM\SOFTWARE\WinRust\VideoView".to_string(), None));
+    all
+}
+
+/// "Open with" entry and a Default apps entry for videos; the default itself stays the user's choice (Windows does not allow setting it from code).
+pub(crate) fn vv_install() -> Result<(), String> {
+    tool_install("videoview.exe", &vv_dir(), Some("Video player"))?;
+    let reg = vv_reg(&vv_dir().join("videoview.exe"));
+    // the .reg lives in Program Files (admin-only), not %TEMP%
+    let f = vv_dir().join("register.reg");
+    fs::write(&f, reg).map_err(|e| format!("{}: {e}", f.display()))?;
+    let r = run("reg", &["import", &f.display().to_string()]);
+    let _ = fs::remove_file(&f);
+    r
+}
+
+pub(crate) fn vv_uninstall() -> Result<(), String> {
+    for a in vv_removals() {
+        let _ = run("reg", &a.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    tool_remove("videoview.exe", &vv_dir(), Some("Video player"))
+}
+
 /// Installing = applying: debloat.exe --apply writes an undo file first, uninstalling plays it back.
 pub(crate) fn db_install() -> Result<(), String> {
     tool_install("debloat.exe", &db_dir(), None)?;
@@ -249,5 +324,60 @@ mod tests {
             "    WinRust    REG_SZ    WinRust\r\n",
         );
         assert_eq!(super::blocked_by_us(list), ["{23170F69-40C1-278A-1000-000100020000}"]);
+    }
+
+    /// The registry text for the player installed in `dir`: no registry is touched.
+    fn video_reg() -> String {
+        super::vv_reg(std::path::Path::new(r"C:\Program Files\videoview\videoview.exe"))
+    }
+
+    #[test]
+    fn the_video_extensions_are_the_players_own() {
+        // the player's list is the source: three copies of it exist (the player, the installer, the file manager)
+        let main = include_str!("../../plugins/videoview/src/main.rs");
+        let line = main.lines().find(|l| l.contains("pub const EXTS")).expect("videoview's EXTS");
+        let theirs: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert_eq!(theirs, super::VV_EXTS, "keep VV_EXTS in step with plugins/videoview/src/main.rs");
+    }
+
+    #[test]
+    fn the_video_player_is_registered_for_open_with_and_never_as_the_default() {
+        let reg = video_reg();
+        assert!(reg.starts_with("Windows Registry Editor Version 5.00\r\n\r\n"));
+        assert!(reg.contains("[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\WinRustVideo\\shell\\open\\command]\r\n@=\"\\\"C:\\\\Program Files\\\\videoview\\\\videoview.exe\\\" \\\"%1\\\"\"\r\n"));
+        assert!(reg.contains("[HKEY_LOCAL_MACHINE\\SOFTWARE\\WinRust\\VideoView\\Capabilities]\r\n\"ApplicationName\"=\"WinRust Video Player\""));
+        assert!(reg.contains("[HKEY_LOCAL_MACHINE\\SOFTWARE\\RegisteredApplications]\r\n\"WinRust Video Player\"=\"SOFTWARE\\\\WinRust\\\\VideoView\\\\Capabilities\"\r\n"));
+        for e in super::VV_EXTS {
+            assert!(reg.contains(&format!("\r\n\".{e}\"=\"WinRustVideo\"\r\n")), "{e} in the capabilities");
+            assert!(reg.contains(&format!("[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\.{e}\\OpenWithProgids]\r\n\"WinRustVideo\"=hex(0):\r\n")), "{e} in Open with");
+        }
+        // the only keys under an extension are OpenWithProgids ones: nothing writes an extension's own default
+        let under_ext = reg.lines().filter(|l| l.starts_with(r"[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.")).collect::<Vec<_>>();
+        assert_eq!(under_ext.len(), super::VV_EXTS.len());
+        assert!(under_ext.iter().all(|l| l.ends_with(r"\OpenWithProgids]")));
+        assert!(reg.lines().all(|l| !l.starts_with("[HKEY_CURRENT_USER")), "machine-wide only");
+    }
+
+    #[test]
+    fn what_the_video_install_writes_the_uninstall_deletes() {
+        let reg = video_reg();
+        let gone: Vec<String> = super::vv_removals().iter().map(|a| a.join(" ")).collect();
+        assert_eq!(gone.len(), super::VV_EXTS.len() + 3);
+        for e in super::VV_EXTS {
+            assert!(gone.contains(&format!(r"delete HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids /v WinRustVideo /f")));
+        }
+        assert!(gone.contains(&r"delete HKLM\SOFTWARE\RegisteredApplications /v WinRust Video Player /f".to_string()));
+        assert!(gone.contains(&r"delete HKLM\SOFTWARE\Classes\WinRustVideo /f".to_string()));
+        assert!(gone.contains(&r"delete HKLM\SOFTWARE\WinRust\VideoView /f".to_string()));
+        // every key the .reg writes is deleted whole, or (an extension's, shared with other programs) only our value in it
+        for k in reg.lines().filter(|l| l.starts_with('[')) {
+            let k = k.trim_matches(['[', ']']).replacen("HKEY_LOCAL_MACHINE", "HKLM", 1);
+            let covered = gone.iter().any(|g| {
+                let key = g.strip_prefix("delete ").and_then(|r| r.split(" /").next()).unwrap_or("");
+                let whole = !g.contains(" /v ");
+                k == key || (whole && k.starts_with(&format!("{key}\\")))
+            });
+            assert!(covered, "{k} stays after the uninstall");
+        }
     }
 }

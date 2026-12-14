@@ -107,6 +107,13 @@ const PLUGINS: &[Plugin] = &[
         bulk: true,
     },
     Plugin {
+        name: "videoview",
+        warn: Tr("Программа добавляется в «Открыть с помощью» для mp4, m4v, mov, mkv, webm, avi, wmv. Приложением по умолчанию её делаете вы сами в Параметрах.", "The program is added to 'Open with' for mp4, m4v, mov, mkv, webm, avi, wmv. You make it the default app yourself in Settings.", "mp4、m4v、mov、mkv、webm、avi、wmv の「プログラムから開く」にプログラムが追加されます。既定のアプリにするのは設定で自分で行ってください。", "O programa é adicionado a 'Abrir com' para mp4, m4v, mov, mkv, webm, avi e wmv. Você mesmo o define como app padrão nas Configurações.", "程序会被加入 mp4、m4v、mov、mkv、webm、avi、wmv 的「打开方式」。要不要设为默认应用，由你在「设置」里决定。"),
+        installed: || vv_dir().join("videoview.exe").is_file(),
+        actions: (vv_install, vv_uninstall),
+        bulk: true,
+    },
+    Plugin {
         name: "rust-settings",
         warn: Tr("Ничего системного не меняется: файл в Program Files и ярлык «WinRust Settings» в меню Пуск. Win+I начинает открывать это окно; удалите плагин, и всё вернётся.", "Nothing in the system is changed: a file in Program Files and a 'WinRust Settings' Start menu shortcut. Win+I starts opening this window; uninstall the plugin and it goes back.", "システムは何も変更されません: Program Files 内のファイルと、スタート メニューの「WinRust Settings」ショートカットのみです。Win+I でこのウィンドウが開くようになります。プラグインをアンインストールすると元に戻ります。", "Nada no sistema é alterado: um arquivo em Program Files e um atalho 'WinRust Settings' no menu Iniciar. O Win+I passa a abrir esta janela; desinstale o plugin e ele volta ao normal.", "不更改系统里的任何东西：只在 Program Files 里放一个文件，并建一个「WinRust Settings」开始菜单快捷方式。Win+I 会开始打开这个窗口；卸载插件后就会恢复原状。"),
         installed: || st_dir().join("rust-settings.exe").is_file(),

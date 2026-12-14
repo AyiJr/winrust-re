@@ -211,3 +211,68 @@ fn a_mask_stands_in_the_world_it_was_pushed_in() {
     // a DirectComposition surface sits at an offset inside its texture and is drawn under that transform: masks follow it
     assert_eq!((first, last), (Some(50), Some(149)), "the mask follows the world transform");
 }
+
+#[test]
+fn a_texture_written_on_a_second_device_is_drawn_with_the_same_pixels() {
+    use windows::Win32::Foundation::{HANDLE, HMODULE, LUID};
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4, IDXGIResource};
+    let mut g = gfx();
+    // the player's decoder lives on a second device on the UI's adapter; a machine with no hardware adapter has nothing to share
+    let Some(luid) = adapter_luid() else {
+        eprintln!("skipped: the UI is on a software renderer, nothing is shared");
+        return;
+    };
+    const W: u32 = 16;
+    const H: u32 = 8;
+    let px = |x: u32, y: u32| 0xff00_0000 | ((x * 16) << 16) | ((y * 32) << 8) | (0x40 + x + y);
+    let data: Vec<u32> = (0..H).flat_map(|y| (0..W).map(move |x| px(x, y))).collect();
+    // SAFETY: a second device, one texture and one query, all owned by this test; the pixels outlive CreateTexture2D.
+    let (handle, _keep) = unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().expect("a factory");
+        let adapter = factory.EnumAdapterByLuid::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>(LUID { LowPart: luid as u32, HighPart: (luid >> 32) as i32 });
+        let Ok(adapter) = adapter else {
+            eprintln!("skipped: the UI's adapter is not found by its LUID");
+            return;
+        };
+        let (mut dev, mut ctx) = (None, None);
+        D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)).expect("a second device");
+        let (dev, ctx) = (dev.expect("device"), ctx.expect("context"));
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: W,
+            Height: H,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
+        };
+        let mut tex = None;
+        dev.CreateTexture2D(&desc, None, Some(&mut tex)).expect("a shared texture");
+        let tex = tex.expect("texture");
+        // written the way the engine writes: into an existing texture, then flushed
+        ctx.UpdateSubresource(&tex, 0, None, data.as_ptr().cast(), W * 4, 0);
+        ctx.Flush();
+        let handle: HANDLE = tex.cast::<IDXGIResource>().expect("a resource").GetSharedHandle().expect("a handle");
+        (handle.0 as isize, (dev, ctx, tex))
+    };
+    let mut s = Surface::new();
+    let mut pic = None;
+    g.paint(&mut s, W as i32, H as i32, |c| {
+        assert!(c.shared_picture(0, W, H).is_none(), "no handle, no picture");
+        assert!(c.shared_picture(handle, W + 1, H).is_none(), "a size that is not the texture's");
+        pic = c.shared_picture(handle, W, H);
+        let p = pic.as_ref().expect("the shared texture opens on the UI's device");
+        assert_eq!((p.w, p.h), (W as f32, H as f32));
+        c.picture(p, 0.0, 0.0);
+    })
+    .expect("a frame");
+    assert_eq!(s.pixels(), data.as_slice(), "the UI device drew what the other device wrote");
+    // the picture stays valid for later frames and is drawn again, scaled
+    g.paint(&mut s, 2 * W as i32, 2 * H as i32, |c| c.picture_in(pic.as_ref().expect("picture"), Rect::new(0.0, 0.0, 2.0 * W as f32, 2.0 * H as f32), 0.0, 1.0, Sample::Nearest)).expect("a frame");
+    assert_eq!(s.pixels()[4 * W as usize + 2], px(1, 1), "drawn twice as big, still the same texture");
+}
