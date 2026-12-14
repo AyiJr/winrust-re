@@ -92,8 +92,8 @@ pub(crate) fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
     appid::forget_gone(&wins);
-    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut() }];
-    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut() })));
+    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), app: 0 }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), app: 0 })));
     let mut loose: Vec<HWND> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
@@ -132,14 +132,46 @@ pub(crate) fn refresh_buttons() {
             match same {
                 Some(i) => btns[i].wins.push(w),
                 None => {
-                    btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 } });
+                    btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 }, app: 0 });
                     keys.push(key);
                 }
             }
         }
     });
-    BTNS.set(btns);
+    let split = i18n::style::NEVER_COMBINE.get();
+    BTNS.set(SEEN.with_borrow_mut(|seen| btns_of(btns, split, seen, |w| unsafe { win_meta(w).1 })));
     unsafe { bars::rebuild_buttons() };
+}
+
+thread_local! {
+    // every window with a button, in the order it was first seen: the order of an app's windows when each has a button of its own
+    static SEEN: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The bar's buttons, from its apps (`apps`: Start, the pins, the apps that are not pinned, each with all its windows). This
+/// is the one place that says whether an app's windows share a button: they do, unless `split` ("never combine") gives every
+/// window its own, side by side where the app's button stood and in the order the windows were first seen (`seen`; Windows
+/// lists them by z-order, and they would trade places at every click). Each button keeps its app's pin, so the rest of the bar
+/// treats it as that app with one window; `icon` is asked for a window of an app that is not pinned.
+pub(crate) fn btns_of(apps: Vec<Btn>, split: bool, seen: &mut Vec<HWND>, icon: impl Fn(HWND) -> HICON) -> Vec<Btn> {
+    let all: Vec<HWND> = if split { apps.iter().flat_map(|b| b.wins.iter().copied()).collect() } else { Vec::new() };
+    seen.retain(|w| all.contains(w));
+    for w in all {
+        if !seen.contains(&w) {
+            seen.push(w);
+        }
+    }
+    let mut out = Vec::with_capacity(apps.len());
+    for (app, mut b) in apps.into_iter().enumerate() {
+        b.app = app;
+        if !split || b.wins.len() < 2 {
+            out.push(b);
+            continue;
+        }
+        b.wins.sort_by_key(|w| seen.iter().position(|s| s == w));
+        out.extend(b.wins.iter().map(|&w| Btn { pin: b.pin, wins: vec![w], icon: if b.pin.is_some() { b.icon } else { icon(w) }, app }));
+    }
+    out
 }
 
 thread_local! {
@@ -328,6 +360,53 @@ mod tests {
         assert_eq!(super::meta_ttl(1), 4000);
         assert_eq!(super::meta_ttl(2), 30_000);
         assert_eq!(super::meta_ttl(255), 30_000);
+    }
+
+    /// Start, Edge pinned with windows 3, 1, 2 (z-order), Files pinned and not running, Notepad unpinned with windows 8 and 7.
+    fn apps() -> Vec<crate::Btn> {
+        let b = |pin, wins: &[usize]| crate::Btn { pin, wins: wins.iter().map(|&w| w as crate::HWND).collect(), icon: 100 as crate::HICON, app: 0 };
+        vec![b(None, &[]), b(Some(0), &[3, 1, 2]), b(Some(1), &[]), b(None, &[8, 7])]
+    }
+
+    /// (app, pin, windows, icon) of each button.
+    fn told(btns: &[crate::Btn]) -> Vec<(usize, Option<usize>, Vec<usize>, usize)> {
+        btns.iter().map(|b| (b.app, b.pin, b.wins.iter().map(|&w| w as usize).collect(), b.icon as usize)).collect()
+    }
+
+    #[test]
+    fn the_windows_of_an_app_share_its_button_unless_they_are_never_combined() {
+        use super::btns_of;
+        let icon = |w: crate::HWND| (w as usize + 200) as crate::HICON;
+        let mut seen = Vec::new();
+        // combined: the apps as they came, each knowing which it is; nothing is remembered
+        assert_eq!(told(&btns_of(apps(), false, &mut seen, icon)), [(0, None, vec![], 100), (1, Some(0), vec![3, 1, 2], 100), (2, Some(1), vec![], 100), (3, None, vec![8, 7], 100)]);
+        assert!(seen.is_empty());
+        // never combined: a button for every window where the app's stood, with the app's pin (and its icon), or the window's own
+        // icon when the app is not pinned; Start and the pin that is not running are as they were
+        let split = btns_of(apps(), true, &mut seen, icon);
+        let want = [(0, None, vec![], 100), (1, Some(0), vec![3], 100), (1, Some(0), vec![1], 100), (1, Some(0), vec![2], 100), (2, Some(1), vec![], 100), (3, None, vec![8], 208), (3, None, vec![7], 207)];
+        assert_eq!(told(&split), want);
+        // a click changes the z-order (2 comes to the front), not the buttons' order; a new window (4) stands after its app's
+        let mut later = apps();
+        later[1].wins = [2usize, 4, 3, 1].iter().map(|&w| w as crate::HWND).collect();
+        later[3].wins.reverse();
+        let split = btns_of(later, true, &mut seen, icon);
+        assert_eq!(told(&split).iter().map(|b| b.2[..].to_vec()).collect::<Vec<_>>().concat(), [3, 1, 2, 4, 8, 7]);
+        // a window that closed is forgotten; a single window left is the app's plain button again
+        let mut fewer = apps();
+        fewer[1].wins.truncate(1);
+        assert_eq!(told(&btns_of(fewer, true, &mut seen, icon))[1], (1, Some(0), vec![3], 100));
+        assert!(!seen.contains(&(1 as crate::HWND)) && !seen.contains(&(4 as crate::HWND)));
+    }
+
+    #[test]
+    fn win_and_a_number_counts_apps_whether_their_windows_share_a_button_or_not() {
+        use super::btns_of;
+        let shown = |split| btns_of(apps(), split, &mut Vec::new(), |_| std::ptr::null_mut()).into_iter().skip(1).map(|b| (b.app, b.pin, b.wins)).collect::<Vec<_>>();
+        for split in [false, true] {
+            let at = |n| crate::nth_app(shown(split), n).map(|(pin, wins)| (pin, wins.len()));
+            assert_eq!([at(0), at(1), at(2), at(3)], [Some((Some(0), 3)), Some((Some(1), 0)), Some((None, 2)), None], "never combined: {split}");
+        }
     }
 
     fn pin(target: &str, args: &str, aumid: &str) -> crate::Pin {

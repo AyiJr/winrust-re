@@ -90,7 +90,7 @@ impl Tm {
                 (Page::History, 3) | (Page::History, 4) => {
                     c.text_fit(text, inner, num(), T1, Align::End);
                 }
-                (Page::Startup, 4) | (Page::Details, 6) => {
+                (Page::Startup, 4) | (Page::Details, 7) => {
                     c.text_fit(text, inner, F12.tabular(), T3, Align::Start);
                 }
                 (Page::Startup, 3) => {

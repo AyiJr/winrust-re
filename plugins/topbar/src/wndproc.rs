@@ -2,10 +2,10 @@
 //! Win+1..9 and Tile the windows (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
-/// Win+1..9: opens the n-th app button's pin, or brings its window up (a second press on the only window minimizes it,
-/// with several windows each press moves on to the next one).
+/// Win+1..9: opens the n-th app's pin, or brings its window up (a second press on the only window minimizes it,
+/// with several windows each press moves on to the next one, whether they share a button or have one each).
 unsafe fn win_num(n: usize) {
-    let Some((pin, wins, _)) = btn_at(n as i32 + 1) else { return };
+    let Some((pin, wins)) = app_at(n) else { return };
     if wins.is_empty() {
         if let Some(l) = pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| x.lnk.clone()))) {
             open(&l);
@@ -68,10 +68,13 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
             if slot == 0 {
                 if left {
                     tray_toggle();
+                } else if !mid {
+                    tray_list(); // right click: which icons stand on the bar
                 }
             } else if moves_icon(mid, left, GetAsyncKeyState(VK_CONTROL as i32) < 0) {
                 if let Some(k) = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| x.key.clone()))) {
                     toggle_shown(&k); // back into the flyout
+                    ui::panel::refresh(); // which has it at once when it is open
                 }
             } else {
                 let ti = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| (x.hwnd, x.uid, x.cb, x.ver))));
@@ -458,7 +461,8 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // held, not clicked yet: it is a click when it comes up without a drag
                 let mid = bar.ui.borrow().as_ref().and_then(|u| u.layout().center_of(h)).map_or(if vert() { py } else { px }, |(cx, cy)| bar.dp(if vert() { cy } else { cx }));
                 let grip = if vert() { py } else { px } - mid;
-                BUTTON_DRAG.set(Some(ButtonDrag { pin, start: (px, py), moved: false, hwnd, at: (px, py), grip }));
+                let win = btn_at(h).and_then(|b| b.1.first().copied()).unwrap_or(null_mut());
+                BUTTON_DRAG.set(Some(ButtonDrag { pin, win, start: (px, py), moved: false, hwnd, at: (px, py), grip }));
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, null(), 0);
                 return 0;

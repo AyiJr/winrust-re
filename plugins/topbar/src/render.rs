@@ -11,7 +11,8 @@
 //! `cpu=<percent>` and `ram=<percent>` show the load capsule's segments (the mockup's made-up minute that ends there; 85 and
 //! more is high load), `graph` draws them as bars, `hover=cpu|ram` lights one. `second tray2=<n>` is a lighter bar with `n` (0..4)
 //! of the other monitors' tray icons and its arrow, `blink=<i>` has icon `i` (0..) blinking and `t=<ms>` says how far into its
-//! second the flicker is (`open=tray` lights the arrow).
+//! second the flicker is (`open=tray` lights the arrow). `nocombine` gives every window a button of its own (the setting "never
+//! combine"): the demo's two windows of the file manager and three of Edge stand side by side.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -181,6 +182,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let mut desk = None::<usize>; // `desk=<n>`: the buttons of the demo's desktop n
     let (mut cpu, mut ram, mut graph) = (None::<u8>, None::<u8>, false); // the load capsule's segments
     let (mut tray2, mut blink, mut t_blink) = (None::<usize>, None::<usize>, 0u64); // a lighter bar's tray icons
+    let mut nocombine = false; // `nocombine`: every window has a button of its own
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
@@ -223,6 +225,7 @@ pub(crate) unsafe fn render(args: &[String]) {
                 "second" => second = true,
                 "same" => same = true,
                 "battery" => battery = true,
+                "nocombine" => nocombine = true,
                 "0" | "1" | "2" => size = a.parse().unwrap_or(1),
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
@@ -236,11 +239,19 @@ pub(crate) unsafe fn render(args: &[String]) {
         let ic = if std::path::Path::new(path).exists() { item_icon(path, bar_icon_px()) } else { null_mut() };
         wicon(ic)
     };
-    let apps: Vec<barui::AppView> = (0..n_apps)
-        .map(|i| {
-            let (_, color, wins, exe) = APPS[i % APPS.len()];
-            let wins = desk.map_or(wins, |d| crate::desks_demo::windows_of(i, d));
-            barui::AppView { icon: icon(exe), wins, active: i == 1 && wins > 0, flash: false, color: ui::gfx::Rgba::hex(color) }
+    // the demo's apps as the bar's own buttons (each pinned, with made-up windows; the second app's first window is in front),
+    // through the function that decides the live bar's: with `nocombine` every window has its own
+    let win = |i: usize, k: usize| (i * 16 + k + 1) as HWND;
+    let pinned = (0..n_apps).map(|i| {
+        let wins = desk.map_or(APPS[i % APPS.len()].2, |d| crate::desks_demo::windows_of(i, d));
+        Btn { pin: Some(i), wins: (0..wins).map(|k| win(i, k)).collect(), icon: null_mut(), app: 0 }
+    });
+    let apps: Vec<barui::AppView> = btns_of(pinned.collect(), nocombine, &mut Vec::new(), |_| null_mut())
+        .iter()
+        .map(|b| {
+            let i = b.pin.unwrap_or(0);
+            let (_, color, _, exe) = APPS[i % APPS.len()];
+            barui::AppView { icon: icon(exe), wins: b.wins.len(), active: b.wins.contains(&win(1, 0)), flash: false, color: ui::gfx::Rgba::hex(color) }
         })
         .collect();
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();
@@ -380,10 +391,11 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// menu-app|menu-app-pinned|menu-hit|menu-hit-pinned|menu-folder|menu-tab|recent|recent-img|norecent|kb|many|notabs|toast>`, `q` what is typed, `desks` how many desktops;
 /// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
 /// files are the machine's. `jumplist` and `preview` belong to app button `at`
-/// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
+/// (`wins` windows, `recent` files in the jump list, `nokill` with "End process" switched off), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
 /// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
 /// `load` is the card over a segment of the load capsule: `kind=cpu|ram`, `state=hot` (high load), `size=<0|1|2>`, `graph`.
-/// `tray2` is a lighter bar's menu of tray icons: `state=three|none|limit|closed` (the mockup's states). With
+/// `tray2` is a lighter bar's menu of tray icons: `state=three|none|limit|closed` (the mockup's states); `traylist` is the main
+/// bar's list of them (right click on the arrow) with `n` programs, the first three kept on the bar. With
 /// `own`, `taskview` and `start` show the bar's own demo desktops instead (`desks_demo`; `taskview own drag=<card>,<tile>`
 /// carries a window card onto a tile, `hover=2001` shows a tile's cross, `menu=<n>` desktop n's menu of pictures, in both).
 pub(crate) unsafe fn render_panel(args: &[String]) {
@@ -472,6 +484,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "hide" => hide = true,
                 "alignl" => alignl = true,
                 "recent" => recent = true,
+                "nokill" => {} // `jumplist nokill`: "End process" is switched off; read where the jump list is made
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
                 s => style = Style::parse(s),
@@ -798,7 +811,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let room = if side == Side::Bottom { p.rest.1 as f32 / scale } else { screen_h } - 24.0;
             Box::new(ui::tray_pick::TrayPick::new(demo_pick_rows, |_| {}, || {}, room))
         } else if what == "jumplist" {
-            demo_jump(side, n_wins, recent, &icon, at)
+            demo_jump(side, n_wins, recent, !args.iter().any(|a| a == "nokill"), &icon, at)
         } else if what == "preview" {
             demo_preview(n_wins, &icon, at)
         } else if what == "taskview" && args.iter().any(|a| a == "own") {
@@ -831,6 +844,13 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             // `hover=<row>` lights a row of the list; the state's own submenu opens beside its row
             panel.show(d.more, hover.map(|h: i32| h as usize).or(d.foc), d.sub);
             Box::new(panel)
+        } else if what == "traylist" {
+            // the tray arrow's list (right click): `n` made-up programs, the first three kept on the bar
+            let names = ["Windows Security - No actions needed", "OneDrive - Up to date", "Telegram", "Discord", "Mistgate VPN: disconnected, click to connect to the fastest server", "Spotify", "NVIDIA Settings", "WinRust updater"];
+            let label = |i: usize| if i < 8 { names[i].to_string() } else { format!("{} ({})", names[i % 8], i / 8 + 1) };
+            let items = (0..n_icons).map(|i| ui::menu::Item::new("", label(i)).pic(icon(PICK_EXES[i % 8])).check(i < 3)).collect();
+            let room = if side == Side::Bottom { p.rest.1 as f32 / scale - 20.0 } else { screen_h - 24.0 };
+            Box::new(ui::menu::MenuPanel::titled(Some(menus::tray_list_title().to_string()), items, 288.0, room, side, |_| {}))
         } else if what == "menu" {
             demo_menu(kind, side, (sh as f32 / scale) - 130.0, side == Side::Right)
         } else if let Some(which) = what.strip_prefix("remove-") {

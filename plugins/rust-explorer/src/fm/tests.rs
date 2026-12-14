@@ -14,7 +14,7 @@ use super::{
     backend::{Backend, BinDone, BinItem, BinOp, Clock, Do, Facts, Flag, Found, JobView, Opts, Places},
     bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE, sort_bin},
     demo::{Fake, build},
-    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_RELOAD, MSG_TAB_HOP, MSG_TICK},
+    live::{MSG_BIN_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_PLACES, MSG_RELOAD, MSG_TAB_HOP, MSG_TICK},
     model::*,
     ops::*,
     text,
@@ -243,9 +243,9 @@ fn delete_cut_copy_paste_go_to_the_machine_as_the_shell_would_get_them() {
 }
 
 #[test]
-fn ctrl_n_makes_a_folder_and_opens_its_name_for_editing() {
+fn ctrl_shift_n_makes_a_folder_and_opens_its_name_for_editing() {
     let mut t = T::new("folder");
-    assert!(t.ctrl(N));
+    assert!(t.key(N, true, true, false));
     assert_eq!(t.calls(), ["new_entry New folder"]);
     let r = t.fm.ren.as_ref().expect("the name is open for editing");
     assert_eq!(r.name, "New folder");
@@ -297,6 +297,13 @@ fn tabs_open_close_and_cycle_like_the_old_window() {
     assert!(t.ctrl(T_));
     assert_eq!((t.fm.tabs.len(), t.fm.active), (3, 2), "a new tab on the same folder, and it is the one shown");
     assert_eq!(t.fm.tabs[2], PathBuf::from(r"C:\"));
+    // Ctrl+N is the same new tab, and makes no folder
+    t.fake.take_calls();
+    assert!(t.ctrl(N));
+    assert_eq!((t.fm.tabs.len(), t.fm.active), (4, 3));
+    assert!(t.calls().is_empty() && t.fm.ren.is_none(), "no folder was made");
+    t.ctrl(W);
+    assert_eq!((t.fm.tabs.len(), t.fm.active), (3, 2));
     // Ctrl+Tab goes round
     t.ctrl(VK_TAB);
     assert_eq!(t.fm.active, 0);
@@ -1287,6 +1294,26 @@ fn window_place_parses_and_rejects_junk() {
     assert!(super::parse_place("max 0 0 800").is_none());
     assert!(super::parse_place("big 0 0 800 600").is_none());
     assert!(super::parse_place("").is_none());
+}
+
+#[test]
+fn map_network_drive_in_the_sidebar_asks_for_windows_dialog_and_goes_nowhere() {
+    let mut t = T::new("folder");
+    t.fake.take_calls();
+    t.click(ID_MAPDRIVE, Button::Left);
+    assert_eq!(t.calls(), ["MapDrive"]);
+    assert_eq!((t.dir().as_str(), t.fm.tabs.len()), (r"C:\", 2), "it is no place: the folder and the tabs stay");
+    // the other buttons do nothing with it (no menu, no tab)
+    t.click(ID_MAPDRIVE, Button::Middle);
+    t.click(ID_MAPDRIVE, Button::Right);
+    assert!(t.calls().is_empty() && t.menu.is_none() && t.fm.tabs.len() == 2);
+    // the dialog closed: the drives are listed again, with the one it connected
+    let before = t.fm.places.drives.len();
+    t.fm.places.drives.pop();
+    t.message(MSG_PLACES);
+    assert_eq!(t.fm.places.drives.len(), before);
+    // its id is clear of the drives' eject buttons and of the bin
+    assert!(ID_EJECT + 40 <= ID_MAPDRIVE && ID_MAPDRIVE < ID_BIN);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

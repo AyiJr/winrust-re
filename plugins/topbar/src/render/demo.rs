@@ -307,7 +307,7 @@ pub(crate) fn demo_icon(icon: &dyn Fn(&str) -> Hi, i: usize) -> Hi {
     if ic.0.is_null() { icon(r"C:\Windows\System32\notepad.exe") } else { ic }
 }
 
-pub(crate) fn demo_jump(side: Side, n_wins: usize, recent: bool, icon: &dyn Fn(&str) -> Hi, at: i32) -> Box<dyn ui::panel::Content> {
+pub(crate) fn demo_jump(side: Side, n_wins: usize, recent: bool, kill: bool, icon: &dyn Fn(&str) -> Hi, at: i32) -> Box<dyn ui::panel::Content> {
     use ui::jump::{Act, Data, JumpPanel, Recent, Win};
     let titles = ["Lemxy/WinRust \u{b7} GitHub", "heydamir/unslop \u{b7} GitHub", "New Tab"];
     let wins: Vec<Win> = (0..n_wins.min(3)).map(|i| Win { hwnd: i as isize + 1, title: titles[i].into(), active: i == 0 }).collect();
@@ -336,7 +336,7 @@ pub(crate) fn demo_jump(side: Side, n_wins: usize, recent: bool, icon: &dyn Fn(&
         recent,
         acts,
         close: running.then(|| if n_wins > 1 { "Close all windows".to_string() } else { "Close window".to_string() }),
-        kill: running.then(|| "End process".to_string()),
+        kill: (running && kill).then(|| "End process".to_string()),
     };
     Box::new(JumpPanel::new(d, side, |_| {}))
 }

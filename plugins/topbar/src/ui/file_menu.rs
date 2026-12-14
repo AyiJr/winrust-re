@@ -227,6 +227,17 @@ pub fn reveal(scroll: f32, y: f32, h: f32, view_h: f32) -> f32 {
     }
 }
 
+/// The scroll bar of a list `content_h` high that shows in `view`, scrolled by `scroll`: 3 px at the view's right edge. Nothing
+/// for a list that fits. The bar's plain menus scroll with it too.
+pub fn scrollbar(c: &mut Canvas<'_>, view: Rect, scroll: f32, content_h: f32) {
+    if content_h <= view.h + 0.5 {
+        return;
+    }
+    let th = (view.h * view.h / content_h).max(24.0);
+    let y = view.y + (view.h - th) * (scroll / (content_h - view.h)).clamp(0.0, 1.0);
+    c.fill(Rect::new(view.x + view.w - 4.0, y, 3.0, th), 1.5, Rgba::white(0.18));
+}
+
 /// The next item of `rows` after `from` going `down` or up, round the ends; from nothing: the first going down, the last going up.
 #[must_use]
 pub fn step(rows: &[Row], from: Option<usize>, down: bool) -> Option<usize> {

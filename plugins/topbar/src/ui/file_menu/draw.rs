@@ -139,11 +139,6 @@ impl FileMenu {
     }
 
     pub(super) fn scrollbar(&self, c: &mut Canvas<'_>, view: Rect, scroll: f32, content_h: f32) {
-        if content_h <= view.h + 0.5 {
-            return;
-        }
-        let th = (view.h * view.h / content_h).max(24.0);
-        let y = view.y + (view.h - th) * (scroll / (content_h - view.h)).clamp(0.0, 1.0);
-        c.fill(Rect::new(view.x + view.w - 4.0, y, 3.0, th), 1.5, Rgba::white(0.18));
+        scrollbar(c, view, scroll, content_h);
     }
 }

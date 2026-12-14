@@ -256,6 +256,7 @@ pub fn data() -> Data {
                 cpu: a.cpu * w,
                 avg: a.cpu * w,
                 mem: (f64::from(a.mem_mb) * 1_048_576.0 * f64::from(w)) as u64,
+                commit: (f64::from(a.mem_mb) * 1_048_576.0 * f64::from(w) * 1.25) as u64, // made up: a quarter over what is in memory
                 disk: f64::from(a.disk) * 1_048_576.0 * f64::from(w),
                 net: 0.0,
                 gpu: if i == 0 { a.gpu } else { 0.0 },
@@ -384,6 +385,7 @@ pub fn add_webview(d: &mut Data) {
             cpu,
             avg: cpu,
             mem: (mem_mb * 1_048_576.0) as u64,
+            commit: (mem_mb * 1_048_576.0 * 1.25) as u64,
             disk: disk_mb * 1_048_576.0,
             net: 0.0,
             gpu,
@@ -619,6 +621,7 @@ pub fn big(n: usize) -> (Tm, Arc<Fake>) {
             cpu: (i % 7) as f32 * 0.1,
             avg: 0.0,
             mem: ((i % 97) as u64 + 1) * 3 * 1_048_576,
+            commit: ((i % 97) as u64 + 1) * 4 * 1_048_576,
             disk: 0.0,
             net: 0.0,
             gpu: 0.0,

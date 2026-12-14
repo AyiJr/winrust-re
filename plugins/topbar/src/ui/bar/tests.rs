@@ -578,3 +578,51 @@ fn optional_buttons_follow_visibility_and_keep_overflow_safe() {
         }
     }
 }
+
+/// "Never combine": the bar's buttons are the windows'. Each is an app button like any other, so several windows of two apps
+/// stand side by side in place, and more windows than the bar has room for shrink and then leave off the last, as too many apps do:
+/// on every side, in every style, on the whole bar and on another monitor's lighter one.
+#[test]
+fn a_button_for_every_window_is_laid_out_like_any_app_button_and_too_many_give_way() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: COM for WIC on the test thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
+    let mut g = Gfx::new(1.0).expect("direct2d");
+    // Start, a pin with three windows, a pin that is not running, a pin with two windows, then `more` apps of four windows each
+    let buttons = |more: usize, split: bool| -> Vec<AppView> {
+        let b = |pin, n: usize, at: usize| crate::Btn { pin, wins: (0..n).map(|k| (at + k + 1) as _).collect(), icon: std::ptr::null_mut(), app: 0 };
+        let mut apps = vec![b(None, 0, 0), b(Some(0), 3, 0), b(Some(1), 0, 0), b(Some(2), 2, 10)];
+        apps.extend((0..more).map(|i| b(Some(3 + i), 4, 100 + 10 * i)));
+        let btns = crate::btns_of(apps, split, &mut Vec::new(), |_| std::ptr::null_mut());
+        btns.iter().skip(1).map(|b| AppView { wins: b.wins.len(), ..view(1).apps.remove(0) }).collect()
+    };
+    assert_eq!(buttons(0, false).iter().map(|a| a.wins).collect::<Vec<_>>(), [3, 0, 2]);
+    assert_eq!(buttons(0, true).iter().map(|a| a.wins).collect::<Vec<_>>(), [1, 1, 1, 0, 1, 1], "one window a button; the idle pin stays");
+    for style in style::ALL {
+        for side in [Side::Bottom, Side::Left, Side::Right] {
+            for full in [true, false] {
+                let sh = shape(style, side, 1);
+                let along = if sh.vert { 900.0 } else { 1440.0 };
+                let lay_of = |g: &mut Gfx, apps: Vec<AppView>| layout(g, &View { style, side, full, apps, ..view(0) }, &sh, sh.thick, (!sh.dock).then_some(along), 0.0);
+                // (start, length) of the app buttons along the bar, in order
+                let spans = |l: &Layout| l.items.iter().filter(|i| i.kind == Kind::App).map(|i| if sh.vert { (i.rect.y, i.rect.h) } else { (i.rect.x, i.rect.w) }).collect::<Vec<_>>();
+                let at = format!("{style:?} {side:?} full: {full}");
+                let few = lay_of(&mut g, buttons(0, true));
+                let s = spans(&few);
+                assert_eq!(s.len(), 6, "{at}");
+                assert!(s.iter().all(|x| x.1 == s[0].1) && s[0].1 >= 38.0, "all of one full size: {at} {s:?}");
+                assert_eq!((1..=6).map(|k| few.hit(few.rect_of(k).unwrap().cx(), few.rect_of(k).unwrap().cy())).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6], "{at}");
+                // 5 + 4 * 30 windows: no bar has room for them
+                let many = lay_of(&mut g, buttons(30, true));
+                let s = spans(&many);
+                assert!(!s.is_empty() && s.len() < 126, "the last are left off: {at} {}", s.len());
+                assert!(s.iter().all(|x| x.1 >= 20.0), "none thinner than a button can be: {at} {s:?}");
+                assert!(s.windows(2).all(|w| w[1].0 >= w[0].0 + w[0].1), "none over another: {at} {s:?}");
+                let clock = many.rect_of(CLOCK).map(|r| if sh.vert { r.y } else { r.x }).expect("the clock");
+                let end = s.last().map_or(0.0, |x| x.0 + x.1);
+                assert!(end <= clock, "clear of the right group: {at} {end} {clock}");
+                assert!(if sh.vert { many.bar.h } else { many.bar.w } <= along, "the bar stays on its screen: {at} {:?}", many.bar);
+            }
+        }
+    }
+}
