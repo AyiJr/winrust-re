@@ -361,6 +361,41 @@ pub(crate) fn toggle_shown(key: &str) {
     SHOWN.set(Some(cur));
 }
 
+/// What a list says of a tray icon: its own hint (the first line that says something), else `name`.
+pub(crate) fn icon_label(tip: &str, name: &str) -> String {
+    tip.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(name).to_string()
+}
+
+/// Right click on the arrow: every program with a tray icon as a row, a check mark on those kept on the bar; a click on a row
+/// moves the program's icons between the bar and the panel, as a middle click on the icon does (#402, #477).
+pub(crate) unsafe fn tray_list() {
+    use ui::menu::Item;
+    let Some(a) = anchor(TAPP) else { return };
+    let shown = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
+    let (mut keys, mut items): (Vec<String>, Vec<Item>) = (Vec::new(), Vec::new());
+    TAPPS.with_borrow(|t| {
+        // a program's icons are one choice (they move together), as on the other monitors' list
+        for x in t.iter().filter(|x| !x.hidden) {
+            if keys.contains(&x.key) {
+                continue;
+            }
+            let name = if x.exe.is_empty() { x.key.clone() } else { notify::app_name(&x.exe) };
+            items.push(Item::new("", icon_label(&x.tip, &name)).pic(wicon(x.icon)).check(shown.contains(&x.key)));
+            keys.push(x.key.clone());
+        }
+    });
+    if items.is_empty() {
+        return;
+    }
+    menus::tray_menu(items, a, move |i| {
+        if let Some(k) = keys.get(i) {
+            toggle_shown(k);
+            // SAFETY: invalidating our own bar windows.
+            unsafe { bars::invalidate_all() };
+        }
+    });
+}
+
 // ---------- the tray on the other monitors: the chosen icons beside an arrow on every lighter bar ----------
 
 thread_local! {
@@ -447,7 +482,7 @@ fn tray2_rows() -> Vec<ui::tray_pick::Row> {
                 continue;
             }
             let name = if x.exe.is_empty() { x.key.clone() } else { notify::app_name(&x.exe) };
-            let sub = x.tip.lines().next().filter(|l| !l.trim().is_empty()).map_or_else(|| x.key.clone(), str::to_string);
+            let sub = icon_label(&x.tip, &x.key);
             rows.push(Row { key: x.key.clone(), name, sub, icon: wicon(x.icon), on: on(&x.key), away: false });
         }
     });
@@ -563,6 +598,14 @@ mod tests {
         assert!(moves_icon(false, true, true), "a touchpad has no middle button");
         assert!(!moves_icon(false, true, false), "a plain left click goes to the program");
         assert!(!moves_icon(false, false, true), "Ctrl and right click is the program's menu");
+    }
+
+    #[test]
+    fn a_row_of_the_arrows_list_says_the_icons_hint_or_the_programs_name() {
+        assert_eq!(icon_label("Telegram\r\n2 unread chats", "telegram.exe"), "Telegram", "the first line");
+        assert_eq!(icon_label("\n  Volume: 40%  \n", "x"), "Volume: 40%", "the first line that says something, trimmed");
+        assert_eq!(icon_label("", "Discord"), "Discord");
+        assert_eq!(icon_label(" \r\n\t", "discord.exe"), "discord.exe", "a hint of blanks is no hint");
     }
 
     #[test]
