@@ -197,6 +197,20 @@ Wi-Fi、蓝牙、夜间模式、声音、正在播放的媒体和电池，在任
 <tr>
 <td width="50%" valign="middle">
 
+### 视频播放器
+
+基于 Windows 自带解码器的小巧播放器：拖动进度时的预览、字幕、倍速、以文件夹为播放队列、迷你播放器。HEVC 和 AV1 需要 Store 中的扩展；可选的 mpv 引擎在计划中。
+
+[源码 →](plugins/videoview)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/video-light.webp"><img src="docs/screenshots/video.webp" width="100%" alt="暂停中的视频播放器：带字幕的极光画面，下方是按章节分段的进度条和按钮，右侧是文件夹中五个视频的播放队列"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### 可以撤销的安装程序
 
 打开你想要的程序，每个都有实时预览，支持五种语言。Remove all 会让 Windows 恢复原样，所有保存的值都会还原。
@@ -228,7 +242,7 @@ Wi-Fi、蓝牙、夜间模式、声音、正在播放的媒体和电池，在任
 
 1. 从[最新版本](https://github.com/limeflash/winrust-re/releases/latest)下载 `WinRust.exe`（Windows 10 或 11，x64），或[自行构建](#构建)。
 2. 以管理员身份运行。SmartScreen 会提示 exe 未签名：**更多信息 → 仍要运行**。
-3. 窗口打开时已开启推荐的程序：任务栏、搜索、任务管理器、设置、终端、WinRust Disk 和照片查看器，资源管理器保持不变。想让 rust-explorer 成为外壳就打开它，关掉不需要的，然后按 **Install**。组件按正确顺序安装；某个失败不会影响其他组件，最后一页列出每个组件的结果。
+3. 窗口打开时已开启推荐的程序：任务栏、搜索、任务管理器、设置、终端、WinRust Disk、照片查看器和视频播放器，资源管理器保持不变。想让 rust-explorer 成为外壳就打开它，关掉不需要的，然后按 **Install**。组件按正确顺序安装；某个失败不会影响其他组件，最后一页列出每个组件的结果。
 
 如果 UAC 要求输入其他管理员的密码，你的个人设置仍会写给当前登录的用户；如果安装程序无法确定是谁，它会在改动任何内容之前停止。
 
@@ -244,7 +258,7 @@ Wi-Fi、蓝牙、夜间模式、声音、正在播放的媒体和电池，在任
 | rtaskmgr | `taskmgr.exe` 被重定向到它（系统文件不变）；安装 rs-du；加速页面的开关需主动开启，卸载时撤销 |
 | topbar | 隐藏系统任务栏；安装 reshell、rs-du 和可选的 PowerShell 配置文件片段（`zoxide`、`rg`、`eza`、`bat`，缺少时不起作用） |
 | rust-explorer | 文件夹在它里面打开；资源管理器不再是外壳（任务栏出错时会恢复）；全新安装时，在能备份原值的前提下调整 InventorySvc、DoSvc 和 svchost 拆分阈值。需要 topbar |
-| 设置、终端、Disk、照片查看器 | 只有自己的文件和一个开始菜单快捷方式，照片查看器另有一个"打开方式"条目 |
+| 设置、终端、Disk、照片查看器、视频播放器 | 只有自己的文件和一个开始菜单快捷方式，照片查看器和视频播放器各有一个"打开方式"条目 |
 | debloat（命令行） | 服务和策略；旧值会保存，卸载时恢复 |
 | purge（命令行） | **不可撤销。** 为所有用户并从系统映像中删除预装应用；单独运行 `purge.exe` 只会列出 |
 
@@ -277,6 +291,7 @@ flowchart LR
     search["rust-search"]
     disk["WinRust Disk"]
     photos["照片查看器"]
+    video["视频播放器"]
   end
   ui[("winrust-ui<br/>Direct2D · DirectComposition · 控件")]
   installer -- "安装并保存原始值" --> shell
@@ -311,7 +326,7 @@ src/          安装程序（plugin-launcher.exe，发布为 WinRust.exe）：PL
 common/       winrust-common：语言（t!/tf!）、样式与配色、注册表、进程、MFT 读取
 ui/           winrust-ui：窗口宿主、Direct2D/DirectComposition 渲染器、控件、--render/--selftest/--bench
 plugins/      每个程序一个 crate：topbar、rust-explorer、rs-shell、rust-settings、rtaskmgr-win32、winrust-disk、photoview、
-              rust-term、rust-search（独立 workspace）、rs-du、debloat、purge
+              videoview、rust-term、rust-search（独立 workspace）、rs-du、debloat、purge
 ReShell/      reshell：桌面快捷键和任务栏看门狗
 scripts/      构建、更新单个插件、发布、README 图片
 ```

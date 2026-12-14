@@ -197,6 +197,20 @@ Win+Shift+S で領域・ウィンドウ・画面全体を切り取り、Win+Shif
 <tr>
 <td width="50%" valign="middle">
 
+### ビデオ プレーヤー
+
+Windows 自身のコーデックで動く小さなプレーヤー: シーク時のプレビュー、字幕、再生速度、フォルダーからのキュー、ミニ プレーヤー。HEVC と AV1 には Store の拡張機能が必要です。オプションの mpv エンジンを予定しています。
+
+[ソース →](plugins/videoview)
+
+</td>
+<td width="50%">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/video-light.webp"><img src="docs/screenshots/video.webp" width="100%" alt="一時停止中のビデオ プレーヤー。字幕付きのオーロラの映像、下にチャプター付きのシーク バーとボタン、右にフォルダーの 5 本の動画のキュー"></picture>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### 元に戻せるインストーラー
 
 使いたいプログラムをオンにするだけ。それぞれのライブ プレビュー付きで、5 つの言語から選べます。Remove all で Windows は元どおり、保存した値もすべて戻ります。
@@ -228,7 +242,7 @@ Win+Shift+S で領域・ウィンドウ・画面全体を切り取り、Win+Shif
 
 1. [最新リリース](https://github.com/limeflash/winrust-re/releases/latest)から `WinRust.exe` をダウンロード（Windows 10 または 11、x64）するか、[自分でビルド](#ビルド)します。
 2. 管理者として実行します。署名のない exe なので SmartScreen が警告します: **詳細情報 → 実行**。
-3. ウィンドウは推奨プログラムがオンの状態で開きます: バー、検索、タスク マネージャー、設定、ターミナル、WinRust Disk、フォト ビューアー。エクスプローラーはそのまま残ります。rust-explorer をシェルにしたいならオンに、要らないものはオフにして **Install** を押します。コンポーネントは正しい順に入り、1 つが失敗してもほかは止まらず、最後のページにそれぞれの結果が並びます。
+3. ウィンドウは推奨プログラムがオンの状態で開きます: バー、検索、タスク マネージャー、設定、ターミナル、WinRust Disk、フォト ビューアー、ビデオ プレーヤー。エクスプローラーはそのまま残ります。rust-explorer をシェルにしたいならオンに、要らないものはオフにして **Install** を押します。コンポーネントは正しい順に入り、1 つが失敗してもほかは止まらず、最後のページにそれぞれの結果が並びます。
 
 UAC が別の管理者のパスワードを求めても、ユーザーごとの設定はサインイン中のユーザーに入ります。それが誰か判断できないときは、何も変えずに止まります。
 
@@ -244,7 +258,7 @@ UAC が別の管理者のパスワードを求めても、ユーザーごとの�
 | rtaskmgr | `taskmgr.exe` をこれにリダイレクト（システム ファイルはそのまま）。rs-du を入れる。スピード ページのスイッチはオプトインで、アンインストールで戻る |
 | topbar | 標準のタスク バーを隠す。reshell、rs-du、任意の PowerShell プロファイル ブロック（`zoxide`、`rg`、`eza`、`bat`、なければ何もしない）を入れる |
 | rust-explorer | フォルダーがこれで開く。エクスプローラーはシェルでなくなる（バーが失敗すれば戻る）。新規インストールでは、値をバックアップできる場合に InventorySvc、DoSvc と svchost の分割しきい値を調整。topbar が必要 |
-| 設定、ターミナル、Disk、フォト ビューアー | 自分のファイルとスタートのショートカットだけ。ビューアーは「プログラムから開く」にも登録 |
+| 設定、ターミナル、Disk、フォト ビューアー、ビデオ プレーヤー | 自分のファイルとスタートのショートカットだけ。ビューアーとプレーヤーは「プログラムから開く」にも登録 |
 | debloat（コマンド ライン） | サービスとポリシー。元の値を保存し、アンインストールで戻す |
 | purge（コマンド ライン） | **元に戻せません。** 同梱アプリを全ユーザーとイメージから削除。`purge.exe` だけなら一覧を表示するのみ |
 
@@ -277,6 +291,7 @@ flowchart LR
     search["rust-search"]
     disk["WinRust Disk"]
     photos["フォト ビューアー"]
+    video["ビデオ プレーヤー"]
   end
   ui[("winrust-ui<br/>Direct2D · DirectComposition · ウィジェット")]
   installer -- "インストールし、元の値を保存" --> shell
@@ -311,7 +326,7 @@ src/          インストーラー（plugin-launcher.exe、リリースでは W
 common/       winrust-common: 言語（t!/tf!）、スタイルとパレット、レジストリ、プロセス、MFT リーダー
 ui/           winrust-ui: ウィンドウ ホスト、Direct2D/DirectComposition レンダラー、ウィジェット、--render/--selftest/--bench
 plugins/      プログラムごとのクレート: topbar、rust-explorer、rs-shell、rust-settings、rtaskmgr-win32、winrust-disk、photoview、
-              rust-term、rust-search（独自のワークスペース）、rs-du、debloat、purge
+              videoview、rust-term、rust-search（独自のワークスペース）、rs-du、debloat、purge
 ReShell/      reshell: デスクトップのホットキーとバーの監視
 scripts/      ビルド、プラグイン 1 つの更新、リリース、README の画像
 ```

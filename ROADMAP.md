@@ -69,6 +69,7 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 - **rs-du**: disk cleaner (MFT analysis, caches, `target`/`node_modules`, recycle bin, 30-day quarantine), started from the bar menu. *tests*
 - **winrust-disk** (was wiztree): disk-usage treemap from the MFT. *tests (layout only); not run on a live disk*
 - **photoview**: WIC photo viewer, EXIF rotation, "Open with" entry. *ran; EXIF orientations 5 and 7 not checked*
+- **videoview**: a small video player on Media Foundation (Windows' own codecs): seek previews, SRT and ASS subtitles, speed, a queue from the folder, a mini player, "Open with" entry; HEVC and AV1 need the Store extensions. *tests, self-test, every state rendered; real files (HEVC, HDR, embedded subtitles, network) not checked*
 - **debloat**: services and policies (telemetry, Copilot, Recall, ads, Edge background), old values in `%ProgramData%\winrust-debloat\undo.txt`, `--undo`. *dry run ran; `--apply`/`--undo` not run*
 - **purge**: removes the bundled Store apps (installed and provisioned) and the telemetry scheduled tasks like Tiny11 does; OneDrive and Edge only with `--onedrive` / `--edge`. IRREVERSIBLE, a log in `%ProgramData%\winrust-purge
 emoved.txt`. `purge.exe` lists, `--ask` asks for YES (the bar's right-click menu), `--apply` removes. Protected names (Store, Settings, Start, runtimes) are tested. *tests, dry run ran; `--apply` not run*
@@ -95,6 +96,7 @@ emoved.txt`. `purge.exe` lists, `--ask` asks for YES (the bar's right-click menu
 0. **topbar: pins keep their arguments** (#79): pinning a running app drops its arguments, so browser profiles collapse into one pin; and a choice of window when an app has several. A pull request is welcome.
 0. **topbar: Snap Assist** (#78): a bigger drop zone, a drag preview and the Windows 11 suggestions step for window snapping. A pull request is welcome.
 0. **rust-explorer: Network and a scrollbar** (#75): a Network entry (shares, computers) and a scrollbar for long Quick access lists.
+0. **videoview: an mpv engine** (optional): a second engine on libmpv, downloaded only by those who choose it, for what Windows' codecs do not play (MKV with ASS, HEVC without the Store extension). Not started; the player already talks to its engine through one trait.
 1. **Test on a clean Windows 11 VM**: install, uninstall, rollback, reboot, for each plugin. Nothing has been checked on another machine yet.
 2. **One undo journal for every plugin**: each change (registry value, service, file) written as "before → after" before it is made; uninstall and rollback replay it backwards. Replaces the hand-written uninstall of each plugin. Needs step 1 first, and a migration for installs made by the current version.
 3. **Registry through the Win32 API** (`RegGetValueW`/`RegSetValueExW`) instead of running `reg.exe` and parsing its output.

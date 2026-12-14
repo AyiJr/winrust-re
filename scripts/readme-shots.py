@@ -48,6 +48,8 @@ RENDERS = [
     ("tm-speed", "rtaskmgr-win32.exe", ["state=speed"], "--render"),
     ("disk-drive-map", "winrust-disk.exe", ["state=drive-map"], "--render"),
     ("photo-landscape", "photoview.exe", ["state=landscape"], "--render"),
+    # paused on a subtitle, the folder's queue open at the side
+    ("video-queue", "videoview.exe", ["state=queue"], "--render"),
     ("installer-choose", r"examples\installer-ui.exe", ["state=choose"], "--render"),
 ]
 
@@ -60,6 +62,7 @@ WINDOWS = {
     "taskmgr-speed": "tm-speed",
     "disk": "disk-drive-map",
     "photos": "photo-landscape",
+    "video": "video-queue",
     "installer": "installer-choose",
 }
 
