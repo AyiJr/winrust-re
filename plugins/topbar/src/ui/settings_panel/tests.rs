@@ -69,7 +69,7 @@ fn every_setting_of_the_old_pages_is_on_a_page() {
     assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).collect::<Vec<_>>());
     assert_eq!(on(Page::Widgets)[..2], [BEHAVIOR + 8, BEHAVIOR + 9]); // processor, memory; then the graph and the other monitors' tray
     assert_eq!((on(Page::Widgets).len(), on(Page::Widgets)[3]), (4, BEHAVIOR + 11));
-    assert_eq!(on(Page::Windows), [BEHAVIOR + 4, TILE, BEHAVIOR + 3, BEHAVIOR + 5, BEHAVIOR + 6, ANIM]);
+    assert_eq!(on(Page::Windows), [BEHAVIOR + 4, TILE, BEHAVIOR + 3, BEHAVIOR + 5, BEHAVIOR + 6, BEHAVIOR + 19, ANIM]);
     assert_eq!(on(Page::Keys), [ALT_SPACE, 0, 0, BEHAVIOR + 7]); // Ctrl+Shift+Esc and Win+V are the installer's
     assert_eq!(on(Page::System), [0; 4]);
     assert_eq!(on(Page::Help), [OPEN_LOG, RESTART, GO_RESET]);

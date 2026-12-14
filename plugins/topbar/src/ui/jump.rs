@@ -377,6 +377,16 @@ mod tests {
     }
 
     #[test]
+    fn with_end_process_switched_off_the_tail_is_the_close_row_alone() {
+        let with = JumpPanel::new(data(2, 0), Side::Bottom, |_| {});
+        let without = JumpPanel::new(Data { kill: None, ..data(2, 0) }, Side::Bottom, |_| {});
+        assert_eq!(with.size.1 - without.size.1, ROW + 1.0, "one row and its gap shorter");
+        let (all, kill) = (without.tail_row(0), without.tail_row(1));
+        assert_eq!((without.hit(all.cx(), all.cy()), without.hit(kill.cx(), kill.cy())), (Some(CLOSE_ALL), None));
+        assert_eq!(without.nav(None, Dir::Last), Some(CLOSE_ALL), "the keys end on Close, not on a row that is not there");
+    }
+
+    #[test]
     fn a_hundred_windows_do_not_run_into_the_next_kind_of_row() {
         let got = Rc::new(std::cell::Cell::new(None));
         let g = Rc::clone(&got);

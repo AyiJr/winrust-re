@@ -380,7 +380,7 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// menu-app|menu-app-pinned|menu-hit|menu-hit-pinned|menu-folder|menu-tab|recent|recent-img|norecent|kb|many|notabs|toast>`, `q` what is typed, `desks` how many desktops;
 /// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
 /// files are the machine's. `jumplist` and `preview` belong to app button `at`
-/// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
+/// (`wins` windows, `recent` files in the jump list, `nokill` with "End process" switched off), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
 /// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
 /// `load` is the card over a segment of the load capsule: `kind=cpu|ram`, `state=hot` (high load), `size=<0|1|2>`, `graph`.
 /// `tray2` is a lighter bar's menu of tray icons: `state=three|none|limit|closed` (the mockup's states). With
@@ -472,6 +472,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "hide" => hide = true,
                 "alignl" => alignl = true,
                 "recent" => recent = true,
+                "nokill" => {} // `jumplist nokill`: "End process" is switched off; read where the jump list is made
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
                 s => style = Style::parse(s),
@@ -798,7 +799,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let room = if side == Side::Bottom { p.rest.1 as f32 / scale } else { screen_h } - 24.0;
             Box::new(ui::tray_pick::TrayPick::new(demo_pick_rows, |_| {}, || {}, room))
         } else if what == "jumplist" {
-            demo_jump(side, n_wins, recent, &icon, at)
+            demo_jump(side, n_wins, recent, !args.iter().any(|a| a == "nokill"), &icon, at)
         } else if what == "preview" {
             demo_preview(n_wins, &icon, at)
         } else if what == "taskview" && args.iter().any(|a| a == "own") {
