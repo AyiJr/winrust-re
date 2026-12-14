@@ -506,9 +506,11 @@ impl Fm {
             y += 33.0;
             let hot = f.item(ID_MAPDRIVE, b);
             f.hand();
+            let map = t!("Подключить сетевой диск…", "Map network drive…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…");
+            f.tip(map); // the pane is narrow: the whole of it when it does not fit
             plate(c, b, false, hot.hover, false);
             c.icon(PLUS, (b.x + 10.0 + 8.0, b.cy()), 16.0, 1.9, T3, 0.0);
-            c.text_fit(t!("Подключить сетевой диск…", "Map network drive…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…"), Rect::new(b.x + 36.0, b.y, b.w - 46.0, b.h), BODY_M, T2, Align::Start);
+            c.text_fit(map, Rect::new(b.x + 36.0, b.y, b.w - 46.0, b.h), BODY_M, T2, Align::Start);
             // the Recycle Bin closes the list
             y += 10.0;
             let b = Rect::new(x, v.at(y), wd, 32.0);
