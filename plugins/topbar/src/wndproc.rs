@@ -274,7 +274,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == 7 => {
             KillTimer(hwnd, 7);
             let (tid, before, next) = LANG_TRY.get();
-            if GetKeyboardLayout(tid) as usize == before && !EXPLORER_UP.load(Relaxed) {
+            if GetKeyboardLayout(tid) as usize == before && !system_switcher() {
                 // no explorer, so no system switcher to fall back on: ask the app's top-level window as well (some apps
                 // only listen there, not on the focused child)
                 PostMessageW(app_window(), WM_INPUTLANGCHANGEREQUEST, 0, next as isize);

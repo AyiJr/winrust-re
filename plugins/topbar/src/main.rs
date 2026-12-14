@@ -176,6 +176,12 @@ const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no ex
 const ALT_SPACE: u32 = WM_APP + 19; // posted by the keyboard hook: Alt+Space = our search panel (not rs-launcher's card)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
+static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own (#400)
+
+/// Windows' own Win+Space switcher lives in Explorer, with a taskbar or not: only without Explorer is the layout switched here.
+fn system_switcher() -> bool {
+    EXPLORER_UP.load(Relaxed) || SHELL_EXPLORER.load(Relaxed)
+}
 
 struct Pin {
     lnk: Vec<u16>,

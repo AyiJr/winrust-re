@@ -210,6 +210,12 @@ pub(crate) fn refresh_status() {
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
         read_volume();
         let up = !find_other("Shell_TrayWnd").is_null();
+        // asked again only for a new shell window: it walks the process list
+        thread_local!(static SHELL: Cell<usize> = const { Cell::new(usize::MAX) });
+        let shell = windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow() as usize;
+        if SHELL.replace(shell) != shell {
+            SHELL_EXPLORER.store(winrust_common::settings::explorer_shell(), Relaxed);
+        }
         let was = EXPLORER_UP.swap(up, Relaxed);
         if was != up {
             desks_win::explorer(up); // Windows' desktops while it runs; what the bar hid comes back if it stays
