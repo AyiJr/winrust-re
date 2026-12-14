@@ -40,7 +40,9 @@ use crate::probe;
 use crate::seek;
 use crate::shelf;
 use crate::store;
-use crate::types::{Cmd, Event, Fx, MSG_ENGINE, MSG_PROBE, MSG_SHELF, MSG_TICK, Media, Ms, Pixels, Source, Stand};
+use crate::subs;
+use crate::timedtext;
+use crate::types::{Cmd, Event, Fx, MSG_ENGINE, MSG_PROBE, MSG_SHELF, MSG_TICK, Media, Ms, Pixels, Source, Stand, SubSource};
 
 /// Where the settings and the resume lines live.
 #[derive(Clone, Debug)]
@@ -201,6 +203,10 @@ pub(super) struct Live {
     /// are not on the GPU yet.
     thumb_px: HashMap<PathBuf, Pixels>,
     thumbs_new: bool,
+    /// What the player picked (step 3.5), kept for an engine that is not there yet and for the next one: the ordinal of the audio stream
+    /// among the file's audio streams, and the ordinal of the subtitle track among the engine's.
+    audio: Option<u32>,
+    sub_track: Option<u32>,
     /// The newest frame the engine gave, and the serial of the one that is a picture now.
     pub(super) cur: Option<Frame>,
     shown: u64,
@@ -245,6 +251,8 @@ impl Live {
             shelf_for: Vec::new(),
             thumb_px: HashMap::new(),
             thumbs_new: false,
+            audio: None,
+            sub_track: None,
             cur: None,
             shown: 0,
             pics: HashMap::new(),
@@ -432,8 +440,29 @@ impl View {
                 Fx::Rate(r) => self.with_engine(|e| e.set_rate(r)),
                 Fx::Volume { percent, muted } => self.with_engine(|e| e.set_volume(percent, muted)),
                 Fx::Loop(on) => self.with_engine(|e| e.set_loop(on)),
-                // step 3.5: the audio track, the subtitle track and its delay go to the engine, a subtitle file is read and parsed
-                Fx::Audio(_) | Fx::Sub(_) | Fx::SubDelay(_) | Fx::LoadSubs(_) | Fx::BrowseSubs => {}
+                // step 3.5: the audio track and the subtitle track go to the engine (the delay and the size are the model's, in what it shows)
+                Fx::Audio(id) => {
+                    // the engine names an audio stream by its place among the file's audio streams
+                    if let Some(k) = self.player.media.as_ref().and_then(|m| m.audio.iter().position(|t| t.id == id)).map(|i| i as u32) {
+                        self.live.audio = Some(k);
+                        self.with_engine(|e| e.select_audio(k));
+                    }
+                }
+                Fx::Sub(src) => {
+                    let ordinal = match src {
+                        Some(SubSource::Embedded(id)) => self.player.media.as_ref().and_then(|m| m.subs.iter().position(|t| t.id == id)).map(|i| i as u32),
+                        _ => None,
+                    };
+                    self.live.sub_track = ordinal;
+                    self.with_engine(|e| e.select_sub(ordinal));
+                }
+                Fx::SubDelay(_) => {}
+                Fx::LoadSubs(path) => self.load_subs(path),
+                Fx::BrowseSubs => {
+                    if let Some(p) = timedtext::browse(cx.hwnd()) {
+                        self.apply(Cmd::AddSubFile(p), cx);
+                    }
+                }
                 // the model draws the HUD, the toast and the flash itself (`stage`), from its own state; these two are for a model that
                 // would rather the host did
                 Fx::Hud(_) | Fx::Flash => {}
@@ -496,6 +525,7 @@ impl View {
         live.forget_frame(art);
         live.file = true;
         live.second = -1;
+        (live.audio, live.sub_track) = (None, None);
         if let Source::File(path) = &src {
             self.probe(path.clone());
             self.shelf_sync(cx.scale);
@@ -520,10 +550,37 @@ impl View {
             e.set_rate(speed);
         }
         e.set_loop(looping);
-        if let Err(err) = e.open(&src, start, play) {
-            self.live.file = false;
-            self.apply(Cmd::Event(Event::Error(err)), cx);
+        match e.open(&src, start, play) {
+            Ok(()) => {
+                // what the player picked on this file before the engine had it (the pick waits in the engine for the metadata)
+                if let Some(a) = self.live.audio {
+                    e.select_audio(a);
+                }
+                if let Some(k) = self.live.sub_track {
+                    e.select_sub(Some(k));
+                }
+            }
+            Err(err) => {
+                self.live.file = false;
+                self.apply(Cmd::Event(Event::Error(err)), cx);
+            }
         }
+    }
+
+    /// `Fx::LoadSubs`: a subtitle file is read and parsed on a thread of its own; its cues come back as an event (none, when it cannot be
+    /// read: the file is then not asked for again and shows nothing).
+    fn load_subs(&mut self, path: PathBuf) {
+        let (inbox, hwnd) = (self.live.inbox.clone(), self.live.hwnd);
+        if hwnd == 0 {
+            return;
+        }
+        let _ = thread::Builder::new().name("videoview-subs".into()).spawn(move || {
+            let cues = subs::read(&path).unwrap_or_default();
+            if let Ok(mut q) = inbox.lock() {
+                q.push(Cmd::Event(Event::Cues { source: SubSource::File(path), cues }));
+            }
+            window::post(hwnd, MSG_PROBE, 0, 0);
+        });
     }
 
     /// Makes the engine if there is none. False: not yet (the device is not settled; the retry is the wake timer's) or never (the error is
@@ -559,6 +616,7 @@ impl View {
         }
         live.file = false;
         live.waiting = None;
+        (live.audio, live.sub_track) = (None, None);
         live.probe = None;
         live.previews = Previews::default();
         live.forget_frame(art);
@@ -759,6 +817,14 @@ impl View {
             MSG_ENGINE => {
                 let Some(e) = self.live.engine.as_mut() else { return };
                 for ev in e.events() {
+                    // the engine numbers the file's subtitle tracks by their place in its own list: the model's ids are the probe's
+                    let ev = match ev {
+                        Event::Cues { source: SubSource::Embedded(k), cues } => match self.player.media.as_ref().and_then(|m| m.subs.get(k as usize)) {
+                            Some(t) => Event::Cues { source: SubSource::Embedded(t.id), cues },
+                            None => continue,
+                        },
+                        ev => ev,
+                    };
                     self.apply(Cmd::Event(ev), cx);
                 }
             }
@@ -1020,6 +1086,42 @@ mod tests_3b {
         drop(v);
         d.pump(100, true);
         assert!(d.view.borrow().art.thumbs.contains_key(&b), "the row's thumbnail is on the GPU");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_subtitle_file_beside_the_video_is_listed_read_on_its_own_thread_and_shown_with_c() {
+        let dir = temp_dir("live-subs");
+        std::fs::write(dir.join("a.srt"), "1\r\n00:00:00,000 --> 00:00:03,900\r\nHello <i>subtitles</i>\r\n").unwrap();
+        std::fs::write(dir.join("b.srt"), "this is no subtitle file at all").unwrap();
+        let Some((mut d, _clip)) = window(&dir, &["a.mp4"]) else { return };
+        assert!(d.until(10_000, |v| !v.player.media.as_ref().is_none_or(|m| m.sub_files.is_empty())), "the probe lists the file beside the video");
+        assert_eq!(d.view.borrow().player.media.as_ref().unwrap().sub_files.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), vec!["a.srt"]);
+        assert_eq!(d.view.borrow().player.subtitle(), None, "none is shown until it is asked for");
+        d.pointer(500.0, 150.0);
+        d.key(0x43); // C
+        let from = Instant::now();
+        assert!(d.until(10_000, |v| v.player.subtitle().is_some()), "the cues of the file arrive and show");
+        eprintln!("the subtitle file was read and shown {} ms after C", from.elapsed().as_millis());
+        assert_eq!(d.view.borrow().player.subtitle().as_deref(), Some("Hello subtitles"));
+        d.key(0x43);
+        d.pump(100, true);
+        assert_eq!(d.view.borrow().player.subtitle(), None, "the next C turns them off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_subtitle_file_that_cannot_be_read_shows_nothing_and_is_not_asked_for_again() {
+        let dir = temp_dir("live-subs-bad");
+        std::fs::write(dir.join("a.srt"), [0xFFu8, 0xFE, 0x00, 0x01, 0x02]).unwrap();
+        let Some((mut d, _clip)) = window(&dir, &["a.mp4"]) else { return };
+        assert!(d.until(10_000, |v| !v.player.media.as_ref().is_none_or(|m| m.sub_files.is_empty())));
+        d.pointer(500.0, 150.0);
+        d.key(0x43);
+        d.pump(600, true);
+        let v = d.view.borrow();
+        assert_eq!(v.player.subtitle(), None);
+        assert!(v.player.sub.is_some(), "the file is the chosen source, with no cues");
+        drop(v);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
