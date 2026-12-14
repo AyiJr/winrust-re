@@ -34,6 +34,8 @@
 
 > [!WARNING]
 > WinRust RE turns off Windows Search, hides the taskbar and can take Explorer's place as the shell. The exe is not code-signed, so SmartScreen will warn you. A restore point is made before install if System Protection is on, and every change is undone on uninstall, but try it on a spare machine or a VM first.
+>
+> **Download only from [GitHub Releases](https://github.com/limeflash/winrust-re/releases).** WinRust RE has no website: `winrust.com` is not ours.
 
 ## Features
 
