@@ -8,7 +8,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
     UI::{
         Input::KeyboardAndMouse::keybd_event,
-        WindowsAndMessaging::{EnumWindows, FindWindowExW, GetShellWindow, GetWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow},
+        WindowsAndMessaging::{EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow},
     },
 };
 
@@ -48,29 +48,71 @@ fn explorer_tray() -> bool {
     }
 }
 
+/// A Settings process's CoreWindow and the top-level frame that shows it. Older builds make the CoreWindow a top-level
+/// window owned by the ApplicationFrameWindow; newer ones (26300 and up) make it a child of that frame, so a search of the
+/// top-level windows finds nothing: Settings opened behind the other windows and the next Win+I ended it as "not showing"
+/// (after upstream #387).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Win {
+    core: HWND,
+    frame: HWND,
+    /// The CoreWindow sits inside the frame (the new layout), not beside it.
+    child: bool,
+}
+
+/// The frame of a CoreWindow: its root when it is a child, else its owner (the old layout), else itself.
+fn frame_of(core: HWND, root: HWND, owner: HWND) -> Win {
+    if !root.is_null() && root != core {
+        Win { core, frame: root, child: true }
+    } else {
+        Win { core, frame: if owner.is_null() { core } else { owner }, child: false }
+    }
+}
+
+/// Whether the window is on screen. A child CoreWindow is judged by its frame only: the cloak is on the frame, and asking a
+/// child for it fails, which `seen` takes as "not cloaked".
+fn shows(w: Win, seen: impl Fn(HWND) -> bool) -> bool {
+    if w.frame == w.core {
+        seen(w.core)
+    } else {
+        seen(w.frame) || (!w.child && seen(w.core))
+    }
+}
+
+fn settings_window(pid: u32) -> Option<Win> {
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> i32 {
+        let d = unsafe { &mut *(l as *mut (u32, HWND)) };
+        if pid_of(h) != d.0 {
+            return 1;
+        }
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) } as usize;
+        if String::from_utf16_lossy(&buf[..n]) == "Windows.UI.Core.CoreWindow" {
+            d.1 = h;
+            return 0;
+        }
+        1
+    }
+    let mut d: (u32, HWND) = (pid, std::ptr::null_mut());
+    // from the desktop window down: every top-level window and, recursively, their children
+    unsafe { EnumChildWindows(GetDesktopWindow(), Some(cb), &mut d as *mut _ as LPARAM) };
+    let core = d.1;
+    if core.is_null() {
+        return None;
+    }
+    Some(frame_of(core, unsafe { GetAncestor(core, GA_ROOT) }, unsafe { GetWindow(core, 4) /* GW_OWNER */ }))
+}
+
 /// A fullscreen game keeps the screen: Settings opens behind it unless it is brought to the front.
 fn raise() {
-    let Some(sp) = proc::pids(SETTINGS).first().copied() else { return };
-    let cls = w("Windows.UI.Core.CoreWindow");
-    let mut c = std::ptr::null_mut();
-    loop {
-        c = unsafe { FindWindowExW(std::ptr::null_mut(), c, cls.as_ptr(), std::ptr::null()) };
-        if c.is_null() {
-            return;
+    let Some(Win { frame, .. }) = proc::pids(SETTINGS).into_iter().find_map(settings_window) else { return };
+    unsafe {
+        keybd_event(0x12, 0, 0, 0); // an Alt tap lets SetForegroundWindow through
+        keybd_event(0x12, 0, 2, 0);
+        if IsIconic(frame) != 0 {
+            ShowWindow(frame, 9); // SW_RESTORE, only when minimized: a maximized window stays maximized
         }
-        if pid_of(c) == sp {
-            unsafe {
-                let mut o = GetWindow(c, 4); // GW_OWNER
-                if o.is_null() {
-                    o = c;
-                }
-                keybd_event(0x12, 0, 0, 0); // an Alt tap lets SetForegroundWindow through
-                keybd_event(0x12, 0, 2, 0);
-                ShowWindow(o, 9); // SW_RESTORE
-                SetForegroundWindow(o);
-            }
-            return;
-        }
+        SetForegroundWindow(frame);
     }
 }
 
@@ -95,22 +137,9 @@ fn seen(h: HWND) -> bool {
     unsafe { IsWindowVisible(h) != 0 && (IsIconic(h) != 0 || DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as _, 4) != 0 || cloaked == 0) }
 }
 
-/// Whether a Settings process shows a window: its CoreWindow, or the frame that owns it.
+/// Whether a Settings process shows a window: its CoreWindow, or the frame that holds or owns it.
 fn showing(pid: u32) -> bool {
-    let cls = w("Windows.UI.Core.CoreWindow");
-    let mut c = std::ptr::null_mut();
-    loop {
-        c = unsafe { FindWindowExW(std::ptr::null_mut(), c, cls.as_ptr(), std::ptr::null()) };
-        if c.is_null() {
-            return false;
-        }
-        if pid_of(c) == pid {
-            let o = unsafe { GetWindow(c, 4) }; // GW_OWNER: the ApplicationFrameWindow
-            if seen(c) || (!o.is_null() && seen(o)) {
-                return true;
-            }
-        }
-    }
+    settings_window(pid).is_some_and(|w| shows(w, seen))
 }
 
 /// A Settings process that is no use: hung (opened before the shell was ready), or closed but kept alive suspended with
@@ -256,7 +285,9 @@ fn run(uri: &str) {
     for _ in 0..if shell { 2 } else { 0 } {
         let _ = Command::new(proc::system_explorer()).arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
-        sleep(Duration::from_secs(1));
+        // a cold start takes several seconds to make its window: raise it once it is there, not at a fixed moment
+        wait(100, || proc::pids(SETTINGS).into_iter().any(showing));
+        sleep(Duration::from_millis(300));
         raise();
         sleep(Duration::from_secs(3));
         raise();
@@ -370,7 +401,63 @@ pub fn open_windows(uri: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::own_page;
+    use super::{Win, frame_of, own_page, settings_window, shows, w};
+    use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+
+    fn h(n: usize) -> HWND {
+        n as HWND
+    }
+
+    #[test]
+    fn the_frame_is_the_root_on_new_builds_and_the_owner_on_old_ones() {
+        let nul = std::ptr::null_mut();
+        // new layout (26300+): the CoreWindow is a child, its root is the frame
+        assert_eq!(frame_of(h(1), h(2), nul), Win { core: h(1), frame: h(2), child: true });
+        // old layout: top-level CoreWindow (root is itself), owned by the frame
+        assert_eq!(frame_of(h(1), h(1), h(3)), Win { core: h(1), frame: h(3), child: false });
+        // neither: the CoreWindow stands for itself
+        assert_eq!(frame_of(h(1), h(1), nul), Win { core: h(1), frame: h(1), child: false });
+    }
+
+    #[test]
+    fn a_child_core_window_is_judged_by_its_frame_alone() {
+        let new = Win { core: h(1), frame: h(2), child: true };
+        assert!(shows(new, |x| x == h(2)));
+        assert!(!shows(new, |x| x == h(1)), "the cloak is on the frame: a child that looks fine does not count");
+        let old = Win { core: h(1), frame: h(3), child: false };
+        assert!(shows(old, |x| x == h(1)) && shows(old, |x| x == h(3)));
+        assert!(!shows(old, |_| false));
+        assert!(shows(Win { core: h(1), frame: h(1), child: false }, |x| x == h(1)));
+    }
+
+    /// The real layouts, made from windows of this process that carry the CoreWindow class (hidden, nothing on screen).
+    #[test]
+    fn settings_window_finds_a_child_and_a_top_level_core_window() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        unsafe {
+            let inst = GetModuleHandleW(std::ptr::null());
+            let cls = w("Windows.UI.Core.CoreWindow");
+            let frame_cls = w("WinRustTestFrame");
+            for name in [&cls, &frame_cls] {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: name.as_ptr(), ..std::mem::zeroed() });
+            }
+            let pid = std::process::id();
+            // new layout: frame (top level) with the CoreWindow inside
+            let frame = CreateWindowExW(0, frame_cls.as_ptr(), std::ptr::null(), WS_OVERLAPPED, 0, 0, 10, 10, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
+            let core = CreateWindowExW(0, cls.as_ptr(), std::ptr::null(), WS_CHILD, 0, 0, 5, 5, frame, std::ptr::null_mut(), inst, std::ptr::null());
+            assert!(!frame.is_null() && !core.is_null());
+            assert_eq!(settings_window(pid), Some(Win { core, frame, child: true }));
+            DestroyWindow(frame);
+            assert_eq!(settings_window(pid), None);
+            // old layout: top-level CoreWindow owned by the frame
+            let frame = CreateWindowExW(0, frame_cls.as_ptr(), std::ptr::null(), WS_OVERLAPPED, 0, 0, 10, 10, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
+            let core = CreateWindowExW(0, cls.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 5, 5, frame, std::ptr::null_mut(), inst, std::ptr::null());
+            assert!(!frame.is_null() && !core.is_null());
+            assert_eq!(settings_window(pid), Some(Win { core, frame, child: false }));
+            DestroyWindow(core);
+            DestroyWindow(frame);
+        }
+    }
 
     #[test]
     fn lent_marker_lives_as_long_as_its_handle() {
