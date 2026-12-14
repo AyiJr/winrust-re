@@ -428,8 +428,19 @@ pub fn open_apps(query: &str) {
 /// Windows' own Settings page, never WinRust Settings: for a WinRust Settings page that sends the user on to Windows (Default
 /// apps for links and email, Windows Update's advanced options). Explorer is lent for as long as that page is open.
 pub fn open_windows(uri: &str) {
+    // run() ends the desktop, so the desktop cannot run it itself: it died half way, with a black screen left (after upstream #412)
+    if has_desktop(std::process::id())
+        && let Ok(me) = std::env::current_exe()
+        && Command::new(me).args(["--settings", uri]).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
+        return;
+    }
     let uri = uri.to_string();
     std::thread::spawn(move || run(&uri)); // shortcut: dies with the host process, which is long-lived (reshell, topbar)
+}
+
+/// `rust-explorer --settings <address>`: the desktop's helper, lives until Settings is closed.
+pub fn open_and_wait(uri: &str) {
+    run(uri);
 }
 
 #[cfg(test)]
