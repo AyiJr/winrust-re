@@ -74,7 +74,8 @@ thread_local! {
 pub(crate) fn mixed_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("rust-explorer").join("folders-mixed") }
 pub(crate) fn group_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\group-by-date") }
 pub(crate) static THUMBS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // thumbnail view: no headings
-pub(crate) fn group_on() -> bool { !desk() && !THUMBS.load(Relaxed) && group_marker().exists() }
+// tests list folders as they are: the "Group by date" of whoever runs them would add headings and reorder the rows
+pub(crate) fn group_on() -> bool { !cfg!(test) && !desk() && !THUMBS.load(Relaxed) && group_marker().exists() }
 
 /// Sets "now" (FILETIME ticks, UTC) and the local offset by hand: the file manager's renders and tests put the clock where the design has it.
 pub(crate) fn bucket_set(now: i64, off: i64) {
