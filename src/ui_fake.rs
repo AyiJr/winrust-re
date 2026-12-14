@@ -8,13 +8,14 @@ use winrust_common::Lang;
 use crate::ui::{Backend, ModInfo};
 
 /// The plugins of `PLUGINS` in main.rs, in its order: name and part of "install everything".
-const NAMES: [(&str, bool); 11] = [
+const NAMES: [(&str, bool); 12] = [
     ("rust-search", true),
     ("rtaskmgr-win32", true),
     ("topbar", true),
     ("rust-explorer", true),
     ("winrust-disk", true),
     ("photoview", true),
+    ("videoview", true),
     ("rust-settings", true),
     ("rs-term", true),
     ("rust-explorer-app", true),

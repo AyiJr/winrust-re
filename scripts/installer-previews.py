@@ -4,7 +4,7 @@ Every picture is one frame a program draws of itself on its demo machine (`--ren
 screen, nothing of this machine but Windows' stock wallpapers in the photo viewer), dark, on a stage of the card's shape
 (518 x 322 in the design) and at twice the card's size: 1036 x 644 pixels, the size src/ui/catalog.rs expects (PIC_W, PIC_H).
 The app windows are drawn on a 1295 x 805 stage at scale 0.8, the bar's panels on a screen of the same size, so every picture
-shows its program at the same magnification. They stay lossless (opaque, recompressed): about a megabyte for the ten.
+shows its program at the same magnification. They stay lossless (opaque, recompressed): about a megabyte for the eleven.
 
     python scripts\\installer-previews.py              # after scripts\\build-all.ps1 (reads target\\release\\*.exe)
     python scripts\\installer-previews.py --bin <dir>  # exes from somewhere else
@@ -35,6 +35,7 @@ RENDERS = [
     ("term", "rs-term.exe", ["--render", "{png}", "state=blocks", *APP]),
     ("set", "rust-settings.exe", ["--render", "{png}", "state=display", *APP]),
     ("photo", "photoview.exe", ["--render", "{png}", "state=landscape", *APP]),
+    ("video", "videoview.exe", ["--render", "{png}", "state=paused", *APP]),
     ("tree", "winrust-disk.exe", ["--render", "{png}", "state=drive-map", *APP]),
 ]
 

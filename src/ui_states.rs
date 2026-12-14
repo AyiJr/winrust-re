@@ -11,7 +11,7 @@ use crate::ui::catalog::{ROWS, index_of};
 use crate::ui::model::{Backend, Job, Step};
 
 /// The mockup's "Recommended" selection (`Component.rec()`), by row id.
-pub const RECOMMENDED: [&str; 8] = ["topbar", "shell", "explorer", "search", "taskmgr", "term", "settings", "photo"];
+pub const RECOMMENDED: [&str; 9] = ["topbar", "shell", "explorer", "search", "taskmgr", "term", "settings", "photo", "video"];
 
 /// What `--render-all` goes through: the three steps and the previews of the design's "Preview states", the three selections, the
 /// steps in every language, and a few more (what is installed, the confirmations, a failure, a newer version).
