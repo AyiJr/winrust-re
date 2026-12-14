@@ -36,6 +36,7 @@ use crate::types::{Cmd, Fx, Ms, Pixels, Pop, Settings, Stand};
 
 pub mod controls;
 pub mod demo;
+mod intake;
 mod live;
 pub mod mini;
 pub mod popovers;
@@ -337,9 +338,8 @@ impl App for View {
         true
     }
 
-    fn drag_over(&mut self, _paths: &[String], _x: f32, _y: f32) -> bool {
-        self.player.apply(Cmd::DropOver(true), anim::now_ms());
-        true
+    fn drag_over(&mut self, paths: &[String], _x: f32, _y: f32) -> bool {
+        self.on_drag_over(paths)
     }
 
     fn drag_leave(&mut self, cx: &mut Cx) {
@@ -347,8 +347,11 @@ impl App for View {
     }
 
     fn drop(&mut self, paths: Vec<String>, _x: f32, _y: f32, cx: &mut Cx) {
-        self.apply(Cmd::DropOver(false), cx);
-        self.apply(Cmd::Open(paths.into_iter().map(PathBuf::from).collect()), cx);
+        self.on_drop(paths, cx);
+    }
+
+    fn copy_data(&mut self, tag: usize, data: &[u8], cx: &mut Cx) -> bool {
+        self.on_copy_data(tag, data, cx)
     }
 }
 

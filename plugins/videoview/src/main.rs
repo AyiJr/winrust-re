@@ -134,11 +134,20 @@ fn main() {
     if let Some(code) = winrust_ui::render::cli(&args, view::demo::demo, &STATES) {
         quit(code as u32);
     }
-    // what is not a switch is a file or a folder to open
-    let files = args.iter().filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from).collect();
+    // one window at a time: a copy that finds another one running hands it the paths, and ends (PLAN 3.6)
+    let files = single::absolute(files_of(&args));
+    if !single::hold() && single::running().is_some_and(|window| single::hand_over(window, &files)) {
+        quit(0);
+    }
     let app = view::View::live(view::Paths::user(), files);
-    let code = run(Box::new(app), Options { class: "WinRustVideo", size: (1040.0, 585.0), icon: 1, place_file: place_path("videoview") });
+    let code = run(Box::new(app), Options { class: single::CLASS, size: (1040.0, 585.0), icon: 1, place_file: place_path("videoview") });
     quit(code as u32);
+}
+
+/// The files and folders of the command line: whatever is not a switch. Several are the queue, a folder stands for the videos in it
+/// (`queue::Queue::open` decides); none opens an empty window.
+fn files_of(args: &[String]) -> Vec<std::path::PathBuf> {
+    args.iter().filter(|a| !a.is_empty() && !a.starts_with("--")).map(std::path::PathBuf::from).collect()
 }
 
 #[cfg(test)]
@@ -168,6 +177,26 @@ mod tests {
             assert!(prepare(&args(bad)).is_err(), "{bad}");
         }
         assert!(prepare(&args("--render a.png state=nothing-opn")).unwrap_err().contains("nothing-open"), "the error lists the states");
+    }
+
+    #[test]
+    fn the_command_line_is_the_files_and_folders_and_not_the_switches() {
+        assert_eq!(files_of(&args("a.mkv C:\\v\\b.mp4")), vec![std::path::PathBuf::from("a.mkv"), std::path::PathBuf::from("C:\\v\\b.mp4")]);
+        // a name with spaces arrives as one argument; an empty one is nothing
+        let spaced = vec!["C:\\my films\\a b.mkv".to_string(), String::new(), "--selftest".to_string(), "D:\\folder".to_string()];
+        assert_eq!(files_of(&spaced), vec![std::path::PathBuf::from("C:\\my films\\a b.mkv"), std::path::PathBuf::from("D:\\folder")]);
+        assert!(files_of(&[]).is_empty());
+        // what the queue makes of several of them is the queue's own rule: the order given, a folder for its videos
+        let dir = std::env::temp_dir().join(format!("videoview-cmdline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["z.mkv", "a.mkv"] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        let cli = vec![dir.join("z.mkv").to_string_lossy().into_owned(), dir.to_string_lossy().into_owned()];
+        let q = queue::Queue::open(&single::absolute(files_of(&cli)));
+        let names: Vec<&str> = q.entries().iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["z.mkv", "a.mkv"], "the file named first, then the folder's videos in the file manager's order, none twice");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
