@@ -773,13 +773,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_NCMOUSEMOVE => {
             let on_max = wp as u32 == HTMAXBUTTON;
-            let track = on_max && with(hwnd, |h| std::mem::replace(&mut h.tracking.1, true)) == Some(false);
+            // the leave is asked for over any non-client part now: the app is told the pointer is gone when it leaves the window by the caption
+            let track = with(hwnd, |h| std::mem::replace(&mut h.tracking.1, true)) == Some(false);
             if track {
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: hwnd, dwHoverTime: 0 };
                 // SAFETY: asks for WM_NCMOUSELEAVE for our own window.
                 unsafe { TrackMouseEvent(&mut t) };
             }
+            // lParam is a point of the screen here
+            let (sx, sy) = xy(lp);
+            let mut p = POINT { x: sx, y: sy };
+            // SAFETY: a conversion of a local point for our own window.
+            unsafe { ScreenToClient(hwnd, &mut p) };
             event(hwnd, |h| {
+                let s = h.core.scale;
+                h.core.pointer_in_caption(p.x as f32 / s, p.y as f32 / s, now);
                 if h.core.set_hover(on_max.then_some(WIN_MAX), now) {
                     h.core.ask_redraw();
                 }
@@ -790,6 +798,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             event(hwnd, |h| {
                 h.tracking.1 = false;
                 h.core.set_press(None);
+                h.core.pointer_gone(now);
                 if h.core.set_hover(None, now) {
                     h.core.ask_redraw();
                 }

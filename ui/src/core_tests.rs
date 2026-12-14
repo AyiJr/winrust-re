@@ -20,6 +20,8 @@ struct Log {
     keys: Vec<(u32, bool)>,
     /// The `WM_COPYDATA` payloads the app was given.
     copied: Vec<(usize, Vec<u8>)>,
+    /// Where the pointer was said to be, `None` for gone.
+    pointer: Vec<Option<(f32, f32)>>,
 }
 
 struct Fake(Rc<RefCell<Log>>);
@@ -56,6 +58,10 @@ impl App for Fake {
     }
     fn command(&mut self, tag: u32, choice: usize, _cx: &mut Cx) {
         self.0.borrow_mut().commands.push((tag, choice));
+    }
+    fn pointer(&mut self, at: Option<(f32, f32)>, cx: &mut Cx) {
+        self.0.borrow_mut().pointer.push(at);
+        cx.invalidate();
     }
     fn copy_data(&mut self, tag: usize, data: &[u8], cx: &mut Cx) -> bool {
         self.0.borrow_mut().copied.push((tag, data.to_vec()));
@@ -313,6 +319,39 @@ fn a_hidden_cursor_is_what_an_item_or_the_app_asks_for_and_goes_when_the_pointer
     cx.cursor(Cursor::Hidden);
     r.core.finish(cx, r.t);
     assert_eq!(r.core.cursor(), Cursor::Hidden, "the app asked for it by itself, until the pointer moves");
+}
+
+#[test]
+fn the_app_is_told_where_the_pointer_is_in_the_client_and_in_the_caption_strip_and_when_it_is_gone() {
+    let mut r = Rig::new();
+    r.core.pointer_move(120.0, 200.0, r.t);
+    r.core.pointer_move(121.0, 201.0, r.t);
+    assert_eq!(r.log.borrow().pointer, vec![Some((120.0, 200.0)), Some((121.0, 201.0))], "every move of the client area");
+    assert!(r.core.take_redraw(), "what the app asked for while it was told is done");
+    // the caption strip is non-client for Windows: its moves come by another call and touch neither the hover nor the pointer
+    r.core.pointer_leave(r.t);
+    r.core.pointer_in_caption(200.0, 24.0, r.t);
+    assert_eq!(r.log.borrow().pointer[2..], [None, Some((200.0, 24.0))]);
+    assert_eq!(r.core.pointer, None);
+    // out of the window by the caption: told; into the client from it: the client's own move has told, nothing more
+    r.core.pointer_gone(r.t);
+    assert_eq!(r.log.borrow().pointer.last(), Some(&None));
+    let n = r.log.borrow().pointer.len();
+    r.core.pointer_move(50.0, 250.0, r.t);
+    r.core.pointer_gone(r.t);
+    assert_eq!(r.log.borrow().pointer.len(), n + 1, "the leave of the strip after a move into the client says nothing");
+    // an app that does not care is not asked for anything
+    struct Quiet;
+    impl App for Quiet {
+        fn title(&self) -> String {
+            String::new()
+        }
+        fn draw(&mut self, _c: &mut Canvas<'_>, _f: &mut Frame<'_>) {}
+    }
+    let mut core = Core::new(Box::new(Quiet), (400.0, 300.0), 1.0, 0);
+    core.pointer_move(10.0, 10.0, 0);
+    core.pointer_leave(0);
+    assert!(!core.take_redraw());
 }
 
 #[test]

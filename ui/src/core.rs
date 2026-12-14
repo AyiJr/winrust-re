@@ -56,6 +56,10 @@ pub trait App {
     }
     /// The timer of `Cx::wake_in` fired.
     fn wake(&mut self, _cx: &mut Cx) {}
+    /// The pointer moved over the window, `(x, y)` in DIPs of the client area (also over the caption strip, which Windows counts as
+    /// non-client), or left it (`None`): what an app needs to hide its controls while the pointer rests. A press that brings the pointer
+    /// to a new place is told as a move first; the items under the pointer are for `click` and `drag`.
+    fn pointer(&mut self, _at: Option<(f32, f32)>, _cx: &mut Cx) {}
     fn drag_over(&mut self, _paths: &[String], _x: f32, _y: f32) -> bool {
         false
     }
@@ -296,6 +300,7 @@ impl Core {
             self.ov.hover(over, now);
             self.sync_tip(now);
         }
+        self.tell_pointer(Some((x, y)), now);
         if let Some((id, _)) = self.press.filter(|p| p.0 >= 0) {
             let mut cx = self.cx();
             self.app.drag(id, x, y, &mut cx);
@@ -303,6 +308,28 @@ impl Core {
             changed = true;
         }
         changed
+    }
+
+    /// The app is told where the pointer is, or that it is gone.
+    fn tell_pointer(&mut self, at: Option<(f32, f32)>, now: u64) {
+        let mut cx = self.cx();
+        self.app.pointer(at, &mut cx);
+        self.finish(cx, now);
+    }
+
+    /// The pointer moved over the caption strip, which Windows counts as non-client: the app is told, the hover is not touched (nothing
+    /// there is an item, and the system's messages for it are not the client's).
+    pub fn pointer_in_caption(&mut self, x: f32, y: f32, now: u64) {
+        self.tell_pointer(Some((x, y)), now);
+    }
+
+    /// The pointer left the non-client part it was in. If it went into the client area, the client's own move has told the app already
+    /// (and `pointer` says so); otherwise it is out of the window and the app is told so. `pointer_leave` is the client area's own leave,
+    /// which is also what crossing into the caption strip looks like (the strip's move follows it).
+    pub fn pointer_gone(&mut self, now: u64) {
+        if self.pointer.is_none() {
+            self.tell_pointer(None, now);
+        }
     }
 
     /// The pointer left the window.
@@ -313,6 +340,7 @@ impl Core {
             self.ov.hover(None, now);
             self.sync_tip(now);
         }
+        self.tell_pointer(None, now);
         changed
     }
 
