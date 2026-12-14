@@ -216,13 +216,31 @@ pub(crate) unsafe fn bar_menu(kind: &'static str, a: panel::Anchor) {
 
 /// Opens a menu of `items` (`w` DIPs wide) anchored at `a`: the Start menu's own right-click menus stand here too.
 pub(crate) unsafe fn menu_at(items: Vec<Item>, w: f32, a: panel::Anchor, pick: impl Fn(usize) + 'static) {
+    OPEN.set("");
+    panel::open(Box::new(MenuPanel::new(items, w, menu_room(&a), a.side, pick)), a);
+}
+
+/// The height a menu anchored at `a` may take, DIPs.
+fn menu_room(a: &panel::Anchor) -> f32 {
     let s = SCALE.get();
-    let room = match a.side {
+    match a.side {
         Side::Bottom => (a.bar.1 - a.origin.1) as f32 / s - 8.0 - 12.0,
         _ => a.screen.1 as f32 / s - 24.0,
-    };
-    OPEN.set("");
-    panel::open(Box::new(MenuPanel::new(items, w, room, a.side, pick)), a);
+    }
+}
+
+/// What stands over the tray arrow's list of icons.
+pub(crate) fn tray_list_title() -> &'static str {
+    t!("Значки на панели", "Icons on the bar", ja: "バーに表示するアイコン", pt: "Ícones na barra", zh: "任务栏上的图标")
+}
+
+/// The tray arrow's list (`tray::tray_list` makes its rows) anchored at `a`; the same right click again closes it.
+pub(crate) unsafe fn tray_menu(items: Vec<Item>, a: panel::Anchor, pick: impl Fn(usize) + 'static) {
+    if panel::is_open(Id::Menu) && OPEN.get() == "tray" {
+        return panel::close();
+    }
+    panel::open(Box::new(MenuPanel::titled(Some(tray_list_title().to_string()), items, 288.0, menu_room(&a), a.side, pick)), a);
+    OPEN.set("tray");
 }
 
 /// The place of a right click at screen position `x` along the bar (a hair of a button) for a panel to stand at.

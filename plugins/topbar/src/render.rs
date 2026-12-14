@@ -391,10 +391,11 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// menu-app|menu-app-pinned|menu-hit|menu-hit-pinned|menu-folder|menu-tab|recent|recent-img|norecent|kb|many|notabs|toast>`, `q` what is typed, `desks` how many desktops;
 /// with `real` it shows this machine's apps and account instead. For `search`: `q` is what is typed; the apps and the recent
 /// files are the machine's. `jumplist` and `preview` belong to app button `at`
-/// (`wins` windows, `recent` files in the jump list), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
+/// (`wins` windows, `recent` files in the jump list, `nokill` with "End process" switched off), `menu` is the bar's context menu (`kind=ctx`), the clock's or Win+X, and
 /// `taskview` shows `wins` windows on `desks` desktops; the live thumbnails are faked here (there is no window to show).
 /// `load` is the card over a segment of the load capsule: `kind=cpu|ram`, `state=hot` (high load), `size=<0|1|2>`, `graph`.
-/// `tray2` is a lighter bar's menu of tray icons: `state=three|none|limit|closed` (the mockup's states). With
+/// `tray2` is a lighter bar's menu of tray icons: `state=three|none|limit|closed` (the mockup's states); `traylist` is the main
+/// bar's list of them (right click on the arrow) with `n` programs, the first three kept on the bar. With
 /// `own`, `taskview` and `start` show the bar's own demo desktops instead (`desks_demo`; `taskview own drag=<card>,<tile>`
 /// carries a window card onto a tile, `hover=2001` shows a tile's cross, `menu=<n>` desktop n's menu of pictures, in both).
 pub(crate) unsafe fn render_panel(args: &[String]) {
@@ -483,6 +484,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "hide" => hide = true,
                 "alignl" => alignl = true,
                 "recent" => recent = true,
+                "nokill" => {} // `jumplist nokill`: "End process" is switched off; read where the jump list is made
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
                 s => style = Style::parse(s),
@@ -809,7 +811,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let room = if side == Side::Bottom { p.rest.1 as f32 / scale } else { screen_h } - 24.0;
             Box::new(ui::tray_pick::TrayPick::new(demo_pick_rows, |_| {}, || {}, room))
         } else if what == "jumplist" {
-            demo_jump(side, n_wins, recent, &icon, at)
+            demo_jump(side, n_wins, recent, !args.iter().any(|a| a == "nokill"), &icon, at)
         } else if what == "preview" {
             demo_preview(n_wins, &icon, at)
         } else if what == "taskview" && args.iter().any(|a| a == "own") {
@@ -842,6 +844,13 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             // `hover=<row>` lights a row of the list; the state's own submenu opens beside its row
             panel.show(d.more, hover.map(|h: i32| h as usize).or(d.foc), d.sub);
             Box::new(panel)
+        } else if what == "traylist" {
+            // the tray arrow's list (right click): `n` made-up programs, the first three kept on the bar
+            let names = ["Windows Security - No actions needed", "OneDrive - Up to date", "Telegram", "Discord", "Mistgate VPN: disconnected, click to connect to the fastest server", "Spotify", "NVIDIA Settings", "WinRust updater"];
+            let label = |i: usize| if i < 8 { names[i].to_string() } else { format!("{} ({})", names[i % 8], i / 8 + 1) };
+            let items = (0..n_icons).map(|i| ui::menu::Item::new("", label(i)).pic(icon(PICK_EXES[i % 8])).check(i < 3)).collect();
+            let room = if side == Side::Bottom { p.rest.1 as f32 / scale - 20.0 } else { screen_h - 24.0 };
+            Box::new(ui::menu::MenuPanel::titled(Some(menus::tray_list_title().to_string()), items, 288.0, room, side, |_| {}))
         } else if what == "menu" {
             demo_menu(kind, side, (sh as f32 / scale) - 130.0, side == Side::Right)
         } else if let Some(which) = what.strip_prefix("remove-") {

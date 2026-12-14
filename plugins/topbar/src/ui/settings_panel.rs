@@ -115,7 +115,7 @@ const SIDE: i32 = 600;
 const SIZE: i32 = 610;
 const APPEARANCE: i32 = 670; // + 0 light, 1 dark, 2 auto
 const BEHAVIOR: i32 = 620; // + a switch of `toggle`, below SWITCHES
-const SWITCHES: i32 = 19;
+const SWITCHES: i32 = 20;
 const SHOW_ALL: i32 = 640;
 const APPS_ON: i32 = 650; // + 0 all bars, 1 where the window is
 const OTHER_BARS: i32 = 660; // + 0 like Windows 11, 1 the same as the main bar
@@ -862,7 +862,9 @@ impl SettingsPanel {
                 },
                 Grp {
                     title: t!("Кнопки приложений", "App buttons", ja: "アプリ ボタン", pt: "Botões de apps", zh: "应用按钮"),
-                    rows: vec![sw(BEHAVIOR + 6, t!("Клик показывает превью, если окон несколько", "A click shows previews when an app has several windows", ja: "複数ウィンドウのときはクリックでプレビュー", pt: "Clique mostra prévias com várias janelas", zh: "有多个窗口时单击显示预览"), "", PREVIEW_ON_CLICK.get()), sw(BEHAVIOR + 18, t!("Никогда не объединять кнопки панели задач", "Never combine taskbar buttons", ja: "タスク バーのボタンを結合しない", pt: "Nunca combinar os botões da barra de tarefas", zh: "从不合并任务栏按钮"), t!("Своя кнопка у каждого окна", "Every window gets its own button", ja: "ウィンドウごとにボタンを表示", pt: "Um botão para cada janela", zh: "每个窗口都有自己的按钮"), style::NEVER_COMBINE.get())],
+                    rows: vec![sw(BEHAVIOR + 6, t!("Клик показывает превью, если окон несколько", "A click shows previews when an app has several windows", ja: "複数ウィンドウのときはクリックでプレビュー", pt: "Clique mostra prévias com várias janelas", zh: "有多个窗口时单击显示预览"), "", PREVIEW_ON_CLICK.get()), sw(BEHAVIOR + 18, t!("Никогда не объединять кнопки панели задач", "Never combine taskbar buttons", ja: "タスク バーのボタンを結合しない", pt: "Nunca combinar os botões da barra de tarefas", zh: "从不合并任务栏按钮"), t!("Своя кнопка у каждого окна", "Every window gets its own button", ja: "ウィンドウごとにボタンを表示", pt: "Um botão para cada janela", zh: "每个窗口都有自己的按钮"), style::NEVER_COMBINE.get()),
+                        sw(BEHAVIOR + 19, t!("«Завершить процесс» в меню приложения", "End process in the app's menu", ja: "アプリのメニューに「プロセスを終了」", pt: "Finalizar processo no menu do app", zh: "应用菜单中的“结束进程”"), "", style::SHOW_KILL.get()),
+                    ],
                 },
                 Grp {
                     title: t!("Анимации", "Animations", ja: "アニメーション", pt: "Animações", zh: "动画"),
@@ -1532,6 +1534,10 @@ impl SettingsPanel {
             }
             18 => {
                 style::NEVER_COMBINE.set(!style::NEVER_COMBINE.get());
+                return self.relook(cx);
+            }
+            19 => {
+                style::SHOW_KILL.set(!style::SHOW_KILL.get());
                 return self.relook(cx);
             }
             _ => {

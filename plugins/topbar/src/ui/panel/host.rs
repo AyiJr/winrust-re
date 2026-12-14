@@ -21,6 +21,77 @@ struct Host {
     scrim_shown: u8,
     /// The window under the panel that shows the live thumbnails of its holes.
     thumbs: Thumbs,
+    /// The process a click of the panel was handed to (a tray icon's program) and when: see [`lend`].
+    lent: Option<(u32, u64)>,
+    /// The program's window the lent panel was last put behind.
+    under: isize,
+}
+
+/// How long after a click was handed to a program its taking the focus still counts as the answer to that click, ms.
+const LEND_MS: u64 = 3000;
+
+/// What becomes of a panel that is lent to a program, by what has the foreground now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lent {
+    /// The program has the focus for a menu, or for nothing that shows: the panel waits.
+    Stay,
+    /// The panel has the focus again: it is its own once more.
+    Back,
+    Close,
+}
+
+/// `fg`: the process of the foreground window (`None` between two windows), `mine`: that window is the panel, `owner`: the
+/// program the panel is lent to, `app_window`: the foreground window is one that gets a button on the bar (the program opened
+/// or raised a real window, not a menu), `esc`: Esc is or was down.
+///
+/// The panel closes when the user is done with it: Esc, a window of some other program in front (a click elsewhere), or a real
+/// window of the program itself (the panel would hang over it with no focus to lose). It stays while the program shows a menu
+/// or a flyout, or nothing at all, so that the next icon is one click away.
+fn lent_verdict(fg: Option<u32>, mine: bool, owner: u32, app_window: bool, esc: bool) -> Lent {
+    match fg {
+        _ if mine => Lent::Back,
+        _ if esc => Lent::Close,
+        None => Lent::Stay,
+        Some(pid) if pid != owner || app_window => Lent::Close,
+        Some(_) => Lent::Stay,
+    }
+}
+
+/// A click of the open panel is on its way to a window of process `pid` (a tray icon's program), which will take the focus to
+/// show its menu or its window: the panel stays open over that instead of closing as the focus leaves it (upstream PR #396),
+/// and a timer looks at the foreground until the panel has the focus again or [`lent_verdict`] closes it.
+pub fn lend(pid: u32) {
+    with(|h| {
+        if h.popup.as_ref().is_some_and(|p| !p.is_closing()) {
+            h.lent = Some((pid, now()));
+        }
+    });
+    super::tip::hide(); // the icon's hint would stand over the program's menu
+}
+
+/// One look at a lent panel: what has the foreground, and whether Esc was pressed (the panel has no focus to get the key with).
+/// While it stays, the panel stands behind the program's window in front, so a menu that is not topmost shows over it.
+unsafe fn lent_now(panel: HWND) -> Lent {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible};
+    let Some(owner) = with(|h| h.popup.as_ref().filter(|p| !p.is_closing()).and(h.lent).map(|l| l.0)).flatten() else { return Lent::Back };
+    // SAFETY (the whole body): plain queries of windows that may be gone (they then answer 0), and the z-order of our own.
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, &mut pid);
+        let ex = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        let visible = !fg.is_null() && IsWindowVisible(fg) != 0;
+        let app_window = visible && GetWindow(fg, GW_OWNER).is_null() && ex & WS_EX_TOPMOST == 0 && crate::refresh::app_style(ex);
+        let esc = GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8001 != 0;
+        let v = lent_verdict((!fg.is_null()).then_some(pid), fg == panel, owner, app_window, esc);
+        // (once for each window: the host is let go before the z-order changes, which sends our windows messages)
+        if v == Lent::Stay && visible && let Some(shadow) = with(|h| (std::mem::replace(&mut h.under, fg as isize) != fg as isize).then_some(h.shadow)).flatten() {
+            let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            SetWindowPos(panel, fg, 0, 0, 0, 0, f);
+            SetWindowPos(shadow, panel, 0, 0, 0, 0, f);
+        }
+        v
+    }
 }
 
 /// The self-test opens real panels on a stage and must not take the user's focus.
@@ -149,6 +220,8 @@ pub fn init(hi: HINSTANCE, scale: f32, bar: HWND, notify: fn()) -> bool {
         shown: (0, 0, 0, 0, 0, 0),
         scrim_shown: 0,
         thumbs: Thumbs::new(live),
+        lent: None,
+        under: 0,
     }));
     true
 }
@@ -371,6 +444,7 @@ impl Host {
     fn hide(&mut self) {
         let tipped = self.popup.as_ref().is_some_and(|p| p.hovered().is_some()); // its tooltip must not outlive it (Esc while one shows)
         let had = self.popup.take().is_some(); // its surfaces go off the windows' visuals with it
+        (self.lent, self.under) = (None, 0);
         if tipped {
             super::tip::hide();
         }
@@ -544,11 +618,40 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             if with(|h| h.popup.as_ref().is_some_and(Popup::is_modal)).unwrap_or(false) {
                 return 0;
             }
-            // SAFETY: reading the button state; a timer on our own window.
-            if wait && unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
+            // a click was just handed to a tray icon's program, and this is its menu or window taking the focus: the panel is lent
+            let lent = with(|h| h.popup.as_ref().is_some_and(|p| !p.is_closing()) && h.lent.is_some_and(|(_, t)| now().saturating_sub(t) < LEND_MS)).unwrap_or(false);
+            // SAFETY: reading the button and key state; a timer on our own window.
+            if lent {
+                unsafe {
+                    GetAsyncKeyState(VK_ESCAPE as i32); // an Esc pressed before now is not for the lent panel
+                    SetTimer(hwnd, 7, 50, None);
+                }
+            } else if wait && unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
                 unsafe { SetTimer(hwnd, 6, 150, None) };
             } else {
                 lost_focus();
+            }
+        }
+        // the panel has the focus again (a click on it): it is no longer lent, and stands over everything as before
+        WM_ACTIVATE => {
+            kill_timer(hwnd, 7);
+            with(|h| {
+                if std::mem::take(&mut h.under) != 0 {
+                    h.stack();
+                }
+            });
+            // SAFETY: the default procedure of our own window (it gives the window the keyboard).
+            return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+        }
+        WM_TIMER if wp == 7 => {
+            // SAFETY: on the panel's own thread, for its own window.
+            match unsafe { lent_now(hwnd) } {
+                Lent::Stay => {}
+                Lent::Back => kill_timer(hwnd, 7),
+                Lent::Close => {
+                    kill_timer(hwnd, 7);
+                    lost_focus();
+                }
             }
         }
         WM_TIMER if wp == 6 => {
@@ -598,5 +701,27 @@ impl Host {
         let Some((text, along, top)) = p.tip() else { return super::tip::hide() };
         let place = super::tip::Place { side: Side::Bottom, along, edge: top - (8.0 * self.scale).round() as i32, mon: (0, 0, 0, 0) }.on(p.monitor());
         super::tip::show(&text, place, 500, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lent_panel_waits_for_the_programs_menu_and_closes_for_esc_another_program_or_a_real_window() {
+        let owner = 40;
+        // the program's hidden window has the focus while its menu is open, or a flyout of its own stands in front
+        assert_eq!(lent_verdict(Some(owner), false, owner, false, false), Lent::Stay);
+        assert_eq!(lent_verdict(None, false, owner, false, false), Lent::Stay, "between two windows: the next look decides");
+        // a click on the panel gives it the focus back
+        assert_eq!(lent_verdict(Some(7), true, owner, false, false), Lent::Back);
+        assert_eq!(lent_verdict(Some(7), true, owner, false, true), Lent::Back, "its own Esc comes as a key");
+        // the user is done: a click elsewhere, the program's own window in front, Esc
+        assert_eq!(lent_verdict(Some(41), false, owner, false, false), Lent::Close);
+        assert_eq!(lent_verdict(Some(41), false, owner, true, false), Lent::Close);
+        assert_eq!(lent_verdict(Some(owner), false, owner, true, false), Lent::Close, "the panel would hang over the window");
+        assert_eq!(lent_verdict(Some(owner), false, owner, false, true), Lent::Close);
+        assert_eq!(lent_verdict(None, false, owner, false, true), Lent::Close);
     }
 }
