@@ -22,7 +22,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
-use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
 use winrust_ui::{
     anim,
@@ -36,6 +35,8 @@ use super::{Art, View, controls, layout};
 use crate::engine::{self, Config, Engine, EngineKind, Frame, FrameData};
 use crate::look;
 use crate::model::{self, Player};
+use crate::shell;
+use crate::smtc;
 use crate::store;
 use crate::probe;
 use crate::types::{Cmd, Event, Fx, MSG_ENGINE, MSG_PROBE, MSG_TICK, Media, Ms, Source, Stand};
@@ -171,6 +172,8 @@ pub(super) struct Live {
     next_tag: u32,
     settings_due: Option<Ms>,
     awake: bool,
+    /// The media keys and the bar's media tile (step 3.2); none where the system gave no controls for the window.
+    smtc: Option<smtc::Smtc>,
     buffered_at: Ms,
     /// The whole second of the position as the bar was last drawn at it.
     second: i64,
@@ -203,6 +206,7 @@ impl Live {
             next_tag: 1,
             settings_due: None,
             awake: false,
+            smtc: None,
             buffered_at: 0,
             second: -1,
             title: String::new(),
@@ -314,6 +318,17 @@ impl View {
     /// `App::start`: the window exists, and what was asked for on the command line is queued as a command for the UI thread.
     pub(super) fn start_live(&mut self, hwnd: isize) {
         self.live.hwnd = hwnd;
+        if hwnd != 0 && self.live.system {
+            // the buttons of the system's media controls come from a thread of its own: they only leave their command for this one
+            let inbox = self.live.inbox.clone();
+            self.live.smtc = smtc::Smtc::new(hwnd, move |cmd| {
+                if let Ok(mut q) = inbox.lock() {
+                    q.push(cmd);
+                }
+                window::post(hwnd, MSG_PROBE, 0, 0);
+            })
+            .ok();
+        }
         if hwnd != 0 && !self.live.boot.is_empty() {
             let files = std::mem::take(&mut self.live.boot);
             self.leave(Cmd::Open(files));
@@ -375,6 +390,7 @@ impl View {
             }
         }
         self.sync_ticker();
+        self.sync_media();
         if self.live.hwnd != 0 {
             let title = self.title();
             if title != self.live.title {
@@ -502,8 +518,15 @@ impl View {
     fn keep_awake(&mut self, on: bool) {
         if self.live.system && self.live.awake != on {
             self.live.awake = on;
-            // SAFETY: a flag of this thread; `ES_CONTINUOUS` alone gives it back.
-            unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+            shell::keep_awake(on);
+        }
+    }
+
+    /// What the system's media controls show: the file, the state, the place, which of Previous and Next work. Told after every command
+    /// and every tick; `Smtc::update` says nothing to the system unless something changed.
+    fn sync_media(&mut self) {
+        if let Some(s) = self.live.smtc.as_mut() {
+            let _ = s.update(&smtc::Info::of(&self.player), anim::now_ms());
         }
     }
 
@@ -702,6 +725,7 @@ impl View {
         self.exec(fx, cx);
         self.save_settings(true);
         self.keep_awake(false);
+        self.live.smtc = None;
         self.live.ticker = None;
         self.live.engine = None;
     }

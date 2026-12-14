@@ -4,6 +4,21 @@
 // steps 3.2 and 3.3: the file dialog and the screen kept awake (the imports are inside the functions, so that the other steps'
 // functions of this file stay apart from these)
 
+/// What `SetThreadExecutionState` is given: while a video plays the display and the system stay on (`ES_CONTINUOUS` keeps it until it is
+/// said again), otherwise `ES_CONTINUOUS` alone gives the power plan back.
+pub fn awake_flags(on: bool) -> u32 {
+    use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+    if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }
+}
+
+/// The screen must not sleep (`on`) or may again. A flag of the calling thread, so it is always the window's own thread that says it,
+/// and it goes with the thread when the program ends.
+pub fn keep_awake(on: bool) {
+    use windows_sys::Win32::System::Power::SetThreadExecutionState;
+    // SAFETY: sets a flag of this thread; nothing is passed by reference.
+    unsafe { SetThreadExecutionState(awake_flags(on)) };
+}
+
 /// The file dialog's filter: "label NUL patterns NUL ... NUL NUL", the patterns of one entry separated by `;`.
 pub fn dialog_filter(entries: &[(&str, String)]) -> Vec<u16> {
     let mut s = String::new();
@@ -67,6 +82,14 @@ mod tests {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn the_screen_is_held_awake_only_while_asked_and_released_with_one_flag() {
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+        assert_eq!(awake_flags(true), ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        // ES_CONTINUOUS alone clears the request: the display may sleep again
+        assert_eq!(awake_flags(false), ES_CONTINUOUS);
     }
 
     #[test]
