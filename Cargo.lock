@@ -549,6 +549,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rs-mmc"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+ "winrust-common",
+]
+
+[[package]]
 name = "rs-notepad"
 version = "0.1.0"
 dependencies = [

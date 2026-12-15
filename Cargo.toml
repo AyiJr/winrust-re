@@ -72,6 +72,7 @@ members = [
     "plugins/rs-devices",
     "plugins/rs-diskmgmt",
     "plugins/rs-regedit",
+    "plugins/rs-mmc",
     "plugins/debloat",
     "plugins/purge",
     "plugins/rust-settings",
