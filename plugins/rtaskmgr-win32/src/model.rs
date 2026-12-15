@@ -163,7 +163,20 @@ fn svc_display(d: &Data, pid: u32) -> Option<String> {
     Some(d.svcs.iter().find(|s| s.name == name).map_or(name, |s| s.display.clone()))
 }
 
+/// The program a Console Window Host serves: Windows starts one for every console program, as that program's child. `None` for any
+/// other process, and when the parent has quit (its pid may be another program's by now, which `started` tells).
+fn console_owner<'a>(d: &'a Data, p: &Proc) -> Option<&'a Proc> {
+    const HOST: &str = "conhost.exe";
+    if !p.name.eq_ignore_ascii_case(HOST) {
+        return None;
+    }
+    d.procs.iter().find(|o| o.pid == p.ppid && o.started <= p.started && !o.name.eq_ignore_ascii_case(HOST))
+}
+
 fn child_name(d: &Data, p: &Proc) -> String {
+    if let Some(o) = console_owner(d, p) {
+        return format!("{} \u{b7} {}", friendly(d, p), friendly(d, o));
+    }
     if p.name.eq_ignore_ascii_case("svchost.exe")
         && let Some(s) = svc_display(d, p.pid) {
             return tf!("Узел службы: {s}", "Service host: {s}", ja: "サービス ホスト: {s}", pt: "Host de serviço: {s}", zh: "服务主机：{s}");
@@ -256,10 +269,14 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
             // a WebView2 process goes into the group of the app that hosts it; with that app not running, into a WebView2 group of its
             // own per app; with the app unknown, into the one WebView2 group
             let apps: HashSet<String> = d.procs.iter().filter(|p| !webview::is_webview(&p.name)).map(|p| group_key(&p.name)).collect();
-            let key_of = |p: &Proc| match d.webview_of(p).and_then(|w| w.host.as_ref()) {
-                Some(h) if apps.contains(h) => h.clone(),
-                Some(h) => format!("{}@{h}", webview::EXE),
-                None => group_key(&p.name),
+            // a console host goes wherever the program it serves goes; one whose program has quit stays in the console hosts' group
+            let key_of = |p: &Proc| {
+                let p = console_owner(d, p).unwrap_or(p);
+                match d.webview_of(p).and_then(|w| w.host.as_ref()) {
+                    Some(h) if apps.contains(h) => h.clone(),
+                    Some(h) => format!("{}@{h}", webview::EXE),
+                    None => group_key(&p.name),
+                }
             };
             let mut groups: HashMap<String, Vec<&Proc>> = HashMap::new();
             for p in &d.procs {
@@ -527,6 +544,27 @@ mod tests {
         exp.insert(mine.key.clone());
         let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users) });
         assert!(rows2.iter().filter(|r| r.depth == 1).count() == mine.pids.len());
+    }
+
+    #[test]
+    fn a_console_host_sits_in_the_group_of_the_program_it_serves() {
+        let mut d = crate::demo::data();
+        let owner = d.procs.iter_mut().find(|p| !p.name.eq_ignore_ascii_case("svchost.exe")).expect("a program");
+        owner.started = 100;
+        let owner = owner.clone();
+        let host = |pid: u32, ppid: u32, started: u64| Proc { pid, ppid, started, name: "conhost.exe".into(), exe: None, title: None, mem: 8 << 20, ..owner.clone() };
+        // one served by a running program, one whose program quit, one whose parent's pid a newer program took
+        d.procs.extend([host(70_001, owner.pid, owner.started + 1), host(70_002, 70_900, 5), host(70_003, owner.pid, owner.started.saturating_sub(1))]);
+        let key = group_key(&owner.name);
+        let exp: HashSet<String> = [key.clone()].into();
+        let rows = build_rows(&d, &BuildCtx { page: Page::Processes, search: "", expanded: &exp, sort: default_sort(Page::Processes) });
+        let own = rows.iter().find(|r| r.key == key).expect("the program's group");
+        assert!(own.pids.contains(&70_001) && own.pids[0] != 70_001, "its console host is in its group, after its own processes: {:?}", own.pids);
+        let kid = rows.iter().find(|r| r.key == format!("{key}#70001")).expect("the host's row");
+        assert!(kid.cells[0].starts_with("conhost \u{b7} "), "the row says whose it is: {}", kid.cells[0]);
+        let lone = rows.iter().find(|r| r.key == "conhost.exe").expect("the console hosts nobody owns");
+        assert_eq!(lone.pids.len(), 2);
+        assert!(lone.pids.contains(&70_002) && lone.pids.contains(&70_003));
     }
 
     #[test]
