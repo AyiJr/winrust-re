@@ -35,7 +35,7 @@ thread_local! {
 }
 
 /// The timer (on the bar) that keeps letting the pointer go while the switcher is up.
-pub(crate) const SW_CLIP_TIMER: usize = 14;
+pub(crate) const SW_CLIP_TIMER: usize = 41; // not 14: that is `frame::PULSE_TIMER` on the same window, whose arm came first and ate this one
 /// The timer (on the bar) that brings the chosen window to the front again after Show desktop has put the others back.
 pub(crate) const SW_BACK_TIMER: usize = 24;
 
