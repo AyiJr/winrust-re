@@ -249,6 +249,7 @@ pub(crate) unsafe fn fs_update(_hwnd: HWND) {
         poll |= desktop_now(&bar) || bar.desk_hide.get() || FS_OFF.with_borrow(|off| off.contains_key(&(bar.hwnd as isize)));
     }
     FULLSCREEN.store(any_fs, Relaxed);
+    island::fs_changed();
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(main, 3, 250, None);

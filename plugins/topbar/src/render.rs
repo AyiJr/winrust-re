@@ -20,7 +20,9 @@ use ui::quick_popup as qp;
 use winrust_common::style::{Side, Style};
 
 mod demo;
+mod island;
 pub(crate) use demo::*;
+pub(crate) use island::{demo_facts, demo_track, render_island};
 
 /// Three windows far off the screen (a panel or the bar, its shadow, the scrim) and the per-frame timings of what the live UI
 /// does with its surfaces: composed windows (the live path) or, with `ulw`, layered ones.
@@ -108,6 +110,7 @@ pub(crate) unsafe fn bench() {
     }
     // Quick settings' sound list opening (the height of the panel moves with it)
     render_panel(&["unused.png".into(), "quick".into(), "click=23".into(), "width=2560".into(), "height=1440".into(), "bench".into()]);
+    island::bench();
     std::fs::remove_dir_all(scratch).expect("remove benchmark scratch directory");
 }
 
@@ -501,6 +504,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "hidesmart" => hide = i18n::style::AutoHide::Smart,
                 "alignl" => alignl = true,
                 "recent" => recent = true,
+                "island" => {} // `settings:widgets island`: read where the switches are set
                 "nokill" => {} // `jumplist nokill`: "End process" is switched off; read where the jump list is made
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
@@ -538,6 +542,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         i18n::style::set_apps_on(i18n::style::AppsOn::parse(&apps_on));
         i18n::style::set_other_bars(i18n::style::OtherBars::parse(&other_bars));
         i18n::style::FLAGS.iter().for_each(|f| f.reset()); // the switches of the settings pages as a new machine has them
+        i18n::style::ISLAND.set(args.iter().any(|a| a == "island")); // `settings:widgets island`: the Dynamic Island switched on
         if !t_given && what == "toast" {
             t = 800;
         }

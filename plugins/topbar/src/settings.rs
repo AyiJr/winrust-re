@@ -160,6 +160,7 @@ pub(crate) unsafe fn relook() {
     if let Some(a) = anchor(if i18n::style::SHOW_GEAR.get() { GEAR } else { 0 }) {
         ui::panel::reanchor(ui::panel::Id::Bar, a);
     }
+    island::tick(); // switched on or off, another shape, another opacity
 }
 
 /// "Follow Windows" of the Templates page: the bar's mode changed (Windows', or the Appearance row's pick), so the saved look

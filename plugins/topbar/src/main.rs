@@ -83,6 +83,8 @@ mod alarms;
 mod alarms_live;
 mod reminders;
 mod load;
+mod island;
+mod now_playing;
 use ui::bar::{self as barui, keys::*};
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*, qs::*, wins::*, appbar::*, icons::*, pins::*, fullscreen::*, snap::*, launch::*, jumplist::*, wndproc::*, refresh::*, frame::*};
 use windows::{
@@ -754,6 +756,10 @@ fn run() {
             }
             if rest.get(1).is_some_and(|w| w.starts_with("shot") || w.starts_with("rec-")) {
                 snip::render(&rest); // the screenshot picker and the recording overlay (snip.rs)
+                return;
+            }
+            if rest.get(1).is_some_and(|w| w == "island") {
+                render::render_island(&rest); // the Dynamic Island (render/island.rs)
                 return;
             }
             render::render_panel(&std::env::args().skip(i + 1).collect::<Vec<_>>());

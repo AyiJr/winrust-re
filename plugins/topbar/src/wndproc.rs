@@ -357,6 +357,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
             load::tick(); // the processor and memory widgets, while one is on
+            island::tick(); // the Dynamic Island, while it is on: the clock, the battery, the volume
             drag_hover::arm(); // the left button down: a drag from another window may be coming over the bar (#265)
             repaint_if_changed(hwnd, true);
         }

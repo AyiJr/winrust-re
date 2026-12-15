@@ -1,4 +1,4 @@
-//! `topbar --selftest [<dir>] [bar|thumbs|tip|panels|memory|all]`: the DirectComposition path on real windows, without touching the
+//! `topbar --selftest [<dir>] [bar|thumbs|tip|panels|memory|island|island-media|all]`: the DirectComposition path on real windows, without touching the
 //! running taskbar. Everything happens on a stage in the top left corner of the screen (a plain opaque window, 1000 x 340 px,
 //! topmost, never active) for a second or two. Each scene draws a frame twice, with the layered-window path (DIB, `blend`) and
 //! with the composed one (windows, DirectComposition), captures the screen with `BitBlt` and compares the pixels; the click
@@ -9,6 +9,7 @@ use render::{APPS, blend};
 use ui::bar::{Live, Net, View};
 use ui::gfx::{self, Gfx, Surface};
 use winrust_common::style::{Side, Style};
+mod island;
 
 const W: i32 = 1000;
 const H: i32 = 340;
@@ -152,6 +153,12 @@ pub(crate) unsafe fn run(args: &[String]) {
     let all = which == "all";
     if all || which == "messages" {
         messages(&st);
+    }
+    if which == "island" {
+        island::run(&st);
+    }
+    if which == "island-media" {
+        island::media(&st);
     }
     if which == "memory" {
         memory(&st);
