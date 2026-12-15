@@ -518,6 +518,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rs-events"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "windows-sys",
+ "winrust-common",
+ "winrust-ui",
+]
+
+[[package]]
 name = "rs-notepad"
 version = "0.1.0"
 dependencies = [
