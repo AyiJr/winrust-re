@@ -409,13 +409,16 @@ fn own_exe() -> Option<std::path::PathBuf> {
     crate::installed(r"rust-settings\rust-settings.exe")
 }
 
+/// The page of WinRust Settings that `uri` is, opened; false when it has none or is not installed.
+pub fn open_own(uri: &str) -> bool {
+    matches!((own_page(uri), own_exe()), (Some(page), Some(exe)) if Command::new(&exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok())
+}
+
 /// A second call while the first still waits is harmless.
 pub fn open(uri: &str) {
-    if let (Some(page), Some(exe)) = (own_page(uri), own_exe())
-        && Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
-        return;
+    if !open_own(uri) {
+        open_windows(uri);
     }
-    open_windows(uri);
 }
 
 /// WinRust Settings on its Apps page with `query` in the page's search box (an app's name: its row is the one left). Windows' own
