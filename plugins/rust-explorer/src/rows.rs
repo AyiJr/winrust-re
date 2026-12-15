@@ -206,18 +206,28 @@ pub(crate) fn tree_size(p: &std::path::Path, stale: &dyn Fn() -> bool) -> u64 {
 }
 
 /// Fills the Size column of the folders in `dir` in the background, one folder at a time; a new listing stops it.
-/// shortcut: walks with read_dir (no MFT, no cache); a drive root is skipped because that walk is the whole disk.
+/// shortcut: walks with read_dir (no MFT, no cache); a drive root or a spinning disk is skipped, because walking trees there is the whole
+/// disk seeking. One worker for all listings (a walk of an old listing ends at its next step, then the new one's names are taken).
 pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<String>) {
-    if desk() || dir.parent().is_none() || names.is_empty() { return; }
-    let (era, hw) = (GEN.load(Relaxed), h as usize);
-    std::thread::spawn(move || {
-        let stale = || GEN.load(Relaxed) != era;
-        for name in names {
-            let n = tree_size(&dir.join(&name), &stale);
-            if stale() { return; }
-            unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, Box::into_raw(Box::new((era, name, n))) as usize, 0) };
-        }
+    type Job = (u32, usize, PathBuf, Vec<String>);
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    if desk() || dir.parent().is_none() || names.is_empty() || jobs::seek_penalty(&dir) { return; }
+    let tx = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            for (era, hw, dir, names) in rx {
+                let stale = || GEN.load(Relaxed) != era;
+                for name in names {
+                    if stale() { break; }
+                    let n = tree_size(&dir.join(&name), &stale);
+                    if stale() { break; }
+                    unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, Box::into_raw(Box::new((era, name, n))) as usize, 0) };
+                }
+            }
+        });
+        tx
     });
+    let _ = tx.send((GEN.load(Relaxed), h as usize, dir, names));
 }
 
 #[cfg(test)]

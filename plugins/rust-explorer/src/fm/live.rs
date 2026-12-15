@@ -202,6 +202,7 @@ unsafe extern "system" fn subclass(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
         // SAFETY: our own timer and window.
         unsafe {
             KillTimer(h, DRIVES_TIMER);
+            crate::jobs::clear_seek_cache(); // a letter may be another disk now; the drives are asked again with the places
             PostMessageW(h, MSG_PLACES, 0, 0);
         }
         return 0;
