@@ -1,6 +1,7 @@
 //! The real system behind the Notifications, Privacy & security, Keyboard & mouse and Date & time pages (`os::Live` calls these).
 //! Only documented Win32 calls and the registry places Windows' own Settings keeps; three fixed programs are started with fixed
-//! arguments and nothing else (`tzutil /s <a key read from the registry>`, `w32tm /resync`, Defender's `MpCmdRun -Scan -ScanType 1`).
+//! arguments and nothing else (`tzutil /s <a key read from the registry>`, `w32tm /resync`, Defender's `MpCmdRun -Scan -ScanType 1`),
+//! and WinRust's own installer with `autoupdate on|off` (About's switch; with administrator rights, which Windows asks for).
 //! Nothing here is run by `--render`, `--bench`, `--selftest` or a test: they use the demo source.
 use std::{
     os::windows::process::CommandExt,
@@ -320,6 +321,43 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.contains(['\\', '/']) && id.len() < 200
 }
 
+/// Where the installer keeps WinRust's own settings for the whole PC.
+const WINRUST_UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
+
+/// The installed WinRust.exe (the installer, which also takes `autoupdate on|off`), when it is there.
+fn winrust_exe() -> Option<std::path::PathBuf> {
+    std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"WinRust\WinRust.exe")).filter(|p| p.is_file())
+}
+
+/// What the installer's `AutoUpdate` value means: WinRust updates itself unless the value is there and 0.
+pub fn auto_update_on(v: Option<u32>) -> bool {
+    v != Some(0)
+}
+
+/// Runs `exe` with administrator rights (Windows asks unless this window has them), without a window, and waits for it to end (a
+/// minute at most); true when it ran and ended with 0. A declined prompt is false, with no box of Windows about it.
+fn run_elevated_hidden(exe: &std::path::Path, args: &str) -> bool {
+    use windows_sys::Win32::{
+        System::Threading::{GetExitCodeProcess, WaitForSingleObject},
+        UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+    };
+    let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
+    // SAFETY: a zeroed structure with its size and NUL-terminated strings that outlive the call; the process handle is closed here.
+    unsafe {
+        let mut i: SHELLEXECUTEINFOW = std::mem::zeroed();
+        i.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        i.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+        (i.lpVerb, i.lpFile, i.lpParameters, i.nShow) = (verb.as_ptr(), file.as_ptr(), params.as_ptr(), SW_HIDE);
+        if ShellExecuteExW(&mut i) == 0 || i.hProcess.is_null() {
+            return false;
+        }
+        let mut code = 1u32;
+        let ended = WaitForSingleObject(i.hProcess, 60_000) == 0 && GetExitCodeProcess(i.hProcess, &mut code) != 0;
+        CloseHandle(i.hProcess);
+        ended && code == 0
+    }
+}
+
 pub fn flag(f: &Flag) -> Option<bool> {
     match f {
         Flag::Dnd => Some(["APPDATA", "ProgramData"].into_iter().find_map(|v| std::fs::read_to_string(dnd_file(v)?).ok()).is_some_and(|s| s.trim() == "1")),
@@ -329,6 +367,7 @@ pub fn flag(f: &Flag) -> Option<bool> {
             (unsafe { SystemParametersInfoW(SPI_GETMOUSE, 0, m.as_mut_ptr().cast(), 0) } != 0).then_some(m[2] != 0)
         }
         Flag::AutoTime => sys::string(HKEY_LOCAL_MACHINE, W32TIME, "Type").map(|t| !t.eq_ignore_ascii_case("NoSync")),
+        Flag::AutoUpdate => winrust_exe().map(|_| auto_update_on(sys::dword(HKEY_LOCAL_MACHINE, WINRUST_UNINSTALL, "AutoUpdate"))),
         Flag::Access(cap, who) => {
             let root = if *who == Who::Pc { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
             sys::string(root, &consent_key(*cap, who), "Value").map(|v| !v.eq_ignore_ascii_case("Deny"))
@@ -345,6 +384,14 @@ pub fn flag_set(f: &Flag, on: bool) -> bool {
             unsafe { SystemParametersInfoW(SPI_SETMOUSE, 0, m.as_mut_ptr().cast(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 }
         }
         Flag::AutoTime => set_string(HKEY_LOCAL_MACHINE, W32TIME, "Type", if on { "NTP" } else { "NoSync" }),
+        Flag::AutoUpdate => {
+            // the installer writes the choice (and keeps it over the next install). Whatever came of it, a declined prompt too, is no
+            // error to tell: the page reads the value again and the switch shows what is set
+            if let Some(exe) = winrust_exe() {
+                run_elevated_hidden(&exe, if on { "autoupdate on" } else { "autoupdate off" });
+            }
+            true
+        }
         Flag::Access(cap, who) => {
             if let Who::App(id) = who
                 && !valid_id(id)

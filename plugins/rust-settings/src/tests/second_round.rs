@@ -113,6 +113,30 @@ fn pointer_precision_and_the_clock_service_are_flags_and_a_refusal_is_told() {
 }
 
 #[test]
+fn about_has_the_auto_update_switch_only_where_winrust_is_installed_and_a_declined_prompt_is_no_error() {
+    let auto = |l: &Line| matches!(&l.row, Row::Flag(_, Flag::AutoUpdate));
+    // the installer's value: missing is on, 0 is off
+    assert!(crate::sysx::auto_update_on(None) && crate::sysx::auto_update_on(Some(1)) && !crate::sysx::auto_update_on(Some(0)));
+    // no WinRust.exe: no switch
+    let (s, _d) = win("about");
+    assert!(s.flat_of(auto).is_none());
+    // installed: the switch stands right under the version, and a click asks the installer
+    let (mut s, d) = win("about-update");
+    let flat = s.flat_of(auto).expect("the switch");
+    assert!(matches!(&s.line(flat - 1).unwrap().row, Row::Info(l, _) if l == "WinRust"), "under the version row");
+    assert_eq!(s.line(flat).unwrap().on, Some(true));
+    let cx = press(&mut s, auto, P_CTL);
+    assert_eq!(d.log(), vec!["flag_set AutoUpdate false"]);
+    assert!(toasts(&cx).is_empty());
+    assert_eq!(s.line(s.flat_of(auto).unwrap()).unwrap().on, Some(false), "the switch shows what is set now");
+    // the prompt for administrator rights was declined: the switch stays as it was, and nothing is said
+    d.deny_admin();
+    let cx = press(&mut s, auto, P_CTL);
+    assert!(toasts(&cx).is_empty(), "no error for a declined prompt");
+    assert_eq!(s.line(s.flat_of(auto).unwrap()).unwrap().on, Some(false));
+}
+
+#[test]
 fn the_try_it_field_takes_keys_and_does_nothing_with_them() {
     let (mut s, d) = win("keyboard");
     let flat = s.flat_of(|l| matches!(&l.row, Row::Cycle(_, _, Op::Try))).unwrap();

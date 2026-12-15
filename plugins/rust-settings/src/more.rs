@@ -78,6 +78,9 @@ pub enum Flag {
     MouseAccel,
     /// Windows sets the clock from the internet (the time service; changing it needs administrator rights).
     AutoTime,
+    /// WinRust updates itself (the installer keeps the choice for the whole PC; changing it runs the installer with administrator rights).
+    /// Unknown where WinRust is not installed.
+    AutoUpdate,
     Access(Cap, Who),
 }
 

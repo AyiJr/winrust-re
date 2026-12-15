@@ -19,7 +19,8 @@
 // Right-click menu page: values of `HKCU\...\Shell Extensions\Blocked` with the data "WinRust" (menu.rs); for the
 // new pages (sysx.rs): the notification and consent-store values of `HKCU`, the keyboard, mouse and international values, the bar's own
 // dnd.txt, and with administrator rights the time service's type and the PC-wide permission; `tzutil /s`, `w32tm /resync` and Defender's
-// `MpCmdRun -Scan -ScanType 1` are started with fixed arguments;
+// `MpCmdRun -Scan -ScanType 1` are started with fixed arguments; About's "Update automatically" runs WinRust's installer with
+// `autoupdate on|off` and administrator rights (Windows asks) and shows what the installer's value says afterwards;
 // started: a program's own uninstaller after a second click, and this exe again for the night-light filter. No shell, no strings run as commands.
 // Display: resolution, refresh rate, scale (undocumented DisplayConfig type -4, the one Windows' Settings uses), orientation, HDR.
 // Several displays: pick the display the rows act on, extend/duplicate/one screen only (confirmed like a resolution), make main.

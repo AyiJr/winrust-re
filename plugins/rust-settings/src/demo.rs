@@ -26,7 +26,7 @@ use windows_sys::core::GUID;
 mod answers; // impl Os for Demo
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, the pages, and a few more.
-pub const STATES: [&str; 89] = [
+pub const STATES: [&str; 90] = [
     "display", "sound", "power", "network", "bluetooth", "apps", "update", "personal", "about", "battery-charging", "battery-on-battery", "battery-low", "battery-none", "net-wifi", "net-ethernet", "net-no-wifi-adapter",
     "net-offline", "net-airplane", "identify", "bt-paired", "bt-searching", "bt-needs-pin", "bt-off", "wu-up-to-date", "wu-available", "wu-installing", "wu-restart", "dialog-none", "dialog-keep-display", "appearance-dark",
     "appearance-light", "appearance-night-light", "wifi-password", "wifi-connected-open", "adapter-open", "dropdown", "search", "search-page", "search-none", "display-single", "sound-muted", "power-plans-many", "update-checking",
@@ -34,7 +34,7 @@ pub const STATES: [&str; 89] = [
     "privacy-location", "defaults", "defaults-lookup", "defaults-none", "wu-stale", "wu-available-optional", "wu-downloading", "wu-restart-schedule", "wu-scheduled", "wu-failed", "wu-history", "wu-restart-dialog",
     "bt-pair-compare", "bt-pair-compare-late", "bt-pair-display", "bt-pair-pin", "bt-pair-pin-wrong", "bt-pair-connecting", "bt-pair-connected",
     "bt-pair-failed", "bt-pair-timeout", "bt-pair-other", "bt-pair-long-name", "bt-pair-cancelled", "bt-pair-unsupported", "bt-pair-row-failed",
-    "menu", "menu-saved", "menu-search", "menu-loading", "menu-empty",
+    "menu", "menu-saved", "menu-search", "menu-loading", "menu-empty", "about-update",
 ];
 
 fn guid() -> GUID {
@@ -491,6 +491,9 @@ impl Demo {
                 s.flags.insert(format!("{:?}", Flag::Access(Cap::Cam, Who::Pc)), false);
             }
             "privacy-scanning" => s.security.scanning = true,
+            "about-update" => {
+                s.flags.insert(format!("{:?}", Flag::AutoUpdate), true); // WinRust is installed, and updates itself
+            }
             "menu-loading" => s.menu = None,
             "menu-empty" => s.menu = Some(Vec::new()),
             // "After hiding one" of the design: Dropbox is hidden too
@@ -538,7 +541,7 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
         "privacy" | "privacy-camera-off" | "privacy-scanning" | "privacy-location" => crate::PRIVACY_PAGE,
         "keyboard" => crate::KEYBOARD_PAGE,
         "time" => crate::TIME_PAGE,
-        "about" => crate::ABOUT_PAGE,
+        "about" | "about-update" => crate::ABOUT_PAGE,
         _ => 0,
     };
     let mut s = crate::app::Settings::new(page);

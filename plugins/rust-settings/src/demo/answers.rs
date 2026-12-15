@@ -549,13 +549,18 @@ impl Os for Demo {
     }
     fn flag(&self, f: &Flag) -> Option<bool> {
         // Do not disturb starts off; everything else the demo does not know is allowed
-        Some(self.with(|s| s.flags.get(&format!("{f:?}")).copied().unwrap_or(*f != Flag::Dnd)))
+        // WinRust is not installed on the demo machine unless the state says so ("about-update")
+        self.with(|s| s.flags.get(&format!("{f:?}")).copied().or((*f != Flag::AutoUpdate).then_some(*f != Flag::Dnd)))
     }
     fn flag_set(&self, f: &Flag, on: bool) -> bool {
         self.note(format!("flag_set {f:?} {on}"));
         self.with(|s| {
             if s.deny_admin && matches!(f, Flag::AutoTime | Flag::Access(_, Who::Pc)) {
                 return false;
+            }
+            // the installer asks for administrator rights itself: a declined prompt changes nothing and is no error
+            if s.deny_admin && *f == Flag::AutoUpdate {
+                return true;
             }
             s.flags.insert(format!("{f:?}"), on);
             true
