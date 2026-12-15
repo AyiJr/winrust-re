@@ -559,6 +559,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rs-regedit"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "windows-sys",
+ "winrust-common",
+ "winrust-ui",
+]
+
+[[package]]
 name = "rs-shell"
 version = "0.1.0"
 dependencies = [
