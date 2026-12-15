@@ -53,36 +53,95 @@ pub(crate) unsafe fn icon_path(p: &str) -> String {
 pub(crate) const WM_ICONS: u32 = WM_APP + 9;
 pub(crate) static ICONS_DONE: std::sync::Mutex<Vec<(String, isize)>> = std::sync::Mutex::new(Vec::new());
 
+/// Where the IME's composition text and candidate list go, in client pixels: (x, composition y, candidate y). x is where draw() puts the
+/// caret (the end of the text, kept inside the input area); the composition runs at the input row and the candidate list opens just under
+/// the whole row, so neither the card nor the typed text hides it (#138).
+fn ime_spot(scale: f32, text_w: i32, client_right: i32) -> (i32, i32, i32) {
+    let p = |v: i32| (v as f32 * scale).round() as i32;
+    ((p(58) + text_w + p(2)).min(client_right - p(24)).max(p(24)), p(INPUT_H) / 2 - p(12), p(INPUT_H) + p(6))
+}
+
 /// The input row draws its own caret, so the IME is told where it is: the composition text and the candidate list
-/// then open under the typed text instead of at the card's corner, hidden by it (#138).
+/// then open under the typed text instead of at the card's corner. The card is a borderless popup with no child controls, so the IME has
+/// nothing to anchor to and would fall back to (0, 0): the position is stated again whenever the text or the input method changes
+/// (`ime_follow`), not only when a composition starts (after upstream #411).
 pub(crate) unsafe fn place_ime(h: HWND) {
     use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow};
     let (scale, font, text) = st(|s| (s.scale, s.fonts[F_INPUT], s.text.clone()));
-    let p = |v: i32| (v as f32 * scale).round() as i32;
     let mut rc: RECT = zeroed();
-    GetClientRect(h, &mut rc);
+    if GetClientRect(h, &mut rc) == 0 {
+        return;
+    }
     let dc = GetDC(h);
     let old = SelectObject(dc, font as _);
     let mut size: SIZE = zeroed();
     GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32, &mut size);
     SelectObject(dc, old);
     ReleaseDC(h, dc);
-    // the same spot draw() puts the caret: the end of the text, kept inside the input area
-    let x = (p(58) + size.cx + p(2)).min(rc.right - p(24));
-    let (top, bottom) = (p(INPUT_H) / 2 - p(14), p(INPUT_H) / 2 + p(14));
+    let (x, top, bottom) = ime_spot(scale, size.cx, rc.right);
     let imc = ImmGetContext(h);
-    if imc.is_null() {
-        return;
+    if !imc.is_null() {
+        let mut cf: COMPOSITIONFORM = zeroed();
+        cf.dwStyle = CFS_POINT;
+        cf.ptCurrentPos = POINT { x, y: top };
+        ImmSetCompositionWindow(imc, &cf);
+        let mut cand: CANDIDATEFORM = zeroed();
+        cand.dwStyle = CFS_CANDIDATEPOS;
+        cand.ptCurrentPos = POINT { x, y: bottom };
+        ImmSetCandidateWindow(imc, &cand);
+        ImmReleaseContext(h, imc);
     }
-    let mut cf: COMPOSITIONFORM = zeroed();
-    cf.dwStyle = CFS_POINT;
-    cf.ptCurrentPos = POINT { x, y: top };
-    ImmSetCompositionWindow(imc, &cf);
-    let mut cand: CANDIDATEFORM = zeroed();
-    cand.dwStyle = CFS_CANDIDATEPOS;
-    cand.ptCurrentPos = POINT { x, y: bottom };
-    ImmSetCandidateWindow(imc, &cand);
-    ImmReleaseContext(h, imc);
+    // kept for the TSF fallback: `WM_IME_REQUEST` asks for these when no hIMC could be set directly (Microsoft Pinyin and other TSF IMEs)
+    st(|s| s.ime = Some((x, top, bottom)));
+}
+
+/// Restates the IME position after anything that can move the caret or hand the card to another input method.
+pub(crate) unsafe fn ime_follow(h: HWND) {
+    // only while the card is on screen: a hidden card has no caret to point at
+    if IsWindowVisible(h) != 0 && st(|s| s.ta > 0.0) {
+        place_ime(h);
+    }
+}
+
+/// `WM_IME_REQUEST`: a TSF input method asks where its text and its list belong. `wp` names the question, `lp` the struct to fill in;
+/// a non-zero result means "answered".
+pub(crate) unsafe fn ime_request(wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, IMR_CANDIDATEWINDOW, IMR_COMPOSITIONWINDOW};
+    let Some((x, top, bottom)) = st(|s| s.ime) else { return 0 };
+    if lp == 0 {
+        return 0;
+    }
+    match wp as u32 {
+        IMR_COMPOSITIONWINDOW => {
+            let cf = lp as usize as *mut COMPOSITIONFORM;
+            (*cf).dwStyle = CFS_POINT;
+            (*cf).ptCurrentPos = POINT { x, y: top };
+            1
+        }
+        IMR_CANDIDATEWINDOW => {
+            let cand = lp as usize as *mut CANDIDATEFORM;
+            (*cand).dwIndex = 0;
+            (*cand).dwStyle = CFS_CANDIDATEPOS;
+            (*cand).ptCurrentPos = POINT { x, y: bottom };
+            1
+        }
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+
+    #[test]
+    fn the_candidate_list_opens_under_the_input_row_at_the_end_of_the_text() {
+        let (x, top, bottom) = ime_spot(1.0, 100, 680);
+        assert_eq!(x, 58 + 100 + 2);
+        assert!(top < INPUT_H && bottom > INPUT_H, "composition inside the row, the list just under it");
+        assert_eq!(ime_spot(1.0, 5000, 680).0, 680 - 24, "long text keeps the spot inside the input area");
+        assert_eq!(ime_spot(1.0, 0, 10).0, 24, "never left of the input's start");
+        assert_eq!(ime_spot(2.0, 100, 1360), (2 * (58 + 2) + 100, INPUT_H - 24, 2 * INPUT_H + 12));
+    }
 }
 
 pub(crate) unsafe fn ensure_icons(h: HWND) {

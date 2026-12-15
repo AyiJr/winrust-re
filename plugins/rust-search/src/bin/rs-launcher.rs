@@ -145,6 +145,7 @@ struct St {
     run: bool,              // Run mode (Win+R through the topbar): rows are commands, Enter starts the selected one
     run_src: Vec<run::Src>, // where each row of `results` comes from, in Run mode
     programs: Vec<String>,  // what Run can start by name (PATH, App Paths): read when Run mode opens
+    ime: Option<(i32, i32, i32)>, // (caret x, composition y, candidate y) for the TSF fallback, see `place_ime`
 }
 thread_local!(static ST: RefCell<St> = RefCell::new(St::default()));
 
@@ -257,6 +258,7 @@ unsafe fn show(h: HWND, run: bool) {
     SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
     SetWindowPos(h, HWND_TOPMOST, x, y + slide, w, hgt, SWP_SHOWWINDOW);
     winrust_common::fg::force(h); // a plain SetForegroundWindow may be refused: the card shows, typing goes elsewhere (#72)
+    place_ime(h); // before the first keystroke: an IME turned on inside the card must not fall back to (0, 0)
     SetTimer(h, T_CARET, 530, None);
     start_anim(h);
 }
@@ -467,6 +469,7 @@ unsafe fn text_changed(h: HWND) {
     } else {
         SetTimer(h, T_DEBOUNCE, 70, None); // wait for a pause in typing before asking
     }
+    ime_follow(h); // the caret moved with the text: keep the candidate list under it
     InvalidateRect(h, null(), 0);
 }
 
@@ -716,6 +719,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
             place_ime(h);
             DefWindowProcW(h, m, wp, lp)
+        }
+        // the input method changed (another IME or layout, or the IME was switched on again): the old position went with it, so state it
+        // once more (after upstream #411). Without it the candidate list of the newly picked IME opened at the screen's top-left corner.
+        WM_INPUTLANGCHANGE | WM_IME_SETCONTEXT | WM_SETFOCUS => {
+            ime_follow(h);
+            DefWindowProcW(h, m, wp, lp)
+        }
+        // a TSF input method asks the window where its composition and its candidate list go instead of being told
+        WM_IME_REQUEST => {
+            let r = ime_request(wp, lp);
+            if r != 0 { r } else { DefWindowProcW(h, m, wp, lp) }
         }
         WM_ICONS => {
             let done = std::mem::take(&mut *ICONS_DONE.lock().unwrap());
