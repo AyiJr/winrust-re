@@ -337,6 +337,10 @@ pub trait Content {
     fn tip(&self, _id: i32) -> Option<(String, Rect)> {
         None
     }
+    /// The tooltip of `id` stands over the item itself, not over the panel (an item low in a tall panel).
+    fn tip_at_item(&self, _id: i32) -> bool {
+        false
+    }
     /// How long after opening the content still moves by itself (its staggered items), in ms.
     fn settle(&self) -> u32 {
         0
@@ -877,9 +881,18 @@ impl Popup {
     /// The tooltip of the hovered item and the place it wants: above the box (device pixels along the bar).
     #[must_use]
     pub fn tip(&self) -> Option<(String, i32, i32)> {
-        let (text, r) = self.content.tip(self.hover?)?;
+        let id = self.hover?;
+        let (text, r) = self.content.tip(id)?;
         let s = self.scale;
-        Some((text, self.at.0 + ((r.cx()) * s).round() as i32, self.at.1))
+        let top = if self.content.tip_at_item(id) { (r.y * s).round() as i32 } else { 0 };
+        Some((text, self.at.0 + ((r.cx()) * s).round() as i32, self.at.1 + top))
+    }
+
+    /// The caret of the content's text field (a [`winrust_ui::widgets::field`]) in the window's DIPs, for the IME, and the scale.
+    #[must_use]
+    pub fn ime_caret(&self) -> Option<(Rect, f32)> {
+        let (ix, iy) = self.inset();
+        self.mo.hits.caret.map(|r| (r.shift(ix, iy), self.scale))
     }
 
     fn entry_progress(&self, now: u64) -> f32 {

@@ -1,5 +1,5 @@
-//! topbar: the card of a ring (the design's `.rg`): what rings, Snooze (or «+1 min» for a timer) and Stop, at the top of the
-//! screen. It does not take the focus and does not close when another window is clicked; the bar opens it when something
+//! topbar: the card of a ring (the design's `.rg`): what rings, Snooze (or «+1 min» for a timer) and Stop (Done for a reminder), at
+//! the top of the screen. It does not take the focus and does not close when another window is clicked; the bar opens it when something
 //! starts ringing and closes it when nothing rings any more.
 use super::anim::SNAP;
 use super::gfx::{Align, Canvas, Font, Gfx, Rect, Rgba};
@@ -12,6 +12,9 @@ const W: f32 = 400.0;
 const H: f32 = 130.0;
 const SNOOZE: i32 = 1;
 const STOP: i32 = 2;
+
+/// The calendar page with a tick of a reminder.
+const REMINDER: &str = "M5 6.5h14v13H5zM5 10.5h14M9 4v4M15 4v4M9.5 15l2 2 3.5-3.5";
 
 const T1: Rgba = Rgba::hex(0xeceef4);
 const T3: Rgba = Rgba::hex(0x8a90a2);
@@ -32,6 +35,11 @@ impl RingCard {
 
     fn read(&mut self) {
         (self.ring, self.h12) = live::with(|s| (s.rings.first().cloned(), s.prefs.h12));
+    }
+
+    /// A reminder's card without a sound stands still.
+    fn quiet(&self) -> bool {
+        self.ring.as_ref().is_some_and(|r| r.quiet)
     }
 
     fn can_snooze(&self) -> bool {
@@ -80,7 +88,7 @@ impl Content for RingCard {
     }
 
     fn pulse(&self) -> u32 {
-        33
+        if self.quiet() { 1000 } else { 33 }
     }
 
     fn escape(&mut self) -> bool {
@@ -95,7 +103,7 @@ impl Content for RingCard {
         let timer = r.kind == Kind::Timer;
         // the glyph in its tile, two rings spreading from it (`al_rgw`) and the bell rocking (`al_rgb`)
         let tile = Rect::new(14.0, 14.0, 48.0, 48.0);
-        for delay in [0, 900] {
+        for delay in [0, 900].into_iter().filter(|_| !r.quiet) {
             let t = ((now + 1800 - delay) % 1800) as f32 / 1800.0;
             let e = 1.0 - (1.0 - t).powi(2);
             let k = 1.0 + 0.7 * e;
@@ -104,8 +112,12 @@ impl Content for RingCard {
         }
         c.fill(tile, 16.0, a.alpha(0.24));
         let ph = (now % 900) as f32 / 900.0;
-        let turn = -12.0 * (ph * std::f32::consts::TAU).cos();
-        let glyph = if timer { super::icons::TIMER } else { super::icons::ALARM };
+        let turn = if r.quiet { 0.0 } else { -12.0 * (ph * std::f32::consts::TAU).cos() };
+        let glyph = match r.kind {
+            Kind::Timer => super::icons::TIMER,
+            Kind::Reminder => REMINDER,
+            Kind::Alarm => super::icons::ALARM,
+        };
         // rocking about the top of the glyph (`transform-origin: 50% 10%`)
         let pivot = (tile.cx(), tile.cy() - 12.0 + 2.4);
         c.rotated(pivot.0, pivot.1, turn, |c| c.icon(glyph, (tile.cx(), tile.cy()), 24.0, 1.9, a.accent_text(), 0.0));
@@ -114,6 +126,13 @@ impl Content for RingCard {
         let (title, sub) = if timer {
             let t = t!("Таймер завершён", "Timer finished", ja: "タイマーが終了しました", pt: "Timer concluído", zh: "计时器已结束");
             (name.map_or(t.to_string(), |n| format!("{t} · {n}")), al::dur(r.total, true))
+        } else if r.kind == Kind::Reminder {
+            let word = t!("Напоминание", "Reminder", ja: "リマインダー", pt: "Lembrete", zh: "提醒");
+            let at = super::alarms_panel::clock_line(r.h, r.m, self.h12);
+            // one that was missed on another day says which
+            let today = live::tz().to_local(live::now()).div_euclid(86_400);
+            let when = if r.day == today { at } else { format!("{}, {at}", super::cal_popup::month_day(al::civil_from_days(r.day))) };
+            (name.unwrap_or(word).to_string(), format!("{when} · {word}"))
         } else {
             let word = t!("Будильник", "Alarm", ja: "アラーム", pt: "Alarme", zh: "闹钟");
             (name.unwrap_or(word).to_string(), format!("{} · {word}", super::alarms_panel::clock_line(r.h, r.m, self.h12)))
@@ -122,7 +141,9 @@ impl Content for RingCard {
         let tw = W - tx - 14.0 - 14.0 - 21.0;
         c.text_fit(&title, Rect::new(tx, 38.0 - 21.0, tw, 20.0), Font::new(16.0, 600), T1, Align::Start);
         c.text_fit(&sub, Rect::new(tx, 38.0 + 3.0, tw, 16.0), Font::new(12.5, 400), T3, Align::Start);
-        super::alarms_panel::eq(c, Rect::new(W - 14.0 - 21.0, 38.0 - 10.0, 21.0, 20.0), a.accent_text(), 4, 3.0, now);
+        if !r.quiet {
+            super::alarms_panel::eq(c, Rect::new(W - 14.0 - 21.0, 38.0 - 10.0, 21.0, 20.0), a.accent_text(), 4, 3.0, now);
+        }
         // the buttons
         let (snooze, stop) = self.buttons();
         if let Some(s) = snooze {
@@ -133,7 +154,8 @@ impl Content for RingCard {
         }
         let h = f.hover(STOP, 150, SNAP);
         c.fill(stop, 13.0, a.accent_fill().mix(Rgba::pure_white(1.0), 0.1 * h));
-        c.text(t!("Выключить", "Stop", ja: "停止", pt: "Parar", zh: "停止"), stop, Font::new(13.0, 600), Rgba::pure_white(1.0), Align::Center);
+        let label = if r.kind == Kind::Reminder { t!("Готово", "Done", ja: "完了", pt: "Pronto", zh: "完成") } else { t!("Выключить", "Stop", ja: "停止", pt: "Parar", zh: "停止") };
+        c.text(label, stop, Font::new(13.0, 600), Rgba::pure_white(1.0), Align::Center);
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<i32> {

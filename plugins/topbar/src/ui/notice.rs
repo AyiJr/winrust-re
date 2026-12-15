@@ -525,6 +525,8 @@ const HEAD_H: f32 = 52.0;
 const PAD: f32 = 10.0;
 const ITEM_W: f32 = W - 2.0 * PAD;
 const EMPTY_H: f32 = 128.0;
+/// What is in the empty card: the bell, its line and the Undo button.
+const EMPTY_IN: f32 = 40.0 + 8.0 + 16.0 + 8.0 + 28.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Entry {
@@ -630,7 +632,7 @@ impl Centre {
     #[must_use]
     pub fn new(room: f32) -> Self {
         Self {
-            room: room.max(HEAD_H + EMPTY_H),
+            room: room.max(HEAD_H),
             iw: ITEM_W,
             lay: Layout::default(),
             scroll: 0.0,
@@ -644,6 +646,11 @@ impl Centre {
             replying: None,
             snap: None,
         }
+    }
+
+    /// The calendar under it has grown or shrunk: the card gives way to it.
+    pub fn set_room(&mut self, room: f32) {
+        self.room = room.max(HEAD_H);
     }
 
     #[must_use]
@@ -706,9 +713,12 @@ impl Centre {
         } else {
             let since = *self.empty_since.get_or_insert(now);
             until = until.max(since + 300);
-            lay.empty = Some(Rect::new(0.0, list_top, W, EMPTY_H));
+            // the picture closes up a little when the room is short, and goes when not even its contents fit
+            let left = self.room - list_top;
+            let h = if left < EMPTY_IN { 0.0 } else { left.min(EMPTY_H) };
+            lay.empty = Some(Rect::new(0.0, list_top, W, h));
             lay.view = Rect::new(0.0, list_top, W, 0.0);
-            lay.h = list_top + EMPTY_H;
+            lay.h = list_top + h;
             self.scroll = 0.0;
         }
         lay.content = content;
@@ -738,10 +748,9 @@ impl Centre {
             let bw = m.width(t!("Выключить", "Turn off", ja: "オフにする", pt: "Desativar", zh: "关闭"), Font::new(12.0, 600)).ceil() + 20.0;
             hits.push(Entry { rect: Rect::new(s.x + s.w - 6.0 - bw, s.y + 6.0, bw, 28.0), hit: Hit::DndOff, group: None, scrolls: false });
         }
-        if lay.empty.is_some() && snap.undo {
+        if let Some(e) = lay.empty.filter(|e| e.h > 0.0 && snap.undo) {
             let bw = m.width(t!("Отменить", "Undo", ja: "元に戻す", pt: "Desfazer", zh: "撤销"), Font::new(12.0, 600)).ceil() + 24.0;
-            // 40 + 8 + 16 + 8 + 28 centred in 128
-            let top = list_top + (EMPTY_H - (40.0 + 8.0 + 16.0 + 8.0 + 28.0)) / 2.0;
+            let top = e.y + (e.h - EMPTY_IN) / 2.0;
             hits.push(Entry { rect: Rect::new((W - bw) / 2.0, top + 40.0 + 8.0 + 16.0 + 8.0, bw, 28.0), hit: Hit::Undo, group: None, scrolls: false });
         }
         for (gi, g) in groups.iter().enumerate() {
@@ -1015,7 +1024,10 @@ impl Centre {
 
     fn draw_empty(&self, c: &mut Canvas<'_>, tw: &mut dyn Tween, on: Option<Hit>, (lay, r): (&Layout, Rect), snap: &Snap, now: u64) {
         let e = SPRING.ease((now.saturating_sub(self.empty_since.unwrap_or(now)) as f32 / 300.0).min(1.0));
-        let top = r.y + (EMPTY_H - (40.0 + 8.0 + 16.0 + 8.0 + 28.0)) / 2.0 + if snap.undo { 0.0 } else { 6.0 };
+        if r.h <= 0.0 {
+            return;
+        }
+        let top = r.y + (r.h - EMPTY_IN) / 2.0 + if snap.undo { 0.0 } else { 6.0 };
         c.faded(e, |c| {
             c.transformed(r.cx(), r.cy(), lerp(0.96, 1.0, e), 0.0, 0.0, |c| {
                 c.circle(r.cx(), top + 20.0, 20.0, Rgba::white(0.06));
@@ -1076,8 +1088,11 @@ impl Centre {
             }
         });
         // `mask-image: linear-gradient(#000 calc(100% - 22px), transparent)`: the last 22 px of the list fade into the card
-        let fade = Rect::new(PAD, view.y + view.h - 22.0, self.iw, 22.0);
-        c.gradient(fade, 12.0, CARD.alpha(0.0), CARD);
+        if view.h > 22.0 {
+            let fade = Rect::new(PAD, view.y + view.h - 22.0, self.iw, 22.0);
+            c.gradient(fade, 0.0, CARD.alpha(0.0), CARD);
+            c.round_corners(Rect::new(0.0, 0.0, W, lay.h), 22.0); // a list cut short reaches the card's round corners
+        }
         if lay.content > view.h + 0.5 {
             let k = view.h / lay.content;
             let (th, ty) = ((view.h * k).max(24.0), view.y + (view.h - (view.h * k).max(24.0)) * self.scroll / (lay.content - view.h));

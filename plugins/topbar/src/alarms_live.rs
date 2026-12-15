@@ -1,8 +1,10 @@
 //! topbar: the alarms running on the bar (see `alarms`): the one store and its file (`%APPDATA%\WinRust\alarms.txt`), one
 //! timer of the main bar's window that wakes it for the next thing due (and nothing while nothing runs), the ring (its card,
-//! its sound through `PlaySound` with one of Windows' own alarm sounds, gradual volume), the pill on the bar and the panel.
+//! its sound through `PlaySound` with one of Windows' own alarm sounds, gradual volume), the pill on the bar and the panel. The
+//! calendar's reminders (`reminders`) ring through the same timer, queue and card.
 use super::*;
 use crate::alarms::{self as al, Kind, Sound, Store, Tz};
+use crate::reminders;
 
 /// The main bar's timer for the next thing due.
 pub(crate) const ALARM_TIMER: usize = 30;
@@ -63,6 +65,11 @@ impl Tz for Still {
     fn to_utc(&self, local: i64) -> i64 {
         local * 1000
     }
+}
+
+/// Pictures and tests: the user's files are not touched.
+pub(crate) fn is_demo() -> bool {
+    DEMO.get().is_some()
 }
 
 pub(crate) fn tz() -> &'static dyn Tz {
@@ -165,24 +172,25 @@ pub(crate) unsafe fn init() {
     tick();
 }
 
-/// Sets the main bar's timer for the next thing due: an alarm, a snooze, a timer's end; the next second of the pill's
-/// countdown while a timer runs; a quarter of a second while something rings (the gradual volume and the card). No timer at
-/// all while nothing runs.
+/// Sets the main bar's timer for the next thing due: an alarm, a snooze, a timer's end, a reminder; the next second of the pill's
+/// countdown while a timer runs; a quarter of a second while something rings (the gradual volume and the card), a second while
+/// only a quiet card waits (it comes back when another panel closes). No timer at all while nothing runs.
 pub(crate) unsafe fn arm() {
     let bar = BAR.load(Relaxed) as HWND;
     if bar.is_null() {
         return;
     }
     let now = now();
+    let reminder = reminders::next_due();
     let wake = with(|s| {
-        let mut wake = s.next_due(now, tz());
+        let mut wake = s.next_due(now, tz()).into_iter().chain(reminder).min();
         let mut soon = |w: i64| wake = Some(wake.map_or(w, |x| x.min(w)));
         if s.prefs.bar && let Some(rem) = s.timers.iter().filter(|t| t.run).map(|t| t.remaining(now)).min() {
             // the countdown shows whole seconds rounded up: it changes when what is left crosses a whole second
             soon(now + if rem % 1000 == 0 { 1000 } else { rem % 1000 });
         }
-        if !s.rings.is_empty() {
-            soon(now + 250);
+        if let Some(r) = s.rings.first() {
+            soon(now + if r.quiet { 1000 } else { 250 });
         }
         wake
     });
@@ -199,14 +207,11 @@ pub(crate) unsafe fn tick() {
         KillTimer(bar, ALARM_TIMER);
     }
     let now = now();
+    let reminded = reminders::due(now);
     let changed = with(|s| {
-        let mut changed = s.check(now, tz());
-        // a ring nobody answers stops by itself
-        while s.rings.first().is_some_and(|r| now - r.since > al::RING_LIMIT_MS) {
-            s.stop(now);
-            changed = true;
-        }
-        changed
+        let changed = s.check(now, tz());
+        s.queue(reminded, now);
+        s.expire(now) || changed
     });
     if changed {
         save();
@@ -222,7 +227,7 @@ unsafe fn ring_follow(now: i64) {
     let (first, vol, quiet) = with(|s| (s.rings.first().cloned(), s.ring_volume(now), !s.prefs.dnd_ring && notify::with(|n| n.dnd())));
     match first {
         Some(r) => {
-            if quiet {
+            if quiet || r.quiet {
                 stop_sound();
             } else {
                 set_volume(vol);
@@ -282,19 +287,20 @@ pub(crate) fn preview(s: Sound, vol: u8) {
 /// The ring card's buttons.
 pub(crate) fn answer(snooze: bool) {
     let now = now();
-    let (kind, again) = with(|s| {
-        let k = s.rings.first().map(|r| r.kind);
-        (k, if snooze { s.snooze(now) } else { s.stop(now); None })
+    let (first, again) = with(|s| {
+        let r = s.rings.first().map(|r| (r.kind, r.id));
+        (r, if snooze { s.snooze(now) } else { s.stop(now); None })
     });
-    if let (Some(Kind::Alarm), Some(at)) = (kind, again) {
+    if let Some((Kind::Reminder, id)) = first {
+        reminders::answer(id, again);
+        if again.is_some() {
+            say(&tf!("Напомню через {} минут", "I’ll remind you again in {} minutes", ja: "{} 分後にもう一度お知らせします", pt: "Vou lembrar de novo em {} minutos", zh: "{} 分钟后再次提醒", reminders::SNOOZE_MIN));
+        }
+    }
+    if let (Some((Kind::Alarm, _)), Some(at)) = (first, again) {
         let l = tz().to_local(at);
         let text = tf!("Отложено до {}", "Snoozed until {}", ja: "{} まで再通知を延期", pt: "Adiado até {}", zh: "已推迟到 {}", ui::alarms_panel::clock_line((l.rem_euclid(86_400) / 3600) as u8, (l.rem_euclid(3600) / 60) as u8, with(|s| s.prefs.h12)));
-        // SAFETY: the main bar's toast.
-        unsafe {
-            if let Some(a) = anchor_main(NONE) {
-                ui::toast::show(&text, a.side, a.bar, (a.origin.0, a.origin.1, a.screen.0, a.screen.1));
-            }
-        }
+        say(&text);
     }
     save();
     // SAFETY: the bar's own sound, card and timer.
@@ -302,6 +308,16 @@ pub(crate) fn answer(snooze: bool) {
         ring_follow(now);
         bars::invalidate_all();
         arm();
+    }
+}
+
+/// The main bar's toast.
+pub(crate) fn say(text: &str) {
+    // SAFETY: our own bar's place and window.
+    unsafe {
+        if let Some(a) = anchor_main(NONE) {
+            ui::toast::show(text, a.side, a.bar, (a.origin.0, a.origin.1, a.screen.0, a.screen.1));
+        }
     }
 }
 
@@ -315,9 +331,10 @@ unsafe fn open_ring() {
     }
 }
 
-/// A click on the pill (or the notification centre's button): the panel, or the ring card while something rings.
+/// A click on the pill (or the notification centre's button): the panel, or the ring card while something rings (a quiet card comes
+/// back after the panel).
 pub(crate) unsafe fn toggle_panel() {
-    if with(|s| !s.rings.is_empty()) {
+    if with(|s| s.rings.first().is_some_and(|r| !r.quiet)) {
         return open_ring();
     }
     ui::panel::toggle(ui::panel::Id::Alarms, || {
@@ -343,10 +360,10 @@ pub(crate) fn pill() -> Option<barui::AlarmPill> {
         if !s.prefs.bar {
             return None;
         }
-        if let Some(r) = s.rings.first() {
+        if let Some(r) = s.rings.first().filter(|r| !r.quiet) {
             let text = match r.kind {
                 Kind::Timer => t!("Готово", "Done", ja: "完了", pt: "Pronto", zh: "完成").to_string(),
-                Kind::Alarm => ui::alarms_panel::clock_line(r.h, r.m, s.prefs.h12),
+                Kind::Alarm | Kind::Reminder => ui::alarms_panel::clock_line(r.h, r.m, s.prefs.h12),
             };
             return Some(AlarmPill { state: PillState::Ring, timer: r.kind == Kind::Timer, text });
         }
@@ -402,12 +419,17 @@ pub(crate) fn demo_state(s: &mut Store, state: &str) {
     }
 }
 
-/// The ring card's demo: the alarm «Work» at 7:30, or the timer «Tea» that ran out.
-pub(crate) fn demo_ring(s: &mut Store, timer: bool) {
+/// The ring card's demo: the alarm «Work» at 7:30, the timer «Tea» that ran out (`timer`), the reminder «Call mom» at 15:30
+/// (`reminder`) or the same one seen two days later (`missed`).
+pub(crate) fn demo_ring(s: &mut Store, state: &str) {
     let now = s.checked;
-    s.rings = vec![if timer {
-        al::Ring { kind: Kind::Timer, id: 4, label: "Tea".into(), h: 0, m: 0, total: 300_000, snd: Sound::Chime, vol: 70, fade: false, snz: 1, since: now }
+    let today = now.div_euclid(86_400_000);
+    s.rings = vec![if matches!(state, "reminder" | "missed") {
+        let missed = state == "missed";
+        al::Ring { kind: Kind::Reminder, id: 1, label: "Call mom".into(), h: 15, m: 30, total: 0, snd: Sound::Chime, vol: 70, fade: false, snz: reminders::SNOOZE_MIN, since: now, day: if missed { today - 2 } else { today }, quiet: missed }
+    } else if state == "timer" {
+        al::Ring { kind: Kind::Timer, id: 4, label: "Tea".into(), h: 0, m: 0, total: 300_000, snd: Sound::Chime, vol: 70, fade: false, snz: 1, since: now, day: 0, quiet: false }
     } else {
-        al::Ring { kind: Kind::Alarm, id: 1, label: "Work".into(), h: 7, m: 30, total: 0, snd: Sound::Rise, vol: 70, fade: true, snz: 10, since: now }
+        al::Ring { kind: Kind::Alarm, id: 1, label: "Work".into(), h: 7, m: 30, total: 0, snd: Sound::Rise, vol: 70, fade: true, snz: 10, since: now, day: 0, quiet: false }
     }];
 }
