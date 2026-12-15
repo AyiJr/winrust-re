@@ -434,8 +434,6 @@ fn draw_seg(c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect, labels: &[String], c
 /// The Appearance control (`apRow`): Light, Dark and Auto in a 262×32 trough, the chosen one on a `--segOn` thumb that glides
 /// (`.3s`); each option an icon and a label, `--t1` when chosen and `--t2` otherwise.
 fn draw_appearance(c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect) {
-    const SUN: &str = "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4";
-    const MOON: &str = "M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z";
     const AUTO: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 3v18M12 7.5h4.5M12 12h6M12 16.5h4.5";
     c.fill(r, 10.0, Rgba::white(0.07));
     let cur = ModePref::ALL.iter().position(|&p| p == style::mode_pref()).unwrap_or(2);

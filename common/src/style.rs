@@ -352,6 +352,12 @@ pub fn style() -> Style {
 
 /// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
 pub fn set_style(s: Style) {
+    end_follow();
+    put_style(s);
+}
+
+/// `set_style` without ending "Follow Windows": that is what wears a template for it.
+fn put_style(s: Style) {
     store(s);
     if let Some(f) = file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
@@ -832,6 +838,7 @@ pub fn custom_colors() -> Option<[u32; 7]> {
 
 /// Sets colour `i` (COLORREF; None = back to the style's own) and tells the other WinRust windows to repaint.
 pub fn set_custom_color(i: usize, c: Option<u32>) {
+    end_follow();
     let mut cur = read_colors();
     cur[i] = c.unwrap_or(u32::MAX);
     save_colors(cur);
@@ -874,6 +881,11 @@ pub fn bar_opacity() -> u8 {
 }
 
 pub fn set_bar_opacity(v: u8) {
+    end_follow();
+    put_opacity(v);
+}
+
+fn put_opacity(v: u8) {
     let v = nearest_opacity(v);
     OPACITY.store(v, Relaxed);
     OPACITY_AT.store(now_ms(), Relaxed);
@@ -911,11 +923,136 @@ impl Theme {
     }
     /// Switches every WinRust window to this look.
     pub fn apply(&self) {
-        set_bar_opacity(self.opacity);
-        set_accent(self.accent);
-        save_colors(self.colors);
-        set_style(self.style);
+        end_follow();
+        self.wear();
     }
+    /// `apply` without ending "Follow Windows".
+    fn wear(&self) {
+        put_opacity(self.opacity);
+        ACCENT.set(self.accent as usize, self.accent.name());
+        save_colors(self.colors);
+        put_style(self.style);
+    }
+    fn same_look(&self, o: &Theme) -> bool {
+        (self.style, self.colors, self.opacity, self.accent) == (o.style, o.colors, o.opacity, o.accent)
+    }
+}
+
+/// "Follow Windows" on the Templates page (%ProgramData%\WinRust\follow-looks.txt): the template worn while the bar is light and
+/// the one worn while it is dark, by name, and, while both are chosen and one is worn, the look that was on before (`fixed`):
+/// what "Use the fixed look", an incomplete pair or a deleted template bring back.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Follow {
+    pub light: String,
+    pub dark: String,
+    fixed: Option<Theme>,
+}
+
+impl Follow {
+    fn parse(text: &str) -> Follow {
+        let mut f = Follow::default();
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            match k {
+                "light" => f.light = v.into(),
+                "dark" => f.dark = v.into(),
+                "fixed" => f.fixed = Theme::parse(v),
+                _ => {}
+            }
+        }
+        f
+    }
+    fn text(&self) -> String {
+        let fixed = self.fixed.as_ref().map(|t| format!("fixed={}\n", t.line())).unwrap_or_default();
+        format!("light={}\ndark={}\n{fixed}", self.light, self.dark)
+    }
+    /// The rows as given (for a picture of the page, and tests).
+    pub fn of(light: &str, dark: &str) -> Follow {
+        Follow { light: light.into(), dark: dark.into(), fixed: None }
+    }
+    /// A row has a template: "Use the fixed look" is offered.
+    pub fn any(&self) -> bool {
+        !self.light.is_empty() || !self.dark.is_empty()
+    }
+    /// The template to wear while the bar is `light` or not: both rows have one and both are still saved. Else the fixed look.
+    pub fn pick<'a>(&self, themes: &'a [Theme], light: bool) -> Option<&'a Theme> {
+        let find = |name: &str| themes.iter().find(|t| !name.is_empty() && t.name == name);
+        let (l, d) = (find(&self.light)?, find(&self.dark)?);
+        Some(if light { l } else { d })
+    }
+}
+
+fn follow_file() -> Option<PathBuf> {
+    crate::data_file("follow-looks.txt")
+}
+
+/// What the "Follow Windows" rows hold.
+pub fn follow() -> Follow {
+    Follow::parse(&follow_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+}
+
+fn save_follow(f: &Follow) {
+    let Some(file) = follow_file() else { return };
+    let _ = std::fs::create_dir_all(file.parent().unwrap());
+    let _ = if f.any() || f.fixed.is_some() { std::fs::write(file, f.text()) } else { std::fs::remove_file(file) };
+}
+
+/// A style, a colour, the opacity or a template set by hand is the fixed look from now on: the following ends.
+fn end_follow() {
+    if let Some(f) = follow_file() {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// A click on a "Follow Windows" row: the light mode's row (`light`) or the dark one's holds the template `name` now.
+pub fn set_follow(light: bool, name: &str) {
+    let mut f = follow();
+    *(if light { &mut f.light } else { &mut f.dark }) = name.to_string();
+    save_follow(&f);
+    follow_sync();
+}
+
+/// "Use the fixed look": the rows are empty again and the look that was on before the following is back.
+pub fn follow_off() {
+    let f = follow();
+    end_follow();
+    if let Some(t) = f.fixed {
+        t.wear();
+    }
+}
+
+/// Wears what the rows say for the mode this process is in (`light()`): the bar calls it at start, when Windows or its
+/// Appearance row changes the mode, and when a row or the list of templates changes. With the pair incomplete or one of its
+/// templates deleted the fixed look comes back, and a deleted template leaves its row. True when the look changed.
+pub fn follow_sync() -> bool {
+    let mut f = follow();
+    if !f.any() && f.fixed.is_none() {
+        return false;
+    }
+    let themes = themes();
+    let now = Theme::current("fixed");
+    let Some(t) = f.pick(&themes, light()).cloned() else {
+        let gone = |n: &str| !n.is_empty() && !themes.iter().any(|t| t.name == n);
+        let (l, d, fixed) = (gone(&f.light), gone(&f.dark), f.fixed.take());
+        if l {
+            f.light.clear();
+        }
+        if d {
+            f.dark.clear();
+        }
+        if l || d || fixed.is_some() {
+            save_follow(&f);
+        }
+        return fixed.filter(|t| !t.same_look(&now)).map(|t| t.wear()).is_some();
+    };
+    if f.fixed.is_none() {
+        f.fixed = Some(now.clone()); // the following starts: this is the look to come back to
+        save_follow(&f);
+    }
+    if t.same_look(&now) {
+        return false;
+    }
+    t.wear();
+    true
 }
 
 fn themes_file() -> Option<PathBuf> {
@@ -1086,6 +1223,24 @@ mod tests {
     fn a_flag_without_a_file_is_its_default() {
         assert!(Flag::new("winrust-test-no-such-flag.txt", true).get());
         assert!(!Flag::new("winrust-test-no-such-flag.txt", false).get());
+    }
+
+    #[test]
+    fn saved_looks_follow_the_mode_only_while_both_are_chosen_and_saved() {
+        let t = |name: &str, style| Theme { name: name.into(), style, colors: [u32::MAX; 7], opacity: 85, accent: Accent::Blue };
+        let themes = [t("Day = ivory", Style::Classic), t("Night", Style::Dock)];
+        let f = Follow::parse("light=Day = ivory\r\ndark=Night\r\n");
+        assert_eq!([true, false].map(|light| f.pick(&themes, light).map(|t| t.style)), [Some(Style::Classic), Some(Style::Dock)]);
+        // an incomplete pair, or a template that was deleted: the fixed look
+        let half = Follow::parse("light=Day = ivory\n");
+        assert!(half.any() && half.pick(&themes, true).is_none() && half.pick(&themes, false).is_none());
+        assert!(f.pick(&themes[..1], true).is_none() && f.pick(&themes[..1], false).is_none());
+        assert!(!Follow::default().any() && Follow::default().pick(&themes, true).is_none());
+        // the file keeps the look to come back to, and reads back as it was written
+        let kept = Follow { fixed: Some(t("fixed", Style::Floating)), ..f.clone() };
+        assert_eq!((Follow::parse(&kept.text()), Follow::parse(&f.text())), (kept.clone(), f));
+        // a look is worn again only when it is not the one that is on
+        assert!(kept.fixed.as_ref().is_some_and(|x| x.same_look(&t("another name", Style::Floating)) && !x.same_look(&themes[1])));
     }
 
     #[test]

@@ -67,6 +67,8 @@ const RESET: &str = "M3 12a9 9 0 1 0 3-6.7M3 4v5h5";
 const CHEVRON: &str = "M9 6l6 6-6 6";
 const BACK_ARROW: &str = "M15 5l-7 7 7 7";
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
+const SUN: &str = "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4";
+const MOON: &str = "M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z";
 const TRASH: &str = "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13";
 const PLUS: &str = "M12 5v14M5 12h14";
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
@@ -110,6 +112,9 @@ const TEMPLATE: i32 = 400; // + n, below MAX_TEMPLATES
 const MAX_TEMPLATES: usize = 50; // the ids from TEMPLATE to SAVE: more rows would answer to Save, Delete and the Language rows
 const SAVE: i32 = 450;
 const DELETE: i32 = 451;
+const FOLLOW: i32 = 460; // the light mode's template
+const FOLLOW_DARK: i32 = FOLLOW + 1;
+const FIXED: i32 = 462;
 const LANG: i32 = 500;
 const SIDE: i32 = 600;
 const SIZE: i32 = 610;
@@ -457,6 +462,8 @@ pub struct SettingsPanel {
     open_at: Option<u64>,
     del: bool,
     themes: Vec<Theme>,
+    /// The "Follow Windows" rows of the templates page.
+    follow: style::Follow,
     tiled: bool,
     upd: Upd,
     /// What is typed in the search field of the main page.
@@ -482,6 +489,7 @@ impl SettingsPanel {
             open_at: None,
             del: false,
             themes,
+            follow: style::follow(),
             tiled: false,
             upd: Upd::Idle,
             query: String::new(),
@@ -499,6 +507,13 @@ impl SettingsPanel {
         self.upd = upd;
         self.tiled = tiled;
         self.del = del;
+    }
+
+    /// For the renderer and the tests: the "Follow Windows" rows hold these templates, whatever the settings say.
+    #[must_use]
+    pub fn following(mut self, light: &str, dark: &str) -> Self {
+        self.follow = style::Follow::of(light, dark);
+        self
     }
 
     /// For the renderer: the main page with `q` typed in its search field.
@@ -724,6 +739,21 @@ impl SettingsPanel {
             let label = if self.del { t!("Назад", "Back", ja: "戻る", pt: "Voltar", zh: "返回") } else { t!("Удалить шаблон…", "Delete a template…", ja: "テンプレートを削除…", pt: "Excluir um modelo…", zh: "删除模板…") };
             b.put(DELETE, Rect::new(PAD, y + 1.0, CW, 40.0), K::Action { icon: TRASH, label: label.to_string(), ink: Tone::Bad, h: 40.0 });
             y += 41.0;
+        }
+        // Follow Windows: a template for the light mode and one for the dark; with both chosen the bar wears the one of its mode
+        if !self.themes.is_empty() && !self.del {
+            let val = |name: &str| {
+                let saved = self.themes.iter().any(|t| t.name == name);
+                Val::Text(if saved { name.to_string() } else { t!("Выбрать…", "Choose…", ja: "選択…", pt: "Escolher…", zh: "选择…").to_string() })
+            };
+            let mut rows = vec![
+                R::Link(FOLLOW, Row::new(SUN, t!("Светлый", "Light", ja: "ライト", pt: "Claro", zh: "浅色")).val(val(&self.follow.light))),
+                R::Link(FOLLOW_DARK, Row::new(MOON, t!("Тёмный", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色")).val(val(&self.follow.dark))),
+            ];
+            if self.follow.any() {
+                rows.push(R::Link(FIXED, Row::new(RESET, t!("Использовать постоянный вид", "Use the fixed look", ja: "固定の外観を使う", pt: "Usar a aparência fixa", zh: "使用固定外观"))));
+            }
+            y = Self::groups(b, m, y, &[Grp { title: t!("Как в Windows", "Follow Windows", ja: "Windows に合わせる", pt: "Seguir o Windows", zh: "跟随 Windows"), rows }]);
         }
         y + PAD
     }
@@ -1334,7 +1364,10 @@ impl Content for SettingsPanel {
                 }
             }
             GO_COLORS => self.go(Page::Colors, true),
-            GO_TEMPLATES => self.go(Page::Templates, true),
+            GO_TEMPLATES => {
+                self.follow = style::follow(); // a look set by hand on another page has ended the following
+                self.go(Page::Templates, true);
+            }
             GO_LANG => self.go(Page::Lang, true),
             GO_LAYOUT => self.go(Page::Layout, true),
             GO_BUTTONS => self.go(Page::Buttons, true),
@@ -1377,10 +1410,31 @@ impl Content for SettingsPanel {
                     self.themes.remove(n);
                     style::save_themes(&self.themes);
                     self.del = !self.themes.is_empty();
+                    // one of the pair that follows Windows: the fixed look is back
+                    if style::follow_sync() {
+                        self.relook(cx);
+                    }
                 } else {
                     self.themes[n].apply();
                     self.relook(cx);
                 }
+                self.follow = style::follow();
+            }
+            FOLLOW | FOLLOW_DARK => {
+                // the next saved template, round and round
+                let light = id == FOLLOW;
+                let cur = if light { &self.follow.light } else { &self.follow.dark };
+                let next = self.themes.iter().position(|t| t.name == *cur).map_or(0, |n| (n + 1) % self.themes.len());
+                if let Some(t) = self.themes.get(next) {
+                    style::set_follow(light, &t.name);
+                    self.follow = style::follow();
+                    self.relook(cx);
+                }
+            }
+            FIXED => {
+                style::follow_off();
+                self.follow = style::follow();
+                self.relook(cx);
             }
             SAVE if self.themes.len() >= MAX_TEMPLATES => {} // a full list: the new one would have no row to be pressed on
             SAVE => {

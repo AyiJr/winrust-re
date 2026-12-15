@@ -807,6 +807,7 @@ fn run() {
         gin.GdiplusVersion = 1;
         GdiplusStartup(&mut gtok, &gin, null_mut()); // anti-aliased shapes; fill() falls back to GDI if this failed
         i18n::style::follow_system(); // light or dark, as Windows has it: read here and again on its broadcast
+        i18n::style::follow_sync(); // and the saved look chosen for that mode ("Follow Windows"), if it changed while the bar was away
         TB_MSG.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         LEND_MSG.set(RegisterWindowMessageW(wide(winrust_common::settings::LEND_MSG).as_ptr()));
         SH_MSG.set(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()));

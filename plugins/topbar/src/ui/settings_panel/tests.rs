@@ -3,7 +3,7 @@ use super::*;
 fn panel(page: Page, themes: usize) -> SettingsPanel {
     let info = Info { version: "0.5.9".into(), auto: || None, act: |_| {}, system: System::default, wallpaper: String::new };
     let themes = (0..themes).map(|i| Theme { name: format!("T{i}"), style: Style::Classic, colors: [u32::MAX; 7], opacity: 85, accent: Accent::Blue }).collect();
-    SettingsPanel::new(info, themes, page)
+    SettingsPanel::new(info, themes, page).following("", "") // not the machine's own pair
 }
 
 fn gfx() -> Gfx {
@@ -19,8 +19,33 @@ fn pages_are_as_tall_as_the_mockups() {
     for (page, themes, h) in [(Page::Main, 0, 643.0), (Page::Colors, 0, 532.0), (Page::Templates, 0, 240.0), (Page::Lang, 0, 326.0), (Page::Help, 0, 260.0), (Page::Reset, 0, 230.0), (Page::Rollback, 0, 230.0)] {
         assert_eq!(panel(page, themes).size(&mut g), (392.0, h), "{page:?}");
     }
-    // two templates: rows of 48 with a gap replace the empty note (56 + 8), and "delete a template" joins the save row (41)
-    assert_eq!(panel(Page::Templates, 2).size(&mut g).1, 240.0 - 64.0 + 97.0 + 41.0);
+    // two templates: rows of 48 with a gap replace the empty note (56 + 8), and "delete a template" joins the save row (41);
+    // under them the "Follow Windows" group: its title (4 + 15 + 7) and a card of two rows (4 + 44 + 44 + 2)
+    assert_eq!(panel(Page::Templates, 2).size(&mut g).1, 240.0 - 64.0 + 97.0 + 41.0 + 26.0 + 94.0);
+}
+
+#[test]
+fn the_templates_page_offers_to_follow_windows_once_a_template_is_saved() {
+    let mut g = gfx();
+    let mut rows = |mut p: SettingsPanel| {
+        p.size(&mut g);
+        let val = |id| p.items.iter().find_map(|it| match &it.k {
+            K::Row(r) if it.id == id => Some(r.val.clone()),
+            _ => None,
+        });
+        [val(FOLLOW), val(FOLLOW_DARK), val(FIXED)]
+    };
+    assert!(rows(panel(Page::Templates, 0)) == [None, None, None], "nothing to choose from");
+    // the two rows; "Use the fixed look" comes with the first choice
+    let [light, dark, fixed] = rows(panel(Page::Templates, 2));
+    assert!(light.is_some() && light == dark && fixed.is_none());
+    // a row shows its template; one whose template was deleted asks to choose, like an empty one
+    let [chosen, gone, fixed] = rows(panel(Page::Templates, 2).following("T1", "deleted"));
+    assert!(chosen == Some(Val::Text("T1".into())) && gone == light && fixed == Some(Val::None));
+    // while templates are being deleted the page is the list alone
+    let mut p = panel(Page::Templates, 2).following("T1", "T0");
+    p.del = true;
+    assert!(rows(p) == [None, None, None]);
 }
 
 #[test]
