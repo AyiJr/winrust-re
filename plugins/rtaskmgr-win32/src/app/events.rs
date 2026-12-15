@@ -105,6 +105,7 @@ impl App for Tm {
             scroll::bar_up(&mut self.ins_sc);
         } else if matches!(col_of(ID_COLS, id), Some(ColItem::Grip(_))) {
             self.cols.grip_up();
+            self.keep_widths();
         }
         cx.invalidate();
     }

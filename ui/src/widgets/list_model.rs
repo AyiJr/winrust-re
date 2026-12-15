@@ -213,6 +213,11 @@ pub struct Columns {
     pub sort: Option<(usize, bool)>,
     /// The column that takes what the others leave (the mockups' `minmax(0, 1fr)`): the first unless set; `usize::MAX` for none.
     pub flex: usize,
+    /// The most a grip makes a column (0: no limit).
+    pub max_w: f32,
+    /// The width the header is laid out in (0: not known). With it a grip stops where the flex column would go under its minimum, so
+    /// the last column never leaves the table's right edge.
+    pub room: f32,
     /// The grip being dragged: its column and the x it was last at.
     grab: Option<(usize, f32)>,
 }
@@ -269,8 +274,16 @@ impl Columns {
         self.grab.map(|g| g.0)
     }
     pub fn resize(&mut self, col: usize, dx: f32) {
+        let mut top = if self.max_w > 0.0 { self.max_w } else { f32::INFINITY };
+        if self.room > 0.0
+            && col != self.flex
+            && let Some(fx) = self.cols.get(self.flex)
+        {
+            let others: f32 = self.cols.iter().enumerate().filter(|(i, _)| *i != self.flex && *i != col).map(|(_, c)| c.w).sum();
+            top = top.min(self.room - others - fx.min);
+        }
         if let Some(c) = self.cols.get_mut(col) {
-            c.w = (c.w + dx).max(c.min);
+            c.w = (c.w + dx).min(top).max(c.min);
         }
     }
     pub fn sort_by(&mut self, col: usize) {
@@ -394,6 +407,13 @@ mod tests {
         c.flex = 3;
         c.resize_edge(0, 200.0);
         assert_eq!(c.cols[0].w, 200.0);
+        // with the header's width known a grip stops where the flex column (Size, 60 at least) would be squeezed; with room, at the limit
+        (c.max_w, c.room) = (900.0, 800.0);
+        c.resize_edge(0, 5000.0);
+        assert_eq!(c.cols[0].w, 800.0 - c.cols[1].w - c.cols[2].w - 60.0);
+        c.room = 3000.0;
+        c.resize_edge(0, 5000.0);
+        assert_eq!(c.cols[0].w, 900.0);
     }
 
     #[test]

@@ -28,10 +28,10 @@ use crate::{
 };
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, and every page.
-pub const STATES: [&str; 33] = [
+pub const STATES: [&str; 34] = [
     "processes", "performance", "users", "speed", "settings", "alert", "no-alert", "process-menu", "more-menu", "end-tree", "no-results", "history-cleared", "no-rules",
     "history", "startup", "details", "services", "rules", "slow", "slow-app", "slow-drv", "slow-ok", "slow-checking", "perf-memory", "perf-disk", "perf-network", "perf-gpu", "processes-expanded", "users-collapsed", "speed-open",
-    "toast", "tray-question", "processes-webview",
+    "toast", "tray-question", "processes-webview", "processes-cols",
 ];
 
 /// What a state of the design needs by hand after the window is up.
@@ -588,6 +588,12 @@ pub fn build(state: &str) -> (Tm, Arc<Fake>) {
     }
     if matches!(page, Page::Users) && state != "users-collapsed" {
         tm.u_open.insert("dan".into());
+    }
+    if state == "processes-cols" {
+        // the border left of Memory dragged 60 px to the left and still held: Memory is wider, the border is lit
+        tm.table_cols(Page::Processes);
+        tm.cols.grip_down(2, 0.0);
+        tm.cols.grip_drag(-60.0);
     }
     if state == "tray-question" {
         tm.d.cfg.tray_asked = false;
