@@ -716,6 +716,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             0
         }
+        // g::force could not take the foreground from outside and asks the card to do it from its own message loop
+        m if m == winrust_common::fg::WM_FORCE => {
+            winrust_common::fg::take_foreground(h);
+            0
+        }
         WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
             place_ime(h);
             DefWindowProcW(h, m, wp, lp)
