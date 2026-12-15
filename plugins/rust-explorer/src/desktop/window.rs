@@ -110,7 +110,7 @@ pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
         Some(MENU_COPY_PATH) => shellmenu::copy_paths_text(h, paths),
         Some(MENU_PROPS) => properties(&paths[0]),
         Some(MENU_DELETE) => { let _ = sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf()); reload(h); }
-        Some(MENU_PIN) => pins::toggle_pin(&paths[0]),
+        Some(MENU_PIN) => { if let Err(e) = pins::toggle_pin(&paths[0]) { warn(h, &e); } }
         Some(MENU_RENAME) => rename_row(&paths[0]),
         Some(MENU_ZIP) => {
             let base = if paths.len() == 1 { paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
@@ -637,7 +637,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         let (list, dir, paths) = selected();
                         match vk {
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
-                            0x2E if !without_bin(&paths).is_empty() => { let _ = sh::fileop(h, sh::Op::Delete, &without_bin(&paths), &dir); }
+                            // Shift+Del deletes for good: the desktop has no dialog of ours, so Windows' own "delete permanently?" box asks
+                            0x2E if !without_bin(&paths).is_empty() => { let _ = sh::fileop(h, if GetKeyState(VK_SHIFT as i32) < 0 { sh::Op::Purge { ask: true } } else { sh::Op::Delete }, &without_bin(&paths), &dir); }
                             0x71 => {
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }

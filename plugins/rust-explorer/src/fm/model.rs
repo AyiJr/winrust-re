@@ -89,6 +89,8 @@ pub const TAG_PLACE: u32 = 3;
 /// The dialogs of the Recycle Bin: "Delete permanently?" and "Empty the Recycle Bin?" (the button 1 does it).
 pub const TAG_BIN_PURGE: u32 = 4;
 pub const TAG_BIN_EMPTY: u32 = 5;
+/// The same "Delete permanently?" for files of a folder (Shift+Del).
+pub const TAG_PURGE: u32 = 6;
 
 /// "This PC": the folder that lists the drives. It is no path on disk.
 #[must_use]
@@ -190,6 +192,10 @@ pub enum Hook {
     FolderMenu,
     /// The question "Empty the Recycle Bin?".
     EmptyAsk,
+    /// The question of Shift+Del about the picked row.
+    PurgeAsk,
+    /// The menu of a standard folder of the sidebar (Documents).
+    PlaceMenu,
 }
 
 pub struct Fm {
@@ -211,7 +217,7 @@ pub struct Fm {
     pub bin: Vec<BinItem>,
     /// What the search box asks of the bin (it filters, as typed): empty for all.
     pub bin_filter: String,
-    /// The items a question of the bin is about (their `$I` files).
+    /// The items a question of the bin is about (their `$I` files), or the files the question of Shift+Del is about.
     pub bin_ask: Vec<PathBuf>,
     pub list: ListState,
     pub cols: Columns,

@@ -51,6 +51,8 @@ pub const MSG_OPENED: u32 = WM_APP + 23;
 pub const MSG_NET: u32 = WM_APP + 24;
 /// Files dragged over a tab long enough: `wp` is the tab to show.
 pub const MSG_TAB_HOP: u32 = WM_APP + 25;
+/// Something to say in a toast: `wp` is a `Box<String>` (`post_boxed`).
+pub const MSG_SAY: u32 = WM_APP + 26;
 /// Posted to wake the subclass so that it runs what was queued.
 const MSG_WAKE: u32 = WM_APP + 60;
 /// The timer that waits for a plugged-in drive to settle: a drive's arrival is several messages, and the first of them comes before
@@ -146,9 +148,7 @@ impl crate::shellmenu::Win for WinHost {
     }
 
     fn toggle_pin(&self, h: *mut c_void, p: PathBuf) {
-        crate::pins::toggle_pin(&p);
-        // SAFETY: a message to the window.
-        unsafe { PostMessageW(h, MSG_PLACES, 0, 0) };
+        toggle_pin(h as isize, &p);
     }
 }
 
@@ -170,6 +170,12 @@ unsafe extern "system" fn subclass(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
     if m == filemenu::act_msg() {
         crate::shellmenu::act_with(&WinHost, h, wp, lp);
         drain();
+        return 0;
+    }
+    // a window of ours (this one, another file manager, the desktop) pinned or unpinned a folder of Quick access
+    if m == crate::pins::changed_msg() {
+        // SAFETY: a message to our own window.
+        unsafe { PostMessageW(h, MSG_PLACES, 0, 0) };
         return 0;
     }
     // the timer that drains what the shell's menu worker says (`shellmenu::offer` set it on this window)
@@ -217,6 +223,15 @@ unsafe extern "system" fn subclass(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
     r
 }
 
+/// Pins or unpins a folder of Quick access. The sidebar is listed again (every open window is told the list changed, this one too);
+/// a list that could not be saved is said in a toast.
+fn toggle_pin(owner: isize, p: &std::path::Path) {
+    match crate::pins::toggle_pin(p) {
+        Ok(()) => post(owner, MSG_PLACES),
+        Err(e) => _ = post_boxed(owner, MSG_SAY, e),
+    }
+}
+
 /// Called once the window exists: the subclass, and the permission for the bar (which may run elevated) to answer the menu.
 pub fn attach(hwnd: isize) {
     OWNER.set(hwnd);
@@ -224,6 +239,7 @@ pub fn attach(hwnd: isize) {
     unsafe {
         SetWindowSubclass(hw(hwnd), Some(subclass), 1, 0);
         ChangeWindowMessageFilterEx(hw(hwnd), filemenu::act_msg(), MSGFLT_ALLOW, std::ptr::null_mut());
+        ChangeWindowMessageFilterEx(hw(hwnd), crate::pins::changed_msg(), MSGFLT_ALLOW, std::ptr::null_mut()); // from a window that is not elevated when this one is
     }
 }
 
@@ -292,6 +308,11 @@ pub fn run(owner: isize, d: Do) {
             let _ = crate::sh::fileop(hw(owner), crate::sh::Op::Delete, &paths, &dir);
             post(owner, MSG_RELOAD);
         }),
+        Do::Purge { paths, dir } => defer(move || {
+            // the window asked already; what cannot be deleted the shell says itself
+            let _ = crate::sh::fileop(hw(owner), crate::sh::Op::Purge { ask: false }, &paths, &dir);
+            post(owner, MSG_RELOAD);
+        }),
         Do::Props(p) => crate::properties(&p),
         Do::ItemMenu { dir, paths, at } => defer(move || {
             let at = at.map(|p| screen_of(owner, p));
@@ -341,9 +362,7 @@ pub fn run(owner: isize, d: Do) {
             }
         }
         Do::CopyPaths(paths) => crate::shellmenu::copy_paths_text(h, &paths),
-        Do::Pin(p) => {
-            crate::pins::toggle_pin(&p);
-        }
+        Do::Pin(p) => toggle_pin(owner, &p),
         Do::Terminal(dir) => crate::shellmenu::terminal(&dir),
         Do::DiskUsage(dir) => {
             // WinRust Disk takes the drive letter and asks for admin rights itself
@@ -456,29 +475,28 @@ pub(crate) fn post_boxed<T>(owner: isize, msg: u32, v: T) -> bool {
 
 /// Home, the user's known folders, the folders pinned to Quick access, and the drives with how full they are.
 pub fn places() -> Places {
-    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
     let mut quick = Vec::new();
     let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
     if home.is_dir() {
         quick.push(Place { title: t!("Главная", "Home", ja: "ホーム", pt: "Início", zh: "主页").into(), path: home, icon: IconKind::Home, pinned: false });
     }
+    // the standard folders, in the order of `pins::known_dirs`: pins like the others (they can be unpinned), with their own names and icons
     let known = [
-        (t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de Trabalho", zh: "桌面"), &FOLDERID_Desktop, Special::Desktop),
-        (t!("Загрузки", "Downloads", ja: "ダウンロード", pt: "Downloads", zh: "下载"), &FOLDERID_Downloads, Special::Downloads),
-        (t!("Документы", "Documents", ja: "ドキュメント", pt: "Documentos", zh: "文档"), &FOLDERID_Documents, Special::Documents),
-        (t!("Изображения", "Pictures", ja: "ピクチャ", pt: "Imagens", zh: "图片"), &FOLDERID_Pictures, Special::Pictures),
-        (t!("Музыка", "Music", ja: "ミュージック", pt: "Música", zh: "音乐"), &FOLDERID_Music, Special::Music),
-        (t!("Видео", "Videos", ja: "ビデオ", pt: "Vídeos", zh: "视频"), &FOLDERID_Videos, Special::Videos),
+        (t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de Trabalho", zh: "桌面"), Special::Desktop),
+        (t!("Загрузки", "Downloads", ja: "ダウンロード", pt: "Downloads", zh: "下载"), Special::Downloads),
+        (t!("Документы", "Documents", ja: "ドキュメント", pt: "Documentos", zh: "文档"), Special::Documents),
+        (t!("Изображения", "Pictures", ja: "ピクチャ", pt: "Imagens", zh: "图片"), Special::Pictures),
+        (t!("Музыка", "Music", ja: "ミュージック", pt: "Música", zh: "音乐"), Special::Music),
+        (t!("Видео", "Videos", ja: "ビデオ", pt: "Vídeos", zh: "视频"), Special::Videos),
     ];
-    for (title, id, special) in known {
-        if let Some(p) = crate::sh::known_dir(id).filter(|p| p.is_dir()) {
-            quick.push(Place { title: title.into(), path: p, icon: IconKind::Folder(Some(special)), pinned: false });
-        }
-    }
+    let dirs = crate::pins::known_dirs();
     for p in crate::pins::pins() {
         if p.is_dir() {
-            let title = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-            quick.push(Place { title, path: p, icon: IconKind::Folder(None), pinned: true });
+            let (title, icon) = match dirs.iter().position(|d| d.as_ref() == Some(&p)) {
+                Some(i) => (known[i].0.to_string(), IconKind::Folder(Some(known[i].1))),
+                None => (p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()), IconKind::Folder(None)),
+            };
+            quick.push(Place { title, path: p, icon, pinned: true });
         }
     }
     // the rows of Quick access have ids 210 and up, and 300 is This PC: the 91st pin would open This PC and the next ones the drives

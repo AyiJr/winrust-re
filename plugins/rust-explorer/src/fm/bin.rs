@@ -12,7 +12,7 @@ use winrust_ui::{
 
 use super::{
     backend::{BinDone, BinItem, BinOp, Do},
-    model::{Fm, TAG_BIN_EMPTY, TAG_BIN_PURGE},
+    model::{Fm, TAG_BIN_EMPTY, TAG_BIN_PURGE, TAG_PURGE},
     text,
 };
 use crate::Row;
@@ -158,13 +158,19 @@ impl Fm {
             return;
         }
         let name = if let [one] = ids.as_slice() { self.bin.iter().find(|i| i.info == *one).map(BinItem::name) } else { None };
+        self.ask_for_good(TAG_BIN_PURGE, ids, name, cx);
+    }
+
+    /// The question before anything is deleted for good: `ids` are what goes when the red button answers it with `tag` (items of the
+    /// bin, or files of a folder for Shift+Del), `name` is the one item's name.
+    pub fn ask_for_good(&mut self, tag: u32, ids: Vec<PathBuf>, name: Option<String>, cx: &mut Cx) {
         let title = match &name {
             Some(n) => tf!("Удалить «{}» навсегда?", "Delete \u{201C}{}\u{201D} permanently?", ja: "「{}」を完全に削除しますか?", pt: "Excluir \u{201C}{}\u{201D} permanentemente?", zh: "永久删除「{}」？", n),
             None => tf!("Удалить навсегда: {}?", "Delete {} permanently?", ja: "{} を完全に削除しますか?", pt: "Excluir {} permanentemente?", zh: "永久删除 {}？", text::items(ids.len())),
         };
         let body = t!("Восстановить их потом не получится.", "They are gone for good: this can\u{2019}t be undone.", ja: "元に戻すことはできません。", pt: "Eles serão perdidos para sempre: isso não pode ser desfeito.", zh: "它们将被彻底删除，无法撤销。");
         self.bin_ask = ids;
-        cx.dialog(TAG_BIN_PURGE, Dialog::new(title, body, &[t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"), t!("Удалить навсегда", "Delete permanently", ja: "完全に削除", pt: "Excluir permanentemente", zh: "永久删除")]).icon(DEL_IC, true));
+        cx.dialog(tag, Dialog::new(title, body, &[t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"), t!("Удалить навсегда", "Delete permanently", ja: "完全に削除", pt: "Excluir permanentemente", zh: "永久删除")]).icon(DEL_IC, true));
     }
 
     /// Empty the Recycle Bin asks first, and says how much goes.
@@ -188,6 +194,7 @@ impl Fm {
         match tag {
             TAG_BIN_PURGE if !ids.is_empty() => self.be.run(self.hwnd, Do::BinPurge(ids)),
             TAG_BIN_EMPTY if !ids.is_empty() => self.be.run(self.hwnd, Do::BinEmpty(ids)),
+            TAG_PURGE if !ids.is_empty() => self.be.run(self.hwnd, Do::Purge { paths: ids, dir: self.dir.clone() }),
             _ => {}
         }
     }

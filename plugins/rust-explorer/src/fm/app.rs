@@ -19,7 +19,7 @@ use winrust_ui::{
 
 use super::{
     backend::{BinDone, Do},
-    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NET, MSG_NEWTAB, MSG_TAB_HOP,MSG_OPEN,MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
+    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NET, MSG_NEWTAB, MSG_TAB_HOP,MSG_OPEN,MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_SAY, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
     model::*,
 };
 
@@ -73,7 +73,7 @@ impl Fm {
                     self.rename_begin(i, cx);
                 }
             }
-            VK_DELETE => self.delete_or_purge(cx),
+            VK_DELETE => self.delete_or_purge(shift, cx),
             VK_F5 => self.reload(cx),
             VK_F4 => self.addr_begin(cx),
             VK_ESCAPE => {
@@ -451,6 +451,8 @@ impl App for Fm {
                 }
                 Hook::FolderMenu => self.open_folder_menu_at_pointer(640.0, 520.0, cx),
                 Hook::EmptyAsk => self.bin_empty_ask(cx),
+                Hook::PurgeAsk => self.delete_or_purge(true, cx),
+                Hook::PlaceMenu => self.place_menu(3, (150.0, 300.0), cx),
                 Hook::None => {}
             },
             ID_BACK => self.back(cx),
@@ -671,7 +673,7 @@ impl App for Fm {
             TAG_FOLDER => self.folder_command(choice, cx),
             TAG_ITEM => self.item_command(choice, cx),
             TAG_PLACE => self.place_command(choice, cx),
-            TAG_BIN_PURGE | TAG_BIN_EMPTY => self.bin_dialog(tag, choice),
+            TAG_BIN_PURGE | TAG_BIN_EMPTY | TAG_PURGE => self.bin_dialog(tag, choice),
             _ => {}
         }
         if choice == TOAST_UNDO as usize {
@@ -778,6 +780,10 @@ impl App for Fm {
                 self.reload(cx);
             }
             MSG_PLACES => self.places = self.be.places(),
+            MSG_SAY => {
+                // SAFETY: `wp` is the `Box<String>` `live::toggle_pin` posted for this window, taken back exactly once.
+                cx.toast(unsafe { *Box::from_raw(wp as *mut String) }, None);
+            }
             MSG_MENU_OWN => self.item_menu_own(None, cx),
             MSG_DRAG_DONE => self.drag_over_done(),
             _ => {}

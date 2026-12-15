@@ -401,9 +401,11 @@ pub(crate) unsafe fn set_label_font(list: HWND) {
 }
 
 fn register_resident() {
-    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
-    let mut dirs: Vec<PathBuf> = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos].iter().filter_map(|id| sh::known_dir(id)).collect();
-    dirs.extend(pins::pins());
+    // the standard folders whether they are pinned or not, then the other pins
+    let mut dirs: Vec<PathBuf> = pins::known_dirs().into_iter().flatten().collect();
+    for p in pins::pins() {
+        if !dirs.contains(&p) { dirs.push(p); }
+    }
     shellwin::register_resident(&dirs);
 }
 
