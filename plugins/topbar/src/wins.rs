@@ -408,7 +408,7 @@ fn sw_pick(p: taskview::Pick) {
                 }
                 alt_done(false);
             }
-            taskview::Pick::Close(w) => sw_remove(w as HWND),
+            taskview::Pick::Close(w) => close_window(w as HWND), // the card leaves when the window is gone (`sw_forget`)
             taskview::Pick::Scope => sw_rescope(),
             _ => {}
         }
@@ -587,15 +587,14 @@ fn selected_after_removal(sel: usize, removed: usize, len: usize) -> usize {
     (if removed < sel { sel - 1 } else { sel }).min(len.saturating_sub(1))
 }
 
-/// Takes `w` off the switcher and asks it to close.
-unsafe fn sw_remove(w: HWND) {
+/// Takes `w` off the switcher once it is gone (destroyed, or hidden by an app that closes to its tray). Not before: the app may
+/// refuse the close request, and then its card stays.
+pub(crate) unsafe fn sw_forget(w: HWND) {
+    let Some(k) = SW.with_borrow(|(v, _)| v.iter().position(|&x| x == w)) else { return };
     SW.with_borrow_mut(|(v, i)| {
-        if let Some(k) = v.iter().position(|&x| x == w) {
-            v.remove(k);
-            *i = selected_after_removal(*i, k, v.len() + usize::from(SW_DESK.get())); // the desktop's card, if any, is the last one now
-        }
+        v.remove(k);
+        *i = selected_after_removal(*i, k, v.len() + usize::from(SW_DESK.get())); // the desktop's card, if any, is the last one now
     });
-    close_window(w);
     if SW.with_borrow(|(v, _)| v.is_empty()) {
         alt_done(true);
         SWITCHING.store(false, Relaxed);
@@ -604,10 +603,10 @@ unsafe fn sw_remove(w: HWND) {
     }
 }
 
-/// Delete in the switcher: closes the selected window and takes it off the list.
+/// Delete in the switcher: asks the selected window to close; its card goes when the window does.
 pub(crate) unsafe fn alt_close() {
     if let Some(w) = SW.with_borrow(|(v, i)| v.get(*i).copied()) {
-        sw_remove(w);
+        close_window(w);
     }
 }
 

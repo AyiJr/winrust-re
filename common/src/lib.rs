@@ -17,6 +17,7 @@ pub mod disk;
 pub mod eco;
 pub mod fg;
 pub mod filemenu;
+pub mod files;
 pub mod journal;
 pub mod launch;
 pub mod mem;
@@ -94,6 +95,13 @@ pub fn local_file(name: &str) -> PathBuf {
 pub fn installed(rel: &str) -> Option<PathBuf> {
     let p = PathBuf::from(std::env::var_os("ProgramFiles")?).join(rel);
     p.is_file().then_some(p)
+}
+
+/// The installed rust-explorer while it replaces Windows Explorer (the `ReplaceExplorer` switch of rs-shell): the file manager that
+/// Explorer's own entry points (its pin on the bar, its command lines) are handed to. None while Explorer is not replaced.
+#[must_use]
+pub fn replacement_file_manager() -> Option<PathBuf> {
+    (reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)).then(|| installed(r"rust-explorer\rust-explorer.exe")).flatten()
 }
 
 /// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
