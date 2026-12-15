@@ -182,6 +182,11 @@ pub static RAM_WIDGET: Flag = Flag::new("widget-ram.txt", false);
 pub static LOAD_GRAPH: Flag = Flag::new("widget-graph.txt", false);
 /// The chosen tray icons are shown on the bars of the other monitors too.
 pub static TRAY_OTHER_MONITORS: Flag = Flag::new("tray-other-monitors.txt", false);
+/// The Dynamic Island at the top of the primary screen; whether it stands at the edge as a notch, and whether it folds to a thin
+/// line while no music plays.
+pub static ISLAND: Flag = Flag::new("island.txt", false);
+pub static ISLAND_NOTCH: Flag = Flag::new("island-notch.txt", false);
+pub static ISLAND_THIN: Flag = Flag::new("island-thin.txt", false);
 /// The menu of an app button has the red "End process" row (#475).
 pub static SHOW_KILL: Flag = Flag::new("show-kill.txt", true);
 /// Visibility of optional bar buttons; absent files preserve the existing layout.
@@ -193,7 +198,7 @@ pub static SHOW_RESTART: Flag = Flag::new("show-restart.txt", true);
 pub static SHOW_SHUTDOWN: Flag = Flag::new("show-shutdown.txt", true);
 pub static BAR_BUTTONS: [&Flag; 6] = [&SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN];
 /// Every switch above, for a reset and for the renderer's scratch folder.
-pub static FLAGS: [&Flag; 15] = [&PRTSC_REGION, &ALTTAB_HOVER, &PREVIEW_ON_CLICK, &NEVER_COMBINE, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH, &TRAY_OTHER_MONITORS, &SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN, &SHOW_KILL];
+pub static FLAGS: [&Flag; 18] = [&ISLAND, &ISLAND_NOTCH, &ISLAND_THIN, &PRTSC_REGION, &ALTTAB_HOVER, &PREVIEW_ON_CLICK, &NEVER_COMBINE, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH, &TRAY_OTHER_MONITORS, &SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN, &SHOW_KILL];
 
 /// Which windows get an app button on a bar, when there are several (%ProgramData%\WinRustpps-on.txt: `all` / `here`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

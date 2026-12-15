@@ -20,6 +20,7 @@ pub(crate) unsafe fn theme_changed() {
     bars::invalidate_all();
     ui::panel::refresh();
     ui::notice_pop::changed(None);
+    island::tick();
 }
 
 /// Hash of everything the bar paints from polled state.
@@ -41,7 +42,7 @@ unsafe fn view_sig() -> u64 {
     h.finish()
 }
 
-unsafe fn clock_texts() -> (String, String) {
+pub(crate) unsafe fn clock_texts() -> (String, String) {
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
     let (mut a, mut b) = ([0u16; 40], [0u16; 40]);

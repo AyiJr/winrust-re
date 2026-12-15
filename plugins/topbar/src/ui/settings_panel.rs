@@ -126,6 +126,9 @@ const APPS_ON: i32 = 650; // + 0 all bars, 1 where the window is
 const OTHER_BARS: i32 = 660; // + 0 like Windows 11, 1 the same as the main bar
 const APP_ICON: i32 = 680; // + the place in `style::APP_ICON_SIZES`
 const AUTOHIDE: i32 = 690; // + the place in `style::AutoHide::ALL`
+const ISLAND: i32 = 693; // the Dynamic Island
+const ISLAND_FOLD: i32 = 694; // its "fold to a thin line"
+const ISLAND_SHAPE: i32 = 695; // + 0 island, 1 notch
 const CANCEL: i32 = 700;
 const YES: i32 = 701;
 const ANIM: i32 = 820;
@@ -835,7 +838,7 @@ impl SettingsPanel {
         // the widgets and the second tray are the bar's to draw; the switches keep what was chosen
         let (cpu, ram, tray) = (CPU_WIDGET.get(), RAM_WIDGET.get(), TRAY_OTHER_MONITORS.get());
         let any = cpu || ram;
-        let shown: Vec<&str> = [cpu.then_some("CPU"), ram.then_some("RAM"), tray.then_some(t!("трей", "tray", ja: "トレイ", pt: "bandeja", zh: "托盘"))].into_iter().flatten().collect();
+        let shown: Vec<&str> = [style::ISLAND.get().then_some(t!("Остров", "Island", ja: "アイランド", pt: "Ilha", zh: "灵动岛")), cpu.then_some("CPU"), ram.then_some("RAM"), tray.then_some(t!("трей", "tray", ja: "トレイ", pt: "bandeja", zh: "托盘"))].into_iter().flatten().collect();
         let widgets = Cat {
             page: Page::Widgets,
             go: GO_WIDGETS,
@@ -845,6 +848,24 @@ impl SettingsPanel {
             sub: t!("Что ещё показывать на панели", "What else the bar shows", ja: "バーに表示する項目", pt: "O que mais a barra mostra", zh: "任务栏上还显示什么"),
             sum: if shown.is_empty() { t!("Выключены", "Off", ja: "オフ", pt: "Desativados", zh: "已关闭").to_string() } else { shown.join(" · ") },
             groups: vec![
+                Grp {
+                    title: "Dynamic Island",
+                    rows: vec![
+                        sw(
+                            ISLAND,
+                            t!("Показывать вверху экрана", "Show at the top of the screen", ja: "画面上部に表示", pt: "Mostrar no topo da tela", zh: "在屏幕顶部显示"),
+                            t!("Часы, музыка и батарея. Наведите, чтобы раскрыть; щелчок оставляет открытым, правый щелчок сворачивает", "Clock, music and battery. Hover to expand; click keeps it open, right-click folds it", ja: "時計・音楽・バッテリー。ホバーで展開、クリックで固定、右クリックで折りたたみ", pt: "Relógio, música e bateria. Passe o mouse para expandir; clique mantém aberto, botão direito recolhe", zh: "时钟、音乐和电池。悬停展开；单击保持打开，右键收起"),
+                            style::ISLAND.get(),
+                        ),
+                        R::Seg {
+                            base: ISLAND_SHAPE,
+                            label: t!("Форма", "Shape", ja: "形", pt: "Forma", zh: "形状"),
+                            opts: vec![t!("Остров", "Island", ja: "アイランド", pt: "Ilha", zh: "灵动岛"), t!("Вырез", "Notch", ja: "ノッチ", pt: "Entalhe", zh: "刘海")],
+                            cur: usize::from(style::ISLAND_NOTCH.get()),
+                        },
+                        sw(ISLAND_FOLD, t!("Сворачивать в тонкую линию", "Fold to a thin line", ja: "細い線に折りたたむ", pt: "Recolher em linha fina", zh: "收起为细线"), t!("Когда ничего не происходит", "When nothing is happening", ja: "何も起きていないとき", pt: "Quando nada está acontecendo", zh: "空闲时"), style::ISLAND_THIN.get()),
+                    ],
+                },
                 Grp {
                     title: t!("Нагрузка системы", "System load", ja: "システム負荷", pt: "Carga do sistema", zh: "系统负载"),
                     rows: vec![
@@ -1467,6 +1488,15 @@ impl Content for SettingsPanel {
                 } else {
                     t!("Панель только на главном дисплее", "The bar stays on the main display", ja: "メイン ディスプレイのみにバーを表示します", pt: "A barra fica só no monitor principal", zh: "任务栏仅在主显示器上")
                 });
+            }
+            ISLAND | ISLAND_FOLD => {
+                let f = if id == ISLAND { &style::ISLAND } else { &style::ISLAND_THIN };
+                f.set(!f.get());
+                self.relook(cx);
+            }
+            i if (ISLAND_SHAPE..ISLAND_SHAPE + 2).contains(&i) => {
+                style::ISLAND_NOTCH.set(i > ISLAND_SHAPE);
+                self.relook(cx);
             }
             i if (APPS_ON..APPS_ON + 2).contains(&i) => {
                 style::set_apps_on(style::AppsOn::ALL[(i - APPS_ON) as usize]);

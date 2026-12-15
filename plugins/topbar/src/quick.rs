@@ -393,6 +393,7 @@ pub fn media(cmd: u8) {
             std::thread::sleep(std::time::Duration::from_millis(300)); // the player needs a moment to report the new track
         }
         read_media();
+        crate::now_playing::refresh(); // the island's button has followed the click already: this is what the player made of it
     });
 }
 
