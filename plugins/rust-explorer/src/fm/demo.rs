@@ -20,9 +20,9 @@ use super::{
 use crate::Row;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 22] = [
+pub const STATES: [&str; 23] = [
     "folder", "this-pc", "images", "empty", "search", "nothing-found", "large-icons", "grouped", "no-preview", "file-menu", "folder-menu", "renaming", "copying", "usb-ejected", "pictures-list", "deep", "many", "recycle-bin", "recycle-bin-empty",
-    "recycle-bin-menu", "recycle-bin-search", "recycle-bin-ask",
+    "recycle-bin-menu", "recycle-bin-search", "recycle-bin-ask", "delete-ask",
 ];
 
 const GIB: f64 = 1_073_741_824.0;
@@ -472,6 +472,7 @@ pub fn build(state: &str) -> (Fm, Arc<Fake>) {
         }
         "recycle-bin-menu" => fm.hook = Hook::ItemMenu,
         "recycle-bin-ask" => fm.hook = Hook::EmptyAsk,
+        "delete-ask" => fm.hook = Hook::PurgeAsk, // Shift+Del on the picked folder (Projects)
         "folder-menu" => {
             fm.list.sel.clear();
             fm.hook = Hook::FolderMenu;

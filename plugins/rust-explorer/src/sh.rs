@@ -4,7 +4,14 @@ use std::{ffi::c_void, path::PathBuf};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
 #[derive(Clone, Copy)]
-pub enum Op { Copy, Move, Delete }
+pub enum Op {
+    Copy,
+    Move,
+    Delete,
+    /// Deleted for good, past the Recycle Bin. `ask`: Windows' own "delete permanently?" box asks first (the caller has no question
+    /// of its own to put up).
+    Purge { ask: bool },
+}
 
 /// A known folder where Windows says it is (it may be moved to another drive).
 pub fn known_dir(id: &GUID) -> Option<PathBuf> {
@@ -20,7 +27,17 @@ pub fn init() { unsafe { let _ = OleInitialize(None); } }
 
 use winrust_common::wide_os as wide;
 
-/// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
+/// The flags of a delete for good (None for the other operations): never the undo that would send it to the Recycle Bin, and Windows'
+/// question only when the caller did not ask.
+fn purge_flags(op: Op) -> Option<FILEOPERATION_FLAGS> {
+    match op {
+        Op::Purge { ask: true } => Some(FILEOPERATION_FLAGS(0)),
+        Op::Purge { ask: false } => Some(FOF_NOCONFIRMATION),
+        _ => None,
+    }
+}
+
+/// Copy / move into `to`, recycle, or delete for good. Must not be called while ST is borrowed (the shell pumps messages).
 /// A name that is taken in `to` gets Explorer's own box (replace, skip, decide for each; a replaced file goes to the Recycle Bin); a copy
 /// into the folder it came from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file
 /// under the name people open (#433).
@@ -28,9 +45,9 @@ pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<
     unsafe {
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         fo.SetOwnerWindow(HWND(h))?;
-        fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR })?;
+        fo.SetOperationFlags(purge_flags(op).unwrap_or(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR }))?;
         let item = |p: &PathBuf| SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(p).as_ptr()), None);
-        let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
+        let dest = if matches!(op, Op::Delete | Op::Purge { .. }) { None } else { Some(item(to)?) };
         for p in from {
             let it = item(p)?;
             match (op, &dest) {

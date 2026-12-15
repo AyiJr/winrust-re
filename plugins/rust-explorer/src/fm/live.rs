@@ -292,6 +292,11 @@ pub fn run(owner: isize, d: Do) {
             let _ = crate::sh::fileop(hw(owner), crate::sh::Op::Delete, &paths, &dir);
             post(owner, MSG_RELOAD);
         }),
+        Do::Purge { paths, dir } => defer(move || {
+            // the window asked already; what cannot be deleted the shell says itself
+            let _ = crate::sh::fileop(hw(owner), crate::sh::Op::Purge { ask: false }, &paths, &dir);
+            post(owner, MSG_RELOAD);
+        }),
         Do::Props(p) => crate::properties(&p),
         Do::ItemMenu { dir, paths, at } => defer(move || {
             let at = at.map(|p| screen_of(owner, p));

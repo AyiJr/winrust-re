@@ -243,6 +243,40 @@ fn delete_cut_copy_paste_go_to_the_machine_as_the_shell_would_get_them() {
 }
 
 #[test]
+fn shift_del_asks_the_bins_question_and_only_the_red_button_deletes_for_good() {
+    let mut t = T::new("folder");
+    t.select("Projects");
+    assert!(t.key(VK_DELETE, false, true, false));
+    let (tag, d) = t.dialog.take().expect("a question");
+    assert_eq!(tag, TAG_PURGE);
+    assert!(d.danger && d.cancel == 0 && d.buttons.len() == 2 && d.title.contains("Projects"), "{}", d.title);
+    assert!(t.calls().is_empty(), "nothing is deleted before the answer, and nothing goes to the Recycle Bin");
+    t.fm.command(TAG_PURGE, 0, &mut Cx::default());
+    assert!(t.calls().is_empty(), "Cancel deletes nothing");
+    // the red button deletes what was asked about, whatever is picked by then
+    t.key(VK_DELETE, false, true, false);
+    t.select("Temp");
+    t.fm.command(TAG_PURGE, 1, &mut Cx::default());
+    assert_eq!(t.calls(), [r#"Purge { paths: ["C:\\Projects"], dir: "C:\\" }"#]);
+    // several: the question counts them
+    t.fm.list.click(0, false, false);
+    t.fm.list.click(2, true, false);
+    t.key(VK_DELETE, false, true, false);
+    assert!(t.dialog.take().unwrap().1.title.contains("2 объекта"));
+    // where Delete does nothing, Shift+Del does nothing: This PC, and nothing picked
+    t.fm.list.sel.clear();
+    t.key(VK_DELETE, false, true, false);
+    let mut pc = T::new("this-pc");
+    pc.fm.list.click(0, false, false);
+    pc.key(VK_DELETE, false, true, false);
+    assert!(t.dialog.is_none() && pc.dialog.is_none() && pc.calls().is_empty());
+    // in the Recycle Bin it is the bin's own question, as Delete there
+    let mut b = T::new("recycle-bin");
+    b.key(VK_DELETE, false, true, false);
+    assert_eq!(b.dialog.take().map(|d| d.0), Some(TAG_BIN_PURGE));
+}
+
+#[test]
 fn ctrl_shift_n_makes_a_folder_and_opens_its_name_for_editing() {
     let mut t = T::new("folder");
     assert!(t.key(N, true, true, false));

@@ -120,6 +120,8 @@ pub enum Do {
     Clip { paths: Vec<PathBuf>, cut: bool },
     Paste(PathBuf),
     Delete { paths: Vec<PathBuf>, dir: PathBuf },
+    /// Shift+Del, after the window's question was answered: deleted for good, past the Recycle Bin.
+    Purge { paths: Vec<PathBuf>, dir: PathBuf },
     Props(PathBuf),
     /// The bar's menu for these (the shell's items drawn by the bar); the window shows its own when there is none.
     ItemMenu { dir: PathBuf, paths: Vec<PathBuf>, at: Option<(f32, f32)> },

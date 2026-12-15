@@ -12,7 +12,7 @@ use winrust_ui::{
 use super::{
     backend::{Do, Flag},
     bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE},
-    model::{Fm, ID_LIST, Ren, TAG_FOLDER, TAG_ITEM, TAG_PLACE, View, bin_dir, is_pc_address, pc_dir},
+    model::{Fm, ID_LIST, Ren, TAG_FOLDER, TAG_ITEM, TAG_PLACE, TAG_PURGE, View, bin_dir, is_pc_address, pc_dir},
 };
 
 // the choices of the folder's menu
@@ -135,9 +135,20 @@ impl Fm {
     }
 
     /// The Delete key and the menu's Delete: a file goes to the Recycle Bin, an item in the Recycle Bin is deleted for good (after the
-    /// question).
-    pub fn delete_or_purge(&mut self, cx: &mut Cx) {
-        if self.at_bin() { self.bin_purge_ask(cx) } else { self.delete() }
+    /// question). `for_good` is Shift+Del: a file is deleted for good too, after the same question, wherever Delete works.
+    pub fn delete_or_purge(&mut self, for_good: bool, cx: &mut Cx) {
+        if self.at_bin() {
+            return self.bin_purge_ask(cx);
+        }
+        if !for_good {
+            return self.delete();
+        }
+        let paths = self.sel_paths();
+        if paths.is_empty() || self.in_zip() || self.virtual_dir() {
+            return;
+        }
+        let name = if let [one] = paths.as_slice() { one.file_name().map(|n| n.to_string_lossy().into_owned()) } else { None };
+        self.ask_for_good(TAG_PURGE, paths, name, cx);
     }
 
     /// A new folder (or text document), named as Explorer names them, with its name already open for editing.
@@ -370,7 +381,7 @@ impl Fm {
                     self.places = self.be.places();
                 }
             }
-            I_DELETE => self.delete_or_purge(cx),
+            I_DELETE => self.delete_or_purge(false, cx),
             I_BIN_RESTORE => self.bin_restore(false),
             I_PROPS => self.props(),
             _ => {}

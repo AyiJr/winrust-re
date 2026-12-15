@@ -637,7 +637,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         let (list, dir, paths) = selected();
                         match vk {
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
-                            0x2E if !without_bin(&paths).is_empty() => { let _ = sh::fileop(h, sh::Op::Delete, &without_bin(&paths), &dir); }
+                            // Shift+Del deletes for good: the desktop has no dialog of ours, so Windows' own "delete permanently?" box asks
+                            0x2E if !without_bin(&paths).is_empty() => { let _ = sh::fileop(h, if GetKeyState(VK_SHIFT as i32) < 0 { sh::Op::Purge { ask: true } } else { sh::Op::Delete }, &without_bin(&paths), &dir); }
                             0x71 => {
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }

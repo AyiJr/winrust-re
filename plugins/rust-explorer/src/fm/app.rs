@@ -73,7 +73,7 @@ impl Fm {
                     self.rename_begin(i, cx);
                 }
             }
-            VK_DELETE => self.delete_or_purge(cx),
+            VK_DELETE => self.delete_or_purge(shift, cx),
             VK_F5 => self.reload(cx),
             VK_F4 => self.addr_begin(cx),
             VK_ESCAPE => {
@@ -451,6 +451,7 @@ impl App for Fm {
                 }
                 Hook::FolderMenu => self.open_folder_menu_at_pointer(640.0, 520.0, cx),
                 Hook::EmptyAsk => self.bin_empty_ask(cx),
+                Hook::PurgeAsk => self.delete_or_purge(true, cx),
                 Hook::None => {}
             },
             ID_BACK => self.back(cx),
@@ -671,7 +672,7 @@ impl App for Fm {
             TAG_FOLDER => self.folder_command(choice, cx),
             TAG_ITEM => self.item_command(choice, cx),
             TAG_PLACE => self.place_command(choice, cx),
-            TAG_BIN_PURGE | TAG_BIN_EMPTY => self.bin_dialog(tag, choice),
+            TAG_BIN_PURGE | TAG_BIN_EMPTY | TAG_PURGE => self.bin_dialog(tag, choice),
             _ => {}
         }
         if choice == TOAST_UNDO as usize {
