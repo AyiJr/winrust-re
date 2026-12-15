@@ -59,7 +59,7 @@ pub(crate) fn instant(game: bool, animations_on: bool, battery_saver: bool) -> b
 }
 
 /// Windows' animations are on (Settings > Accessibility > Visual effects) and Battery Saver is off.
-unsafe fn may_animate() -> bool {
+pub(crate) unsafe fn may_animate() -> bool {
     let mut on = 1i32;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0);
     let mut p: SYSTEM_POWER_STATUS = zeroed();

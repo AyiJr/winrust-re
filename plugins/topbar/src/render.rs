@@ -1,5 +1,5 @@
 //! `topbar --render <file.png> [classic|floating|dock] [bottom|left|right] [0|1|2] [hover=<element>] [press=<element>]
-//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [tray=2] [apps=8] [drag=<app>,<app>,<t>]`
+//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [batt=<percent>] [charging] [tray=2] [apps=8] [drag=<app>,<app>,<t>]`
 //!
 //! Draws one frame of the bar through the same renderer as the real one, with the mockup's fake buttons (8 apps, the focused
 //! one lit), onto a plain backdrop, and writes the strip around it to a PNG. It never touches the system taskbar and creates
@@ -12,7 +12,8 @@
 //! more is high load), `graph` draws them as bars, `hover=cpu|ram` lights one. `second tray2=<n>` is a lighter bar with `n` (0..4)
 //! of the other monitors' tray icons and its arrow, `blink=<i>` has icon `i` (0..) blinking and `t=<ms>` says how far into its
 //! second the flicker is (`open=tray` lights the arrow). `nocombine` gives every window a button of its own (the setting "never
-//! combine"): the demo's two windows of the file manager and three of Edge stand side by side.
+//! combine"): the demo's two windows of the file manager and three of Edge stand side by side. `ime=native|alpha` is the language
+//! button of a Chinese layout whose input method types hanzi or plain letters.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -172,6 +173,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let (mut style, mut side, mut size) = (Style::Classic, Side::Bottom, 1u8);
     let (mut hover, mut press, mut open, mut scale, mut op) = (NONE, NONE, "", 1.0f32, 0.85f32);
     let (mut battery, mut tray, mut n_apps) = (false, 0usize, 8usize);
+    let (mut batt, mut charging) = (98, false); // `batt=<percent>` `charging`: what the battery shows (`t=<ms>` moves its bars)
     let (mut unread, mut dnd) = (0usize, false);
     let mut rec_time = None::<String>;
     // `alarm=next|idle|off|run|ring`: the alarms pill as it shows the next alarm, a running timer or a ring
@@ -183,6 +185,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let (mut cpu, mut ram, mut graph) = (None::<u8>, None::<u8>, false); // the load capsule's segments
     let (mut tray2, mut blink, mut t_blink) = (None::<usize>, None::<usize>, 0u64); // a lighter bar's tray icons
     let mut nocombine = false; // `nocombine`: every window has a button of its own
+    let mut ime = 0u8; // `ime=native|alpha`: the language button of a Chinese layout whose input method is in that mode
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
@@ -213,6 +216,8 @@ pub(crate) unsafe fn render(args: &[String]) {
             Some(("ram", v)) => ram = v.parse().ok(),
             Some(("tray2", v)) => tray2 = v.parse().ok(),
             Some(("blink", v)) => blink = v.parse().ok(),
+            Some(("batt", v)) => (battery, batt) = (true, v.parse().unwrap_or(98)),
+            Some(("ime", v)) => ime = if v == "native" { 1 } else { 2 },
             Some(("t", v)) => t_blink = v.parse().unwrap_or(0),
             Some(("drag", v)) => {
                 let n: Vec<f32> = v.split(',').filter_map(|n| n.parse().ok()).collect();
@@ -225,6 +230,7 @@ pub(crate) unsafe fn render(args: &[String]) {
                 "second" => second = true,
                 "same" => same = true,
                 "battery" => battery = true,
+                "charging" => charging = true,
                 "nocombine" => nocombine = true,
                 "0" | "1" | "2" => size = a.parse().unwrap_or(1),
                 "bottom" | "left" | "right" => side = Side::parse(a),
@@ -277,10 +283,11 @@ pub(crate) unsafe fn render(args: &[String]) {
         mon: if second { Vec::new() } else { load::segs(cpu.is_some(), ram.is_some()) },
         mon_graph: graph,
         tray2: tray2.is_some(),
-        battery: battery.then_some((98, false)),
+        battery: battery.then_some((batt, charging)),
+        effects: true,
         vol: (72, false),
         net: Net::Wifi(85),
-        lang: "RUS".into(),
+        lang: if ime == 0 { "RUS".into() } else { lang_label(0x0804_0804, ime, String::new) },
         time: "03:57".into(),
         date: "11/26/2026".into(),
         unread,
@@ -372,8 +379,8 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// `permon` (the list is one monitor's) and `state=desk-on` (opened from the desktop), `menu kind=winx` shows the sign-out submenu with `hover=23`.
 ///
 /// `quick` and `wifi` also take the state of the mockup's fake machine: `on=<tiles, 0..8>` `vol=<n>` `muted` `bright=<n>`
-/// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt) or `menu=<ssid>` (the context
-/// menu); `quick` also takes the order of the tiles: `order=<tiles by place>` (the rest follow as the design has them),
+/// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt), `menu=<ssid>` (the context
+/// menu) or `searching` (the refresh button spins); `quick` also takes the order of the tiles: `order=<tiles by place>` (the rest follow as the design has them),
 /// `hide=<tiles>` (tiles the machine has nothing for) and `drag=<tile>,<slot>,<t>` (that tile picked up and carried `t`,
 /// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
 ///
@@ -564,6 +571,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         tray2: what == "tray2",
         blink: Vec::new(),
         battery: None,
+        effects: true,
         vol: (72, false),
         net: Net::Wifi(85),
         lang: "RUS".into(),
@@ -704,6 +712,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let panel = qp::QuickPanel::new(Box::new(Demo::from(args)), side, what == "wifi");
             // `drag=<tile>,<slot>,<t>`: tile picked up and carried `t` (0..1) of the way to that slot
             let drag = get("drag").map(|v| v.split(',').filter_map(|n| n.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 3);
+            let panel = if args.iter().any(|a| a == "searching") { panel.searching() } else { panel }; // `searching`: the refresh button has just been pressed
             Box::new(match (get("ask"), get("menu"), drag) {
                 (Some(ssid), ..) => panel.asking(ssid),
                 (_, Some(ssid), _) => panel.with_menu(ssid),

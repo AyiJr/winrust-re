@@ -122,6 +122,7 @@ fn view(style: Style, side: Side, apps: Vec<barui::AppView>) -> View {
         apps,
         tray: Vec::new(),
         battery: Some((98, false)),
+        effects: true,
         vol: (72, false),
         net: Net::Wifi(85),
         lang: "RUS".into(),

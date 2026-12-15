@@ -22,6 +22,19 @@ const REC: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 15.4a3.4 3.4 0 1 0 0
 const REC_STOP: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9.5h5v5h-5z";
 const TERMINAL: &str = "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M12.5 15h4";
 const DISK_MAP: &str = "M4 4h16v16H4zM12 4v16M12 11h8M4 14h8";
+const CONTRAST: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 8h7.7M12 12h9M12 16h7.7";
+
+/// The bar's opacities, as the Colors page of its settings offers them.
+const OPACITY_STEPS: [u8; 5] = [100, 85, 70, 55, 40];
+
+/// The opacity a click on the menu's row goes to: the next of the list, and after the last the first again.
+fn next_opacity(cur: u8) -> u8 {
+    OPACITY_STEPS[OPACITY_STEPS.iter().position(|&v| v == cur).map_or(0, |i| (i + 1) % OPACITY_STEPS.len())]
+}
+
+fn opacity_label(op: u8) -> String {
+    tf!("Непрозрачность панели: {op} %", "Bar opacity: {op} %", ja: "バーの不透明度: {op} %", pt: "Opacidade da barra: {op} %", zh: "任务栏不透明度：{op} %")
+}
 
 /// What a row of the bar's own menu (a right click on an empty spot of the bar) does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +42,7 @@ enum Act {
     BarSettings,
     Settings,
     Personalize,
+    Opacity,
     TaskManager,
     Terminal,
     Disk,
@@ -46,6 +60,8 @@ fn ctx_rows() -> Vec<(Item, Act)> {
         (Item::new(GEAR, t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置")), Act::BarSettings),
         (Item::new(GEAR, t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置")).keys(&["Win", "I"]), Act::Settings),
         (Item::new(PALETTE, t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化")), Act::Personalize),
+        // one click steps the bar to its next opacity, with no need to open the settings (after upstream #421)
+        (Item::new(CONTRAST, opacity_label(i18n::style::bar_opacity())), Act::Opacity),
         (Item::new(CHART, t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).keys(&["Ctrl", "Shift", "Esc"]).rule(), Act::TaskManager),
     ];
     if terminal_exe().is_some() {
@@ -98,6 +114,11 @@ unsafe fn ctx_act(a: Act) {
         Act::BarSettings => settings_toggle(),
         Act::Settings => open(&wide("ms-settings:")),
         Act::Personalize => open(&wide("ms-settings:personalization")),
+        Act::Opacity => {
+            // what a segment of the Colors page does
+            i18n::style::set_bar_opacity(next_opacity(i18n::style::bar_opacity()));
+            relook();
+        }
         // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
         Act::TaskManager => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
         Act::Terminal => open_terminal(None),
@@ -651,6 +672,17 @@ mod file_tests {
     use super::*;
     use filemenu::Target;
     use winrust_common::filemenu::{Request, rq};
+
+    #[test]
+    fn the_opacity_row_steps_through_the_colors_pages_list_and_says_the_value() {
+        let mut seen = vec![100u8];
+        for _ in 0..5 {
+            seen.push(next_opacity(*seen.last().unwrap()));
+        }
+        assert_eq!(seen, [100, 85, 70, 55, 40, 100]);
+        assert_eq!(next_opacity(60), 100, "a value that is not of the list starts it over");
+        assert_eq!(opacity_label(70), "Непрозрачность панели: 70 %"); // tests speak Russian
+    }
 
     fn req(paths: &[std::path::PathBuf], flags: u32) -> Request {
         Request { session: 1, at: (0, 0), flags, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), items: vec![] }

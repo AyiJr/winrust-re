@@ -292,7 +292,7 @@ fn button(c: &mut Canvas<'_>, it: &Item, lay: &Layout, v: &View, live: &Live, m:
                 c.text(&v.lang, Rect::new(r.x, r.y + off, r.w, r.h), font, ink.fade(t), Align::Center);
             });
         }
-        Kind::Qs => qs(c, &lay.qs, v, ink),
+        Kind::Qs => qs(c, &lay.qs, v, ink, now),
         Kind::Restart => c.icon(icons::RESTART, (cx, cy), 18.0, 1.9, ink, 0.0),
         Kind::Power => c.icon(icons::POWER, (cx, cy), 18.0, 1.9, ink, 0.0),
         Kind::Clock => clock(c, r, v, pal, dock, vert, (m, now)),
@@ -354,7 +354,7 @@ fn rec_button(c: &mut Canvas<'_>, r: Rect, v: &View, hover: f32, vert: bool, now
     }
 }
 
-fn qs(c: &mut Canvas<'_>, centres: &[(i32, f32, f32)], v: &View, ink: Rgba) {
+fn qs(c: &mut Canvas<'_>, centres: &[(i32, f32, f32)], v: &View, ink: Rgba, now: u64) {
     let at = |k: usize| centres.get(k).map(|q| (q.1, q.2));
     let (Some(w), Some(vol)) = (at(0), at(1)) else { return };
     let bat = at(2);
@@ -396,8 +396,17 @@ fn qs(c: &mut Canvas<'_>, centres: &[(i32, f32, f32)], v: &View, ink: Rgba) {
         let col = if ac { GOOD } else if pct <= 15 { BAD } else { ink };
         c.icon(icons::BATTERY, b, 18.0, 1.9, col, 0.0);
         let k = 18.0 / 24.0;
-        let fw = (11.4 * k * pct.clamp(0, 100) as f32 / 100.0).max(1.0);
-        c.fill(Rect::new(b.0 + (4.3 - 12.0) * k, b.1 + (9.75 - 12.0) * k, fw, 4.5 * k), 0.8, col);
+        let (x, y, w, h) = (b.0 + (4.3 - 12.0) * k, b.1 + (9.75 - 12.0) * k, 11.4 * k, 4.5 * k);
+        if let Some(n) = charge_of(v, now) {
+            // charging: the bars come one by one, as on an old phone
+            let (bars, gap) = (CHARGE_BARS as f32, 0.75);
+            let bw = (w - gap * (bars - 1.0)) / bars;
+            for i in 0..n {
+                c.fill(Rect::new(x + (bw + gap) * i as f32, y, bw, h), 0.4, col);
+            }
+        } else {
+            c.fill(Rect::new(x, y, (w * pct.clamp(0, 100) as f32 / 100.0).max(1.0), h), 0.8, col);
+        }
     }
 }
 

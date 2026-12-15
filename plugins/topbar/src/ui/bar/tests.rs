@@ -14,6 +14,7 @@ fn view(apps: usize) -> View {
         apps: (0..apps).map(|_| AppView { icon: HICON(std::ptr::null_mut()), wins: 1, active: false, flash: false, color: Rgba::hex(0x62a0ea) }).collect(),
         tray: vec![],
         battery: None,
+        effects: true,
         vol: (50, false),
         net: Net::Wifi(80),
         lang: "RUS".into(),
@@ -625,4 +626,26 @@ fn a_button_for_every_window_is_laid_out_like_any_app_button_and_too_many_give_w
             }
         }
     }
+}
+#[test]
+fn a_charging_battery_fills_bar_by_bar_and_wants_a_frame_only_at_its_steps() {
+    let charging = Some((40, true));
+    // none to four, one more every 400 ms, then over again
+    assert_eq!((0..6).map(|i| charge_bars(charging, true, i * CHARGE_STEP_MS)).collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), Some(4), Some(0)]);
+    assert_eq!(charge_bars(charging, true, CHARGE_STEP_MS - 1), Some(0));
+    // it stands still: full on the charger, on its own power, no battery, the motion switched off
+    assert_eq!(charge_bars(Some((100, true)), true, 800), None);
+    assert_eq!(charge_bars(Some((40, false)), true, 800), None);
+    assert_eq!(charge_bars(None, true, 800), None);
+    assert_eq!(charge_bars(charging, false, 800), None);
+    // the bar asks for its slow steps while the bars show, never for a frame at every refresh, and for nothing without them
+    let mut b = bar();
+    let v = View { battery: charging, ..view(3) };
+    b.frame(&v, &live(10_000));
+    let p = b.frame(&v, &live(20_000));
+    assert_eq!(p.steps, style::anim() == style::Anim::Full, "the bar's own animations decide (the machine's choice is read)");
+    assert!(!p.busy && !p.pulse);
+    assert!(!b.frame(&View { effects: false, ..v.clone() }, &live(30_000)).steps, "Windows' animation effects are off");
+    assert!(!b.frame(&View { battery: Some((100, true)), ..v.clone() }, &live(40_000)).steps, "full: a steady state");
+    assert!(!b.frame(&view(3), &live(50_000)).steps, "no battery is shown: nothing to step");
 }

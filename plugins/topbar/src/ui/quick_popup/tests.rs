@@ -73,6 +73,7 @@ fn a_pointer_under_the_knob_means_its_value() {
 struct Log {
     clicks: Vec<usize>,
     saved: Vec<Order>,
+    scans: usize,
 }
 
 struct Fake {
@@ -103,6 +104,9 @@ impl Host for Fake {
     fn media(&mut self, _cmd: u8) {}
     fn settings(&mut self, _uri: &'static str, _cx: &mut Cx) {}
     fn wifi_open(&mut self) {}
+    fn wifi_scan(&mut self) {
+        self.log.borrow_mut().scans += 1;
+    }
     fn wifi(&mut self) -> Wifi {
         Wifi { on: true, nets: Vec::new(), link: None, status: None, joining: None, offline: false }
     }
@@ -292,4 +296,35 @@ fn a_hidden_tile_leaves_no_gap_and_keeps_its_place_in_the_saved_order() {
     p.released(8, &mut Cx::default());
     assert_eq!(log.borrow().saved, [[8, 0, 1, 2, 3, 4, 6, 5, 7]]);
     assert_eq!(p.geo().height, 508.0);
+}
+
+#[test]
+fn the_refresh_button_scans_once_and_is_deaf_while_it_searches() {
+    let log = Rc::new(std::cell::RefCell::new(Log::default()));
+    let mut p = QuickPanel::new(Box::new(Fake { log: Rc::clone(&log), order: qs_order::DEFAULT, hidden: Vec::new() }), Side::Bottom, true);
+    let (r, mut cx) = (QuickPanel::rescan_rect(), Cx::default());
+    // it stands left of the switch and takes nothing of the switch's own room
+    assert_eq!(p.hit(r.cx(), r.cy()), Some(RESCAN));
+    assert_eq!(p.hit(r.x + r.w + 5.0, r.cy()), Some(SWITCH));
+    assert_eq!(p.nav(Some(BACK), Dir::Right), Some(RESCAN));
+    assert!(p.tip(RESCAN).is_some());
+    assert!(!p.animating(0));
+    p.click(RESCAN, Button::Left, &mut cx);
+    assert_eq!(log.borrow().scans, 1);
+    assert!(p.animating(0), "the spinner turns");
+    p.click(RESCAN, Button::Left, &mut cx); // before the first frame of the search
+    p.scan = Some(10_000); // that frame stamps it
+    p.now = 10_000 + SCAN_MS - 1;
+    p.click(RESCAN, Button::Left, &mut cx);
+    assert_eq!(log.borrow().scans, 1, "a press during the search does nothing");
+    p.now = 10_000 + SCAN_MS;
+    p.click(RESCAN, Button::Left, &mut cx);
+    assert_eq!(log.borrow().scans, 2);
+    // the radio is off: there is no button, and nothing to press
+    p.wifi.on = false;
+    p.scan = None;
+    assert_eq!(p.hit(r.cx(), r.cy()), None);
+    assert_eq!(p.nav(Some(BACK), Dir::Right), Some(SWITCH));
+    p.click(RESCAN, Button::Left, &mut cx);
+    assert_eq!(log.borrow().scans, 2);
 }

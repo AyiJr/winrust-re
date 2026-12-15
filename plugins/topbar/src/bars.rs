@@ -229,8 +229,8 @@ pub(crate) struct BarCx {
     pub desk_t: Cell<u64>,
     /// The app buttons shown here (a bar's key `k >= 1` is `btns[k - 1]`).
     pub btns: RefCell<Vec<BarBtn>>,
-    /// The bar's pulse timer is running (`frame::PULSE_TIMER`).
-    pub pulse: Cell<bool>,
+    /// What the bar's pulse timer (`frame::PULSE_TIMER`) is set to, ms; 0: it is not running.
+    pub pulse: Cell<u32>,
     pub appbar: Cell<bool>,
     /// The strip this bar's appbar holds on its monitor now.
     pub strip: Cell<R4>,
@@ -415,7 +415,7 @@ unsafe fn create(mon: Mon, main: bool) -> Option<Rc<BarCx>> {
         desk_hide: Cell::new(false),
         desk_t: Cell::new(0),
         btns: RefCell::new(Vec::new()),
-        pulse: Cell::new(false),
+        pulse: Cell::new(0),
         appbar: Cell::new(false),
         strip: Cell::new((0, 0, 0, 0)),
         placed: Cell::new((0, 0)),
