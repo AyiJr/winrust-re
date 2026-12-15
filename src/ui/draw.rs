@@ -9,7 +9,7 @@ use winrust_ui::widgets::look as ui_look;
 use winrust_ui::widgets::look::{T1, T2, T3};
 use winrust_ui::widgets::scroll;
 
-use super::app::{ID_BACK, ID_CANCEL, ID_GROUP, ID_INSTALL, ID_LANG, ID_LIST, ID_NEWER, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SIGN_OUT, ID_UPDATE, Installer, LANGS, Phase, Run};
+use super::app::{ID_BACK, ID_CANCEL, ID_GROUP, ID_INSTALL, ID_LANG, ID_LIST, ID_NEWER, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SAFE, ID_SIGN_OUT, ID_UPDATE, Installer, LANGS, Phase, Run};
 use super::catalog::{FOLDER_BACK, FOLDER_FRONT, ListCard, PIC_H, PIC_W, PULSE_BOX, PULSE_LINE, ROWS, Tile};
 use super::look;
 use super::text::pick;
@@ -219,15 +219,31 @@ impl Installer {
         let t = self.t();
         let title = [t.g_shell, t.g_apps, t.g_sys][g as usize].to_uppercase();
         c.text(&title, Rect::new(r.x + 10.0, r.y + 6.0, r.w - 80.0, 30.0), Font::new(11.0, 600).tracking(0.06), look::T4, Align::Start);
-        if self.phase == Phase::Idle && self.model.group_rows(g).len() > 1 {
+        if self.phase != Phase::Idle {
+            return;
+        }
+        let fnt = Font::new(11.5, 500);
+        let mut right = r.x + r.w - 10.0;
+        if self.model.group_rows(g).len() > 1 {
             let label = if self.model.group_all_on(g) { t.none } else { t.all };
-            let fnt = Font::new(11.5, 500);
             let bw = c.measure(label, fnt).ceil() + 16.0;
-            let b = Rect::new(r.x + r.w - 10.0 - bw, r.y + 10.0, bw, 22.0);
+            let b = Rect::new(right - bw, r.y + 10.0, bw, 22.0);
             let hot = f.focusable(ID_GROUP + Id::from(g), b);
             f.hand();
             c.fill(b, 6.0, Rgba::white(0.09 * hot.hover));
             c.text(label, b, fnt, T3, Align::Center);
+            focus_ring(c, b, 6.0, hot);
+            right = b.x - 4.0;
+        }
+        // the first heading also has the choice for the whole list: only what replaces nothing in Windows
+        if g == 0 {
+            let bw = c.measure(t.safe, fnt).ceil() + 16.0;
+            let b = Rect::new(right - bw, r.y + 10.0, bw, 22.0);
+            let hot = f.focusable(ID_SAFE, b);
+            f.hand();
+            f.tip(t.safe_tip);
+            c.fill(b, 6.0, Rgba::white(0.09 * hot.hover));
+            c.text(t.safe, b, fnt, T3, Align::Center);
             focus_ring(c, b, 6.0, hot);
         }
     }
@@ -684,7 +700,7 @@ impl Installer {
                 let x = 18.0;
                 let wmax = (put.right - x).max(40.0);
                 c.text_fit(&t.selected(n, mb), Rect::new(x, r.y + 17.5, wmax, 16.0), Font::new(13.0, 500), T1, Align::Start);
-                let note = if self.model.only_solo() { t.note_plain } else { t.note };
+                let note = if self.model.replaces_nothing() { t.note_plain } else { t.note };
                 let (note, ink) = if self.elevated { (note, T3) } else { (t.not_admin, look::BAD) };
                 c.icon(INFO, (x + 6.5, r.y + 43.0), 13.0, 2.0, ink, 0.0);
                 c.text_fit(note, Rect::new(x + 19.0, r.y + 35.5, (wmax - 19.0).max(40.0), 15.0), Font::new(12.0, 400), ink, Align::Start);

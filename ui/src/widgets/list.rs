@@ -249,6 +249,13 @@ pub fn columns(c: &mut Canvas<'_>, f: &mut Frame<'_>, id: Id, r: Rect, cols: &Co
             c.icon("M12 19V5M6 11l6-6 6 6", (ax, cell.cy()), 10.0, 3.0, ink.fade(on), turn);
         }
     }
+    grips(c, f, id, r, cols, pad);
+}
+
+/// The grips of a header alone, for a table that draws its own titles: the borders between the columns laid out in `r.w - 2 * pad`,
+/// each an item `id + 64 + i` with the resize cursor and the line that lights up under the pointer and while it is held.
+pub fn grips(c: &mut Canvas<'_>, f: &mut Frame<'_>, id: Id, r: Rect, cols: &Columns, pad: f32) {
+    let lay = cols.layout(r.w - 2.0 * pad);
     for (i, (x, w)) in lay.iter().enumerate().take(lay.len().saturating_sub(1)) {
         let edge = r.x + pad + x + w;
         let g = Rect::new(edge - 4.0, r.cy() - 10.0, 8.0, 20.0);

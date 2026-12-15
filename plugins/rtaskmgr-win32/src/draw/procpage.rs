@@ -48,14 +48,13 @@ impl Tm {
             y += 48.0 + 8.0;
         }
         let area = Rect::new(body.x, y, body.w, body.y + body.h - y);
-        // the grid of the table: name takes what the rest leave
-        let fixed = [104.0, 88.0, 104.0, 96.0, 88.0, 64.0, 124.0];
+        // the grid of the table: name takes what the rest leave; the widths are the design's or what the user dragged them to
         let gx = area.x + 16.0;
         let gw = area.w - 32.0;
-        let flex = (gw - fixed.iter().sum::<f32>()).max(120.0);
+        self.table_cols(Page::Processes);
+        self.cols.room = gw;
         let mut xs = vec![gx];
-        xs.push(gx + flex);
-        for w in fixed {
+        for (_, w) in self.cols.layout(gw) {
             let last = *xs.last().unwrap_or(&gx);
             xs.push(last + w);
         }
@@ -114,6 +113,8 @@ impl Tm {
                 arrow(c, right - 5.0, head.y + 42.5, col, sort_desc);
             }
         }
+        // the borders between the columns drag, on the line of the labels
+        grips(c, f, ID_COLS, Rect::new(head.x, head.y + 26.0, head.w, 34.0), &self.cols, 16.0);
         // the rows
         let list = Rect::new(area.x, area.y + head.h + 1.0, area.w, area.h - head.h - 1.0);
         let n = self.rows.len();

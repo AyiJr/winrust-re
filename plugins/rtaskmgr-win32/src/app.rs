@@ -246,6 +246,14 @@ fn page_file(p: Page) -> String {
     nav_label(p).chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// The most a dragged column gets, in logical px.
+pub const COL_MAX: f32 = 900.0;
+
+/// The number the settings know a page by.
+pub fn page_no(p: Page) -> usize {
+    NAV.iter().position(|n| n.0 == p).unwrap_or(0)
+}
+
 /// The generic tables of the design: which column of the model each shows, its width (0: what the others leave) and its least.
 pub fn table_spec(p: Page) -> &'static [(usize, f32, f32)] {
     match p {
@@ -253,6 +261,8 @@ pub fn table_spec(p: Page) -> &'static [(usize, f32, f32)] {
         Page::Startup => &[(0, 301.0, 160.0), (1, 180.0, 100.0), (3, 120.0, 90.0), (4, 0.0, 140.0), (SWITCH_COL, 52.0, 52.0)],
         Page::Details => &[(0, 200.0, 120.0), (1, 72.0, 50.0), (2, 110.0, 80.0), (3, 64.0, 44.0), (4, 96.0, 70.0), (5, 96.0, 70.0), (6, 84.0, 60.0), (7, 0.0, 140.0)],
         Page::Rules => &[(0, 290.0, 120.0), (1, 0.0, 140.0), (2, 200.0, 120.0), (3, 140.0, 90.0)],
+        // the page draws its own header and rows (procpage.rs): only the widths and the grips come from here
+        Page::Processes => &[(0, 0.0, 120.0), (1, 104.0, 64.0), (2, 88.0, 64.0), (3, 104.0, 64.0), (4, 96.0, 64.0), (5, 88.0, 64.0), (6, 64.0, 64.0), (7, 124.0, 64.0)],
         _ => &[(0, 160.0, 100.0), (2, 0.0, 140.0), (1, 80.0, 50.0), (3, 120.0, 90.0)],
     }
 }
@@ -399,13 +409,30 @@ impl Tm {
             let cols: Vec<LCol> = spec.iter().map(|&(mi, w, min)| LCol { title: mc.get(mi).map_or(String::new(), |c| c.title.to_string()), w, min: min.min(mc.get(mi).map_or(min, |c| c.w as f32)), align_right: mc.get(mi).is_some_and(|c| c.align == Align::Right) }).collect();
             let flex = cols.iter().position(|c| c.w == 0.0).unwrap_or(0);
             let mut c = Columns::new(cols);
-            c.flex = flex;
+            (c.flex, c.max_w) = (flex, COL_MAX);
+            // the widths the user dragged; a list of another length is of other columns: the design's stay
+            if let Some(ws) = self.d.cfg.colw.get(&page_no(p)).filter(|ws| ws.len() == c.cols.len()) {
+                for (k, (col, w)) in c.cols.iter_mut().zip(ws).enumerate() {
+                    if k != flex {
+                        col.w = w.clamp(col.min, COL_MAX);
+                    }
+                }
+            }
             let (ci, desc) = self.sort_of(p);
             c.sort = spec.iter().position(|s| s.0 == ci && ci != SWITCH_COL).map(|k| (k, !desc));
             self.cols = c;
             self.cols_page = Some(p);
         }
         &self.cols
+    }
+
+    /// A drag of a column's border ended: the page's widths go into the settings (0 for the column that takes what is left).
+    pub(super) fn keep_widths(&mut self) {
+        let Some(p) = self.cols_page else { return };
+        let flex = self.cols.flex;
+        let ws: Vec<f32> = self.cols.cols.iter().enumerate().map(|(k, c)| if k == flex { 0.0 } else { c.w }).collect();
+        self.d.cfg.colw.insert(page_no(p), ws);
+        self.save_settings();
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -463,7 +490,7 @@ impl Tm {
 
     pub fn save_settings(&mut self) {
         let d = &mut self.d;
-        d.cfg.view = NAV.iter().position(|n| n.0 == self.page).unwrap_or(0);
+        d.cfg.view = page_no(self.page);
         let (sc, sd) = self.sorts.get(&Page::Processes).copied().unwrap_or((2, true));
         d.cfg.sort = sc;
         d.cfg.desc = sd;

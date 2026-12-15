@@ -190,6 +190,41 @@ fn clicking_a_header_sorts_and_clicking_again_turns_the_order() {
 }
 
 #[test]
+fn a_dragged_column_border_is_saved_and_comes_back_and_a_list_of_other_columns_is_ignored() {
+    use winrust_ui::widgets::list::{ColItem, col_of};
+    let (mut tm, fake) = window("processes");
+    tm.table_cols(Page::Processes); // what drawing the page does
+    let design: Vec<f32> = tm.cols.cols.iter().map(|c| c.w).collect();
+    // the border between CPU and Memory, 60 px to the left: Memory takes them
+    let grip = (ID_COLS..ID_COLS + 128).find(|&i| col_of(ID_COLS, i) == Some(ColItem::Grip(2))).expect("the grip");
+    let mut cx = Cx::default();
+    tm.down(grip, Button::Left, 500.0, 0.0, &mut cx);
+    tm.drag(grip, 440.0, 0.0, &mut cx);
+    assert!(fake.changes().is_empty(), "nothing is written while the border moves");
+    tm.release(grip, &mut cx);
+    assert_eq!(tm.cols.cols[3].w, design[3] + 60.0);
+    assert!(fake.changes().iter().any(|l| l.starts_with("save settings")), "the end of the drag saves");
+    // the file's text and back: the next start has the same settings
+    let cfg = crate::store::parse(&crate::store::render(&tm.d.cfg));
+    assert_eq!(cfg, tm.d.cfg);
+    let (mut next, _) = window("processes");
+    next.d.cfg = cfg;
+    next.go_page(Page::Details);
+    let details: Vec<f32> = next.table_cols(Page::Details).cols.iter().map(|c| c.w).collect();
+    next.go_page(Page::Processes);
+    assert_eq!(next.table_cols(Page::Processes).cols[3].w, design[3] + 60.0, "the width is there on coming back to the page");
+    assert_eq!(next.cols.cols[2].w, design[2], "and only that one changed");
+    // a saved list of another length is of other columns; a width out of the limits is brought into them
+    next.d.cfg.colw.insert(page_no(Page::Details), vec![50.0; 3]);
+    next.d.cfg.colw.insert(page_no(Page::Processes), vec![0.0, 5000.0, 1.0, 104.0, 96.0, 88.0, 64.0, 124.0]);
+    next.go_page(Page::Details);
+    assert_eq!(next.table_cols(Page::Details).cols.iter().map(|c| c.w).collect::<Vec<_>>(), details);
+    next.go_page(Page::Processes);
+    let c = next.table_cols(Page::Processes);
+    assert_eq!((c.cols[1].w, c.cols[2].w), (COL_MAX, c.cols[2].min));
+}
+
+#[test]
 fn the_pages_of_the_sidebar_open_in_order_and_remember_the_choice() {
     let (mut tm, fake) = window("processes");
     for (i, p) in NAV_PAGES.iter().enumerate() {

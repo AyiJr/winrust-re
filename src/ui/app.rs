@@ -29,6 +29,7 @@ pub const ID_SIGN_OUT: Id = 57;
 pub const ID_NEWER: Id = 58;
 pub const ID_OD: Id = 60;
 pub const ID_GROUP: Id = 200; // + group
+pub const ID_SAFE: Id = 210; // "Safe set", in the first group's heading
 pub const ID_LANG: Id = 300; // + language
 pub const ID_ROW: Id = 400; // + row of the table
 
@@ -430,6 +431,7 @@ impl App for Installer {
                 }
             }
             i if (ID_GROUP..ID_GROUP + 3).contains(&i) && self.phase == Phase::Idle => self.model.toggle_group((i - ID_GROUP) as u8),
+            ID_SAFE if self.phase == Phase::Idle => self.model.safe_set(),
             i if (ID_LANG..ID_LANG + LANGS.len() as Id).contains(&i) => self.set_language(LANGS[(i - ID_LANG) as usize], cx),
             ID_REMOVE_ALL if self.phase == Phase::Idle && self.elevated => {
                 let t = self.t();

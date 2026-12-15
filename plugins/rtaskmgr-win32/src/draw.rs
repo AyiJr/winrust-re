@@ -16,7 +16,7 @@ use winrust_ui::{
     gfx::{Align, Canvas, Font, Rect, Rgba},
     widgets::{
         field::{FieldStyle, field_with},
-        list::{ListLook, columns as header, list_with},
+        list::{ListLook, columns as header, grips, list_with},
         scroll::scroll,
     },
 };

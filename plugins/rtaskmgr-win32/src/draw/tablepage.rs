@@ -20,6 +20,7 @@ impl Tm {
         let area = Rect::new(body.x, y, body.w, body.y + body.h - y);
         let page = self.page;
         self.table_cols(page);
+        self.cols.room = area.w - 44.0;
         let head = Rect::new(area.x, area.y, area.w, 36.0);
         header(c, f, ID_COLS, head, &self.cols, 22.0);
         let list = Rect::new(area.x, area.y + 37.0, area.w, area.h - 37.0);
