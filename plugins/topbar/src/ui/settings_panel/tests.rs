@@ -3,7 +3,7 @@ use super::*;
 fn panel(page: Page, themes: usize) -> SettingsPanel {
     let info = Info { version: "0.5.9".into(), auto: || None, act: |_| {}, system: System::default, wallpaper: String::new };
     let themes = (0..themes).map(|i| Theme { name: format!("T{i}"), style: Style::Classic, colors: [u32::MAX; 7], opacity: 85, accent: Accent::Blue }).collect();
-    SettingsPanel::new(info, themes, page)
+    SettingsPanel::new(info, themes, page).following("", "") // not the machine's own pair
 }
 
 fn gfx() -> Gfx {
@@ -19,8 +19,33 @@ fn pages_are_as_tall_as_the_mockups() {
     for (page, themes, h) in [(Page::Main, 0, 643.0), (Page::Colors, 0, 532.0), (Page::Templates, 0, 240.0), (Page::Lang, 0, 326.0), (Page::Help, 0, 260.0), (Page::Reset, 0, 230.0), (Page::Rollback, 0, 230.0)] {
         assert_eq!(panel(page, themes).size(&mut g), (392.0, h), "{page:?}");
     }
-    // two templates: rows of 48 with a gap replace the empty note (56 + 8), and "delete a template" joins the save row (41)
-    assert_eq!(panel(Page::Templates, 2).size(&mut g).1, 240.0 - 64.0 + 97.0 + 41.0);
+    // two templates: rows of 48 with a gap replace the empty note (56 + 8), and "delete a template" joins the save row (41);
+    // under them the "Follow Windows" group: its title (4 + 15 + 7) and a card of two rows (4 + 44 + 44 + 2)
+    assert_eq!(panel(Page::Templates, 2).size(&mut g).1, 240.0 - 64.0 + 97.0 + 41.0 + 26.0 + 94.0);
+}
+
+#[test]
+fn the_templates_page_offers_to_follow_windows_once_a_template_is_saved() {
+    let mut g = gfx();
+    let mut rows = |mut p: SettingsPanel| {
+        p.size(&mut g);
+        let val = |id| p.items.iter().find_map(|it| match &it.k {
+            K::Row(r) if it.id == id => Some(r.val.clone()),
+            _ => None,
+        });
+        [val(FOLLOW), val(FOLLOW_DARK), val(FIXED)]
+    };
+    assert!(rows(panel(Page::Templates, 0)) == [None, None, None], "nothing to choose from");
+    // the two rows; "Use the fixed look" comes with the first choice
+    let [light, dark, fixed] = rows(panel(Page::Templates, 2));
+    assert!(light.is_some() && light == dark && fixed.is_none());
+    // a row shows its template; one whose template was deleted asks to choose, like an empty one
+    let [chosen, gone, fixed] = rows(panel(Page::Templates, 2).following("T1", "deleted"));
+    assert!(chosen == Some(Val::Text("T1".into())) && gone == light && fixed == Some(Val::None));
+    // while templates are being deleted the page is the list alone
+    let mut p = panel(Page::Templates, 2).following("T1", "T0");
+    p.del = true;
+    assert!(rows(p) == [None, None, None]);
 }
 
 #[test]
@@ -63,10 +88,19 @@ fn every_setting_of_the_old_pages_is_on_a_page() {
     let on = |page: Page| ids(&cats.iter().find(|c| c.page == page).unwrap().groups);
     // (a switch that the dock or a vertical bar greys out answers 0, so the count is what is asserted for those)
     assert_eq!(on(Page::Layout).len(), 9); // position, size; hide, buttons left, Start left; all displays, apps on, other bars
-    for id in [SIDE, SIZE, BEHAVIOR, SHOW_ALL, APPS_ON, OTHER_BARS] {
+    for id in [SIDE, SIZE, AUTOHIDE, SHOW_ALL, APPS_ON, OTHER_BARS] {
         assert!(on(Page::Layout).contains(&id), "{id}");
     }
-    assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).collect::<Vec<_>>());
+    // auto-hide is a choice of three now (Off, Under windows, Always) in place of the switch
+    let mut g = gfx();
+    let mut p = panel(Page::Layout, 0);
+    let h = p.size(&mut g).1;
+    assert_eq!(p.items.iter().filter(|it| (AUTOHIDE..AUTOHIDE + 3).contains(&it.id)).count(), 3);
+    assert!(p.items.iter().all(|it| it.id != BEHAVIOR), "the old switch is gone");
+    // and the page still fits a 900 px screen over its 54 px bar and the 12 px between them (16 more: the notes under the two
+    // switches that a dock or a vertical bar greys out)
+    assert!(h <= 900.0 - 54.0 - 12.0 + 16.0, "{h}");
+    assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).chain([APP_ICON]).collect::<Vec<_>>()); // the buttons, then the app icons' size
     assert_eq!(on(Page::Widgets)[..2], [BEHAVIOR + 8, BEHAVIOR + 9]); // processor, memory; then the graph and the other monitors' tray
     assert_eq!((on(Page::Widgets).len(), on(Page::Widgets)[3]), (4, BEHAVIOR + 11));
     assert_eq!(on(Page::Windows), [BEHAVIOR + 4, TILE, BEHAVIOR + 3, BEHAVIOR + 5, BEHAVIOR + 6, BEHAVIOR + 18, BEHAVIOR + 19, ANIM]); // + 18: never combine, + 19: End process
@@ -120,7 +154,7 @@ fn a_page_change_resizes_the_panel_and_keeps_its_bottom_against_the_bar() {
 #[test]
 fn every_page_has_its_own_ids() {
     let mut g = gfx();
-    let pages = [Page::Main, Page::Colors, Page::Templates, Page::Lang, Page::Layout, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Reset, Page::Upd, Page::Rollback];
+    let pages = [Page::Main, Page::Colors, Page::Templates, Page::Lang, Page::Layout, Page::Buttons, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Reset, Page::Upd, Page::Rollback];
     // and the main page with a search that finds rows of every page at once
     for (page, q) in pages.into_iter().map(|p| (p, "")).chain([(Page::Main, "a"), (Page::Main, "o")]) {
         let mut p = panel(page, 2).typed(q);
@@ -154,7 +188,7 @@ fn words_wrap_at_the_width() {
 #[test]
 fn pages_parse_by_name() {
     assert_eq!(Page::parse("rollback"), Some(Page::Rollback));
-    assert_eq!(["layout", "widgets", "windows", "keys", "system", "help"].map(Page::parse), [Page::Layout, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help].map(Some));
+    assert_eq!(["layout", "buttons", "widgets", "windows", "keys", "system", "help"].map(Page::parse), [Page::Layout, Page::Buttons, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help].map(Some));
     assert_eq!(Page::parse("nope"), None);
     assert_eq!(colorref(0x62a0ea), 0xea_a0_62);
 }

@@ -541,6 +541,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {
+                follow_windows(); // the saved look chosen for this mode, if "Follow Windows" has a pair
                 theme_changed();
             }
             return 0;

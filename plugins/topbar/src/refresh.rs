@@ -192,6 +192,11 @@ thread_local! {
     static META: RefCell<HashMap<usize, Meta>> = RefCell::new(HashMap::new());
 }
 
+/// The next refresh reads every window again (its icon is wanted at another size).
+pub(crate) fn forget_meta() {
+    META.with_borrow_mut(|m| m.clear());
+}
+
 /// What was read of a window: its process, when, its AppUserModelID, its icon, and how many times it has been read.
 type Meta = (u32, u64, String, HICON, u8);
 

@@ -67,6 +67,8 @@ const RESET: &str = "M3 12a9 9 0 1 0 3-6.7M3 4v5h5";
 const CHEVRON: &str = "M9 6l6 6-6 6";
 const BACK_ARROW: &str = "M15 5l-7 7 7 7";
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
+const SUN: &str = "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4";
+const MOON: &str = "M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z";
 const TRASH: &str = "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13";
 const PLUS: &str = "M12 5v14M5 12h14";
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
@@ -110,6 +112,9 @@ const TEMPLATE: i32 = 400; // + n, below MAX_TEMPLATES
 const MAX_TEMPLATES: usize = 50; // the ids from TEMPLATE to SAVE: more rows would answer to Save, Delete and the Language rows
 const SAVE: i32 = 450;
 const DELETE: i32 = 451;
+const FOLLOW: i32 = 460; // the light mode's template
+const FOLLOW_DARK: i32 = FOLLOW + 1;
+const FIXED: i32 = 462;
 const LANG: i32 = 500;
 const SIDE: i32 = 600;
 const SIZE: i32 = 610;
@@ -119,6 +124,8 @@ const SWITCHES: i32 = 20;
 const SHOW_ALL: i32 = 640;
 const APPS_ON: i32 = 650; // + 0 all bars, 1 where the window is
 const OTHER_BARS: i32 = 660; // + 0 like Windows 11, 1 the same as the main bar
+const APP_ICON: i32 = 680; // + the place in `style::APP_ICON_SIZES`
+const AUTOHIDE: i32 = 690; // + the place in `style::AutoHide::ALL`
 const CANCEL: i32 = 700;
 const YES: i32 = 701;
 const ANIM: i32 = 820;
@@ -455,6 +462,8 @@ pub struct SettingsPanel {
     open_at: Option<u64>,
     del: bool,
     themes: Vec<Theme>,
+    /// The "Follow Windows" rows of the templates page.
+    follow: style::Follow,
     tiled: bool,
     upd: Upd,
     /// What is typed in the search field of the main page.
@@ -480,6 +489,7 @@ impl SettingsPanel {
             open_at: None,
             del: false,
             themes,
+            follow: style::follow(),
             tiled: false,
             upd: Upd::Idle,
             query: String::new(),
@@ -497,6 +507,13 @@ impl SettingsPanel {
         self.upd = upd;
         self.tiled = tiled;
         self.del = del;
+    }
+
+    /// For the renderer and the tests: the "Follow Windows" rows hold these templates, whatever the settings say.
+    #[must_use]
+    pub fn following(mut self, light: &str, dark: &str) -> Self {
+        self.follow = style::Follow::of(light, dark);
+        self
     }
 
     /// For the renderer: the main page with `q` typed in its search field.
@@ -723,6 +740,21 @@ impl SettingsPanel {
             b.put(DELETE, Rect::new(PAD, y + 1.0, CW, 40.0), K::Action { icon: TRASH, label: label.to_string(), ink: Tone::Bad, h: 40.0 });
             y += 41.0;
         }
+        // Follow Windows: a template for the light mode and one for the dark; with both chosen the bar wears the one of its mode
+        if !self.themes.is_empty() && !self.del {
+            let val = |name: &str| {
+                let saved = self.themes.iter().any(|t| t.name == name);
+                Val::Text(if saved { name.to_string() } else { t!("Выбрать…", "Choose…", ja: "選択…", pt: "Escolher…", zh: "选择…").to_string() })
+            };
+            let mut rows = vec![
+                R::Link(FOLLOW, Row::new(SUN, t!("Светлый", "Light", ja: "ライト", pt: "Claro", zh: "浅色")).val(val(&self.follow.light))),
+                R::Link(FOLLOW_DARK, Row::new(MOON, t!("Тёмный", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色")).val(val(&self.follow.dark))),
+            ];
+            if self.follow.any() {
+                rows.push(R::Link(FIXED, Row::new(RESET, t!("Использовать постоянный вид", "Use the fixed look", ja: "固定の外観を使う", pt: "Usar a aparência fixa", zh: "使用固定外观"))));
+            }
+            y = Self::groups(b, m, y, &[Grp { title: t!("Как в Windows", "Follow Windows", ja: "Windows に合わせる", pt: "Seguir o Windows", zh: "跟随 Windows"), rows }]);
+        }
         y + PAD
     }
 
@@ -766,12 +798,14 @@ impl SettingsPanel {
                     rows: vec![
                         R::Seg { base: SIDE, label: t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置"), opts: sides.iter().map(|&s| side_name(s)).collect(), cur: sides.iter().position(|&s| s == side).unwrap_or(0) },
                         R::Seg { base: SIZE, label: t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), opts: (0..3).map(size_name).collect(), cur: usize::from(size.min(2)) },
-                    ],
-                },
-                Grp {
-                    title: "",
-                    rows: vec![
-                        sw(BEHAVIOR, t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏"), "", style::autohide()),
+                        // three choices take 31 px more than the switch this was; the switches under it stand on this card too,
+                        // where they had one of their own, and that gives back 14: the page still fits a 900 px screen
+                        R::Seg {
+                            base: AUTOHIDE,
+                            label: t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏"),
+                            opts: vec![t!("Нет", "Off", ja: "オフ", pt: "Não", zh: "关闭"), t!("Под окнами", "Under windows", ja: "ウィンドウの下", pt: "Sob janelas", zh: "被窗口遮挡时"), t!("Всегда", "Always", ja: "常に", pt: "Sempre", zh: "始终")],
+                            cur: style::AutoHide::ALL.iter().position(|&m| m == style::autohide_mode()).unwrap_or(0),
+                        },
                         sw(if left_off { 0 } else { BEHAVIOR + 1 }, t!("Кнопки слева, как в Windows 10", "Buttons on the left, like Windows 10", ja: "ボタンを左に配置 (Windows 10 風)", pt: "Botões à esquerda, como no Windows 10", zh: "按钮靠左，如同 Windows 10"), left_sub, style::align_left() && !left_off),
                         R::Link(GO_BUTTONS, Row::new(BAR_ICON, t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮")).chevron()),
                         sw(if dock { 0 } else { BEHAVIOR + 2 }, t!("Кнопка «Пуск» слева", "Start button on the left", ja: "スタートボタンを左に配置", pt: "Botão Iniciar à esquerda", zh: "开始按钮靠左"), start_sub, style::start_left() && !dock),
@@ -955,7 +989,13 @@ impl SettingsPanel {
                 sw(BEHAVIOR + 15, t!("Язык ввода", "Input language", ja: "入力言語", pt: "Idioma de entrada", zh: "输入语言"), "", style::SHOW_INPUT_LANGUAGE.get()),
                 sw(BEHAVIOR + 16, t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启"), "", style::SHOW_RESTART.get()),
                 sw(BEHAVIOR + 17, t!("Выключение", "Shutdown", ja: "シャットダウン", pt: "Desligar", zh: "关机"), "", style::SHOW_SHUTDOWN.get()),
-            ] }],
+            ] }, Grp { title: "", rows: vec![R::Seg {
+                // here and not beside Size: the layout page is as tall as a 900 px screen lets it be
+                base: APP_ICON,
+                label: t!("Значки программ", "App icons", ja: "アプリのアイコン", pt: "Ícones dos aplicativos", zh: "应用图标"),
+                opts: vec![t!("Авто", "Auto", ja: "自動", pt: "Auto", zh: "自动"), "16 px", "20 px", "24 px", "28 px", "32 px"],
+                cur: style::APP_ICON_SIZES.iter().position(|&s| s == style::app_icon()).unwrap_or(0),
+            }] }],
         };
         vec![layout, widgets, windows, keys, system, help, buttons]
     }
@@ -1324,7 +1364,10 @@ impl Content for SettingsPanel {
                 }
             }
             GO_COLORS => self.go(Page::Colors, true),
-            GO_TEMPLATES => self.go(Page::Templates, true),
+            GO_TEMPLATES => {
+                self.follow = style::follow(); // a look set by hand on another page has ended the following
+                self.go(Page::Templates, true);
+            }
             GO_LANG => self.go(Page::Lang, true),
             GO_LAYOUT => self.go(Page::Layout, true),
             GO_BUTTONS => self.go(Page::Buttons, true),
@@ -1367,10 +1410,31 @@ impl Content for SettingsPanel {
                     self.themes.remove(n);
                     style::save_themes(&self.themes);
                     self.del = !self.themes.is_empty();
+                    // one of the pair that follows Windows: the fixed look is back
+                    if style::follow_sync() {
+                        self.relook(cx);
+                    }
                 } else {
                     self.themes[n].apply();
                     self.relook(cx);
                 }
+                self.follow = style::follow();
+            }
+            FOLLOW | FOLLOW_DARK => {
+                // the next saved template, round and round
+                let light = id == FOLLOW;
+                let cur = if light { &self.follow.light } else { &self.follow.dark };
+                let next = self.themes.iter().position(|t| t.name == *cur).map_or(0, |n| (n + 1) % self.themes.len());
+                if let Some(t) = self.themes.get(next) {
+                    style::set_follow(light, &t.name);
+                    self.follow = style::follow();
+                    self.relook(cx);
+                }
+            }
+            FIXED => {
+                style::follow_off();
+                self.follow = style::follow();
+                self.relook(cx);
             }
             SAVE if self.themes.len() >= MAX_TEMPLATES => {} // a full list: the new one would have no row to be pressed on
             SAVE => {
@@ -1411,6 +1475,19 @@ impl Content for SettingsPanel {
             i if (OTHER_BARS..OTHER_BARS + 2).contains(&i) => {
                 style::set_other_bars(style::OtherBars::ALL[(i - OTHER_BARS) as usize]);
                 self.relook(cx);
+            }
+            i if (APP_ICON..APP_ICON + style::APP_ICON_SIZES.len() as i32).contains(&i) => {
+                style::set_app_icon(style::APP_ICON_SIZES[(i - APP_ICON) as usize]);
+                self.relook(cx);
+            }
+            i if (AUTOHIDE..AUTOHIDE + 3).contains(&i) => {
+                let mode = style::AutoHide::ALL[(i - AUTOHIDE) as usize];
+                style::set_autohide(mode);
+                self.say(cx, match mode {
+                    style::AutoHide::Off => t!("Панель всегда на виду", "The bar stays visible", ja: "バーを常に表示", pt: "A barra fica visível", zh: "任务栏始终显示"),
+                    style::AutoHide::Smart => t!("Панель прячется под окнами — наведите на край экрана", "The bar hides under windows — point at the screen edge", ja: "バーはウィンドウの下に隠れます — 画面の端にポインターを", pt: "A barra se oculta sob janelas — aponte para a borda", zh: "任务栏被窗口遮挡时隐藏 — 指向屏幕边缘"),
+                    style::AutoHide::Always => t!("Панель прячется — наведите на край экрана", "The bar hides — point at the screen edge", ja: "バーが隠れます — 画面の端にポインターを", pt: "A barra se oculta — aponte para a borda", zh: "任务栏已隐藏 — 指向屏幕边缘"),
+                });
             }
             CANCEL => self.go(Page::Help, false),
             YES => {
@@ -1479,15 +1556,7 @@ impl SettingsPanel {
     fn toggle(&mut self, n: usize, cx: &mut Cx) {
         use style::{ALTTAB_HOVER, CPU_WIDGET, LOAD_GRAPH, PREVIEW_ON_CLICK, PRTSC_REGION, RAM_WIDGET, TRAY_OTHER_MONITORS};
         let text: &'static str = match n {
-            0 => {
-                let on = !style::autohide();
-                style::set_autohide(on);
-                if on {
-                    t!("Панель прячется — наведите на край экрана", "The bar hides — point at the screen edge", ja: "バーが隠れます — 画面の端にポインターを", pt: "A barra se oculta — aponte para a borda", zh: "任务栏已隐藏 — 指向屏幕边缘")
-                } else {
-                    t!("Панель всегда на виду", "The bar stays visible", ja: "バーを常に表示", pt: "A barra fica visível", zh: "任务栏始终显示")
-                }
-            }
+            0 => return, // was "Hide automatically": the AUTOHIDE row now
             1 => {
                 let on = !style::align_left();
                 style::set_align_left(on);

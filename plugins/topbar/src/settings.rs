@@ -128,7 +128,10 @@ fn act(a: Act) {
         match a {
             Act::Relook => relook(),
             Act::Language => bars::invalidate_all(),
-            Act::Mode => theme_changed(),
+            Act::Mode => {
+                follow_windows();
+                theme_changed();
+            }
             Act::Tile => tile_windows(),
             Act::OpenLog => open_log(),
             Act::Restart => restart_bar(),
@@ -151,10 +154,19 @@ fn act(a: Act) {
 /// Puts the bar in the new look: its place and size may have changed (the renderer glides to them), the colours too; the panel
 /// follows the bar.
 pub(crate) unsafe fn relook() {
+    reload_resized(); // the "App icons" row: the icons at the new size
     refresh_buttons(); // "never combine" may have been switched: the buttons are the apps' or the windows' at once
     bars::sync(); // every bar: the place and size, and the bars of the other monitors that the settings ask for or no longer do
     if let Some(a) = anchor(if i18n::style::SHOW_GEAR.get() { GEAR } else { 0 }) {
         ui::panel::reanchor(ui::panel::Id::Bar, a);
+    }
+}
+
+/// "Follow Windows" of the Templates page: the bar's mode changed (Windows', or the Appearance row's pick), so the saved look
+/// chosen for it is put on. A template may be of another style: the bars are placed again.
+pub(crate) unsafe fn follow_windows() {
+    if i18n::style::follow_sync() {
+        relook();
     }
 }
 

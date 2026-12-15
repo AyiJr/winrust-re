@@ -8,6 +8,7 @@ fn view(apps: usize) -> View {
         align_left: false,
         start_left: false,
         buttons: [true; 6],
+        icon: 0,
         screen: (1440.0, 900.0),
         full: true,
         op: 0.85,
@@ -648,4 +649,16 @@ fn a_charging_battery_fills_bar_by_bar_and_wants_a_frame_only_at_its_steps() {
     assert!(!b.frame(&View { effects: false, ..v.clone() }, &live(30_000)).steps, "Windows' animation effects are off");
     assert!(!b.frame(&View { battery: Some((100, true)), ..v.clone() }, &live(40_000)).steps, "full: a steady state");
     assert!(!b.frame(&view(3), &live(50_000)).steps, "no battery is shown: nothing to step");
+}
+
+#[test]
+fn a_chosen_app_icon_size_is_drawn_and_loaded_at_that_size() {
+    // Auto is the design's own: 30 dip (the dock's 40), from a 64 px picture
+    assert_eq!([painter::icon_size(0, false), painter::icon_size(0, true)], [30.0, 40.0]);
+    assert_eq!([crate::icon_load_px(0, 1.0), crate::icon_load_px(0, 1.5)], [64, 96]);
+    // a size of the row is that size in every style, and its picture is the shell's own for it on this screen: none is stretched
+    for px in winrust_common::style::APP_ICON_SIZES.into_iter().skip(1) {
+        assert_eq!([painter::icon_size(px, false), painter::icon_size(px, true)], [f32::from(px); 2], "{px}");
+    }
+    assert_eq!([crate::icon_load_px(16, 1.0), crate::icon_load_px(20, 1.25), crate::icon_load_px(32, 1.5)], [16, 25, 48]);
 }

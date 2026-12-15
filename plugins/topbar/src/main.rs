@@ -808,6 +808,7 @@ fn run() {
         gin.GdiplusVersion = 1;
         GdiplusStartup(&mut gtok, &gin, null_mut()); // anti-aliased shapes; fill() falls back to GDI if this failed
         i18n::style::follow_system(); // light or dark, as Windows has it: read here and again on its broadcast
+        i18n::style::follow_sync(); // and the saved look chosen for that mode ("Follow Windows"), if it changed while the bar was away
         TB_MSG.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         LEND_MSG.set(RegisterWindowMessageW(wide(winrust_common::settings::LEND_MSG).as_ptr()));
         SH_MSG.set(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()));
@@ -821,7 +822,8 @@ fn run() {
         load_pins();
         fly::init(GetModuleHandleW(null()));
         apps::pinned_load();
-        apps::set_icon_px(bar_icon_px());
+        reload_resized(); // notes the size the pins' icons have
+        apps::set_icon_px(icon_load_px(0, SCALE.get())); // the panels' icons: whatever size the bar's are set to
         thread::spawn(apps::load);
         qs::read_audio_soon(); // quick settings opens with the sound devices already read
         thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on

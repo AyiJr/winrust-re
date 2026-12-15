@@ -1,5 +1,5 @@
 //! `topbar --render <file.png> [classic|floating|dock] [bottom|left|right] [0|1|2] [hover=<element>] [press=<element>]
-//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [batt=<percent>] [charging] [tray=2] [apps=8] [drag=<app>,<app>,<t>]`
+//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [batt=<percent>] [charging] [tray=2] [apps=8] [drag=<app>,<app>,<t>] [icon=<16|20|24|28|32>]`
 //!
 //! Draws one frame of the bar through the same renderer as the real one, with the mockup's fake buttons (8 apps, the focused
 //! one lit), onto a plain backdrop, and writes the strip around it to a PNG. It never touches the system taskbar and creates
@@ -186,9 +186,11 @@ pub(crate) unsafe fn render(args: &[String]) {
     let (mut tray2, mut blink, mut t_blink) = (None::<usize>, None::<usize>, 0u64); // a lighter bar's tray icons
     let mut nocombine = false; // `nocombine`: every window has a button of its own
     let mut ime = 0u8; // `ime=native|alpha`: the language button of a Chinese layout whose input method is in that mode
+    let mut icon_px = 0u8; // `icon=<16|20|24|28|32>`: the "App icons" row's size
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
+            Some(("icon", v)) => icon_px = v.parse().unwrap_or(0),
             Some(("desk", v)) => desk = v.parse::<usize>().ok().and_then(|n| n.checked_sub(1)),
             Some(("hover", v)) => hover = key_of(v),
             Some(("press", v)) => press = key_of(v),
@@ -242,7 +244,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     SCALE.set(scale);
     let Ok(mut bar) = barui::Bar::new(scale) else { return };
     let icon = |path: &str| {
-        let ic = if std::path::Path::new(path).exists() { item_icon(path, bar_icon_px()) } else { null_mut() };
+        let ic = if std::path::Path::new(path).exists() { item_icon(path, icon_load_px(icon_px, scale)) } else { null_mut() };
         wicon(ic)
     };
     // the demo's apps as the bar's own buttons (each pinned, with made-up windows; the second app's first window is in front),
@@ -274,6 +276,7 @@ pub(crate) unsafe fn render(args: &[String]) {
         align_left: args.iter().any(|a| a == "alignl"),
         start_left: args.iter().any(|a| a == "startl"),
         buttons: [true; 6],
+        icon: icon_px,
         screen,
         full: !second || same,
         op,
@@ -384,10 +387,10 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// `hide=<tiles>` (tiles the machine has nothing for) and `drag=<tile>,<slot>,<t>` (that tile picked up and carried `t`,
 /// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
 ///
-/// `settings` takes a page (main, colors, templates, lang, layout, widgets, windows, keys, system, help, reset, upd, rollback) and, besides
+/// `settings` takes a page (main, colors, templates, lang, layout, buttons, widgets, windows, keys, system, help, reset, upd, rollback) and, besides
 /// the above, `q=<text>` (typed in the main page's search), `lang=<en|ru|ja|pt|zh>`,
-/// `open=<colour row>`, `upd=busy|done`, `tpl=<n>` sample templates, `tiled`, `del`, `size=<0|1|2>`, `op=<percent>`, `hide`,
-/// `alignl`, `accent=<blue|teal|lilac|amber|rose>`, `dir=fwd|bwd` (the page has just arrived: `t` is the time since); `toast` takes `text=<words>`. Both run on a scratch `%ProgramData%`: the
+/// `open=<colour row>`, `upd=busy|done`, `tpl=<n>` sample templates, `follow=<n>,<n>` (the light and the dark one of them that follow Windows), `tiled`, `del`, `size=<0|1|2>`, `op=<percent>`, `hide`, `hidesmart` (auto-hide: always, under windows),
+/// `alignl`, `appicon=<16|20|24|28|32>`, `accent=<blue|teal|lilac|amber|rose>`, `dir=fwd|bwd` (the page has just arrived: `t` is the time since); `toast` takes `text=<words>`. Both run on a scratch `%ProgramData%`: the
 /// settings and the language are theirs, the machine's own are never read or written.
 ///
 /// Draws a popup panel through the same frame as the live one, next to the bar, on a backdrop with something to blur, and
@@ -416,7 +419,9 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     let mut query = String::new();
     let (mut screen_w, mut screen_h) = (1440.0f32, 900.0f32);
     let (mut t_given, mut lang_arg, mut open_row, mut upd, mut tpl, mut text) = (false, "en", None, "", 0usize, "Alt+Tab lists windows from this monitor only");
-    let (mut tiled, mut del, mut hide, mut alignl, mut bar_size, mut opacity, mut accent) = (false, false, false, false, 1u8, 85u8, "blue");
+    let (mut tiled, mut del, mut hide, mut alignl, mut bar_size, mut opacity, mut accent) = (false, false, i18n::style::AutoHide::Off, false, 1u8, 85u8, "blue");
+    let mut app_icon = 0u8; // `appicon=<px>`: what the App icons row shows
+    let mut follow = ""; // `follow=<n>,<n>`: the sample templates the Follow Windows rows hold (0: none)
     let (mut dir_arg, mut mode_arg) = ("", "auto"); // `mode=light|dark|auto`: what the Appearance row shows (the picture itself is `light` or not)
     // the desktop's menu (`desk`): where the pointer is (DIPs) and what the desktop says its state is
     let (mut desk_at, mut desk_sort, mut desk_size, mut desk_auto, mut desk_shown) = ((400.0f32, 300.0f32), "name", "medium", true, true);
@@ -445,6 +450,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             Some(("tpl", v)) => tpl = v.parse().unwrap_or(0),
             Some(("text", v)) => text = Box::leak(v.to_string().into_boxed_str()),
             Some(("size", v)) => bar_size = v.parse().unwrap_or(1),
+            Some(("appicon", v)) => app_icon = v.parse().unwrap_or(0),
+            Some(("follow", v)) => follow = Box::leak(v.to_string().into_boxed_str()),
             Some(("op", v)) => opacity = v.parse().unwrap_or(85),
             Some(("accent", v)) => accent = Box::leak(v.to_string().into_boxed_str()),
             Some(("dir", v)) => dir_arg = Box::leak(v.to_string().into_boxed_str()),
@@ -488,7 +495,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "onedisplay" => one_display = true,
                 "tiled" => tiled = true,
                 "del" => del = true,
-                "hide" => hide = true,
+                "hide" => hide = i18n::style::AutoHide::Always,
+                "hidesmart" => hide = i18n::style::AutoHide::Smart,
                 "alignl" => alignl = true,
                 "recent" => recent = true,
                 "nokill" => {} // `jumplist nokill`: "End process" is switched off; read where the jump list is made
@@ -517,6 +525,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         i18n::style::set_style(style);
         i18n::style::set_side(side);
         i18n::style::set_bar_size(bar_size);
+        i18n::style::set_app_icon(app_icon);
         i18n::style::set_bar_opacity(opacity);
         i18n::style::set_autohide(hide);
         i18n::style::set_align_left(alignl);
@@ -534,7 +543,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     SCALE.set(scale);
     let Ok(mut bar) = barui::Bar::new(scale) else { return };
     let icon = |path: &str| {
-        let ic = if std::path::Path::new(path).exists() { item_icon(path, bar_icon_px()) } else { null_mut() };
+        let ic = if std::path::Path::new(path).exists() { item_icon(path, icon_load_px(0, scale)) } else { null_mut() };
         wicon(ic)
     };
     let apps: Vec<barui::AppView> = (0..8)
@@ -561,6 +570,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         align_left: false,
         start_left: false,
         buttons: [true; 6],
+        icon: 0,
         screen: (screen_w, screen_h),
         full: what != "tray2",
         op: 0.85,
@@ -805,7 +815,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 wallpaper: || r"C:\Windows\Web\Wallpaper\Windows\img19.jpg".into(),
                 system: || System { shell: false, tray: None, search_key: true, taskmgr_key: true, clipboard: true, wsearch_off: Some(true), taskbar_hidden: true },
             };
-            let mut panel = SettingsPanel::new(info, themes, page).typed(&query);
+            let named = |k: usize| follow.split(',').nth(k).and_then(|n| n.parse::<usize>().ok()).filter(|&n| n > 0).map(|n| format!("Template {n}")).unwrap_or_default();
+            let mut panel = SettingsPanel::new(info, themes, page).typed(&query).following(&named(0), &named(1));
             let state = match upd {
                 "busy" => Upd::Busy(Some(0)),
                 "done" => Upd::Done(0),

@@ -218,7 +218,13 @@ pub(crate) unsafe fn fs_update(_hwnd: HWND) {
         if peek.out() != was_out {
             redraw(bar.hwnd);
         }
-        if fs || !(i18n::style::autohide() || desktop_now(&bar) || dock_covered(&bar)) || popup_open() || menu_open() || over {
+        // what lets the bar leave: always, or (smart) only a window in its way, when the desktop in front is no reason to
+        let hides = match i18n::style::autohide_mode() {
+            i18n::style::AutoHide::Always => true,
+            i18n::style::AutoHide::Smart => under_window(&bar),
+            i18n::style::AutoHide::Off => desktop_now(&bar) || dock_covered(&bar),
+        };
+        if fs || !hides || popup_open() || menu_open() || over {
             bar.desk_t.set(now);
         }
         let desk = !fs && now.saturating_sub(bar.desk_t.get()) >= 2000;
@@ -344,6 +350,32 @@ pub(crate) fn fs_gone(w: Option<FsWnd>) -> bool {
     w.is_none_or(|w| w.foreground && !w.minimized && w.caption)
 }
 
+/// Smart auto-hide's rule (after upstream #465): a window of class `class` at `win` is in the way of the bar that rests at `bar`
+/// on the monitor `mon` when it is maximized or reaches under the bar. The desktop never is (Explorer's, and rs-shell's: a file
+/// manager window as big as the monitor that is not maximized), nor is a panel of ours or a screen clipper.
+pub(crate) fn in_the_way(class: &str, zoomed: bool, win: RECT, bar: RECT, mon: RECT) -> bool {
+    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "topbar_panel") || snip_overlay(class, "") {
+        return false;
+    }
+    let desktop = class == "RustExplorer" && !zoomed && win.left <= mon.left && win.top <= mon.top && win.right >= mon.right && win.bottom >= mon.bottom;
+    !desktop && (zoomed || (win.left < bar.right && win.right > bar.left && win.top < bar.bottom && win.bottom > bar.top))
+}
+
+/// Smart auto-hide: the window in front on `bar`'s monitor is in the bar's way.
+unsafe fn under_window(bar: &bars::BarCx) -> bool {
+    let w = front_on(bar);
+    if w.is_null() || bars::of(w).is_some() || IsWindowVisible(w) == 0 || IsIconic(w) != 0 {
+        return false;
+    }
+    let Some((x, y, bw, bh)) = bar.ui.borrow().as_ref().map(|b| b.placement().rest) else { return false };
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(w, cls.as_mut_ptr(), 64).max(0) as usize;
+    let mut r: RECT = zeroed();
+    GetWindowRect(w, &mut r);
+    let (l, t, rr, b) = bar.mon.get().rect;
+    in_the_way(&String::from_utf16_lossy(&cls[..n]), IsZoomed(w) != 0, r, RECT { left: x, top: y, right: x + bw, bottom: y + bh }, RECT { left: l, top: t, right: rr, bottom: b })
+}
+
 /// The dock is in the way of the window in front (one dragged down under it): it hides like over the
 /// desktop and comes back when the pointer touches the bottom edge.
 unsafe fn dock_covered(bar: &bars::BarCx) -> bool {
@@ -393,6 +425,30 @@ mod tests {
         assert!(!fs_gone(w(true, false, false)), "no caption: a game still switching");
         assert!(!fs_gone(w(false, false, true)), "another window is in front: the short gap of a switch");
         assert!(!fs_gone(w(true, true, true)), "minimized: a game on its way back (Alt+Tab)");
+    }
+
+    #[test]
+    fn smart_auto_hide_leaves_only_for_a_window_in_the_bars_way() {
+        use super::{RECT, in_the_way};
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let (bar, mon) = (r(0, 1026, 1920, 1080), r(0, 0, 1920, 1080));
+        assert!(in_the_way("Notepad", true, r(-8, -8, 1928, 1088), bar, mon), "maximized");
+        assert!(in_the_way("Notepad", false, r(100, 600, 700, 1050), bar, mon), "reaches under the bar");
+        assert!(!in_the_way("Notepad", false, r(100, 100, 700, 900), bar, mon), "clear of the bar");
+        assert!(!in_the_way("Notepad", false, r(2000, 600, 2600, 1080), bar, mon), "beside it, on the next monitor");
+        // the desktop is never in the way: Explorer's, and rs-shell's, which is a file manager window as big as the monitor
+        for class in ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            assert!(!in_the_way(class, false, mon, bar, mon), "{class}");
+        }
+        assert!(!in_the_way("RustExplorer", false, mon, bar, mon), "rs-shell's desktop");
+        assert!(in_the_way("RustExplorer", true, r(-8, -8, 1928, 1088), bar, mon), "a maximized file manager");
+        assert!(in_the_way("RustExplorer", false, r(100, 600, 700, 1050), bar, mon), "a file manager window under the bar");
+        // ours: a panel over the bar, the snipping overlay
+        assert!(!in_the_way("topbar_panel", false, r(12, 200, 404, 1070), bar, mon));
+        assert!(!in_the_way("topbar_snip", false, mon, bar, mon) && !in_the_way("WinRustClip", false, mon, bar, mon));
+        // a bar at the left edge: only what reaches into its column
+        let left = r(0, 0, 54, 1080);
+        assert!(in_the_way("Notepad", false, r(40, 100, 700, 900), left, mon) && !in_the_way("Notepad", false, r(60, 100, 700, 900), left, mon));
     }
 
     #[test]
