@@ -19,8 +19,21 @@ impl QuickPanel {
         let title_y = back.y + back.h + 4.0;
         c.text("Wi\u{2011}Fi", Rect::new(PAD + 10.0, title_y, 200.0, 18.0), Font::new(15.0, 600), INK, Align::Start);
         if let Some((s, tone)) = &wf.status {
-            let s = fit(c, s, Font::new(12.0, 400), INNER - 20.0 - 60.0);
-            c.text(&s, Rect::new(PAD + 10.0, title_y + 20.0, INNER - 20.0 - 60.0, 15.0), Font::new(12.0, 400), if *tone == Tone::Warn { AMBER } else { DIM2 }, Align::Start);
+            // the line ends before the refresh button, which is only there while the radio is on
+            let w = INNER - 20.0 - 60.0 - if wf.on { 38.0 } else { 0.0 };
+            let s = fit(c, s, Font::new(12.0, 400), w);
+            c.text(&s, Rect::new(PAD + 10.0, title_y + 20.0, w, 15.0), Font::new(12.0, 400), if *tone == Tone::Warn { AMBER } else { DIM2 }, Align::Start);
+        }
+        // the refresh button: its arrows while it waits for a press, a spinner in the accent while Windows looks around
+        if wf.on {
+            let r = Self::rescan_rect();
+            c.fill(r, 8.0, Rgba::white(0.08 * f.hover(RESCAN, 300, EASE)));
+            if let Some(t0) = self.scan {
+                c.ring(Rect::new(r.cx() - 7.0, r.cy() - 7.0, 14.0, 14.0), 7.0, 2.0, Rgba::white(0.15));
+                c.arc((r.cx(), r.cy()), 7.0, -90.0 + (f.now.saturating_sub(t0) % 800) as f32 / 800.0 * 360.0, 90.0, 2.0, accent);
+            } else {
+                c.icon(REFRESH, (r.cx(), r.cy()), 17.0, 2.0, DIM, 0.0);
+            }
         }
         let sw = Self::switch_rect();
         let on = f.tween(SWITCH, 1, f32::from(wf.on), 160, EASE);
@@ -156,6 +169,12 @@ impl QuickPanel {
 
     pub(super) fn switch_rect() -> Rect {
         Rect::new(PAD + INNER - 10.0 - 36.0, 59.0, 36.0, 20.0)
+    }
+
+    /// The refresh button, left of the switch (and of the room around the switch that is the switch's to hit).
+    pub(super) fn rescan_rect() -> Rect {
+        let sw = Self::switch_rect();
+        Rect::new(sw.x - 10.0 - 4.0 - 32.0, sw.cy() - 16.0, 32.0, 32.0)
     }
 
     /// The connected card, the label of the others and their rows.

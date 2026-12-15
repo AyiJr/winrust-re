@@ -372,8 +372,8 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// `permon` (the list is one monitor's) and `state=desk-on` (opened from the desktop), `menu kind=winx` shows the sign-out submenu with `hover=23`.
 ///
 /// `quick` and `wifi` also take the state of the mockup's fake machine: `on=<tiles, 0..8>` `vol=<n>` `muted` `bright=<n>`
-/// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt) or `menu=<ssid>` (the context
-/// menu); `quick` also takes the order of the tiles: `order=<tiles by place>` (the rest follow as the design has them),
+/// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt), `menu=<ssid>` (the context
+/// menu) or `searching` (the refresh button spins); `quick` also takes the order of the tiles: `order=<tiles by place>` (the rest follow as the design has them),
 /// `hide=<tiles>` (tiles the machine has nothing for) and `drag=<tile>,<slot>,<t>` (that tile picked up and carried `t`,
 /// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
 ///
@@ -704,6 +704,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let panel = qp::QuickPanel::new(Box::new(Demo::from(args)), side, what == "wifi");
             // `drag=<tile>,<slot>,<t>`: tile picked up and carried `t` (0..1) of the way to that slot
             let drag = get("drag").map(|v| v.split(',').filter_map(|n| n.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 3);
+            let panel = if args.iter().any(|a| a == "searching") { panel.searching() } else { panel }; // `searching`: the refresh button has just been pressed
             Box::new(match (get("ask"), get("menu"), drag) {
                 (Some(ssid), ..) => panel.asking(ssid),
                 (_, Some(ssid), _) => panel.with_menu(ssid),

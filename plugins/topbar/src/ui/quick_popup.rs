@@ -58,6 +58,7 @@ const SWITCH: i32 = 41;
 const NETWORKS: i32 = 42;
 const DISCONNECT: i32 = 43;
 const DISMISS: i32 = 44;
+const RESCAN: i32 = 45;
 const NET: i32 = 1000; // 1000.. the networks in the order they are listed
 const MENU: i32 = 90; // 90.. the items of the context menu
 
@@ -81,6 +82,7 @@ const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
 const CHEVRON_LEFT: &str = "M15 5l-7 7 7 7";
 const CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
+const REFRESH: &str = "M20 11a8 8 0 0 0-14.2-4.2L4 9M4 4v5h5M4 13a8 8 0 0 0 14.2 4.2L20 15M20 20v-5h-5";
 const LOCK: &str = "M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z";
 const GLOBE: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z";
 const SUN: &str = "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4";
@@ -285,6 +287,8 @@ pub trait Host {
     fn settings(&mut self, uri: &'static str, cx: &mut Cx);
     /// The Wi-Fi page is opened: look around.
     fn wifi_open(&mut self);
+    /// The refresh button of the Wi-Fi page: look around again.
+    fn wifi_scan(&mut self) {}
     fn wifi(&mut self) -> Wifi;
     fn wifi_power(&mut self, on: bool);
     fn wifi_pick(&mut self, ssid: &str) -> Join;
@@ -533,6 +537,9 @@ pub fn on_wifi_page() -> bool {
     ON_WIFI.get()
 }
 
+/// How long the refresh button of the Wi-Fi page spins after a press: a scan has reported its networks by then.
+const SCAN_MS: u64 = 4000;
+
 const MENU_W: f32 = 196.0;
 const MENU_ROW: f32 = 34.0;
 
@@ -565,6 +572,8 @@ pub struct QuickPanel {
     pass: Option<(String, String)>,
     /// The network whose context menu is open.
     ctx: Option<String>,
+    /// The refresh button was pressed: when the search began (0 = not stamped yet, the next frame does).
+    scan: Option<u64>,
     device_w: f32,
     back_w: f32,
     bright_v: i32,
@@ -612,6 +621,7 @@ impl QuickPanel {
             wifi: wf,
             pass: None,
             ctx: None,
+            scan: None,
             device_w: 90.0,
             back_w: 70.0,
             size: (W, 0.0),
@@ -658,6 +668,18 @@ impl QuickPanel {
         self
     }
 
+    /// A search for networks already under way (the renderer shows it).
+    #[must_use]
+    pub fn searching(mut self) -> Self {
+        self.scan = Some(0);
+        self
+    }
+
+    /// The refresh button still spins: a press on it means nothing.
+    fn scanning(&self) -> bool {
+        self.scan.is_some_and(|t0| t0 == 0 || self.now.saturating_sub(t0) < SCAN_MS)
+    }
+
     fn go(&mut self, to: Page) {
         let dir = if to == Page::Wifi { 1.0 } else { -1.0 };
         if to == Page::Wifi {
@@ -668,6 +690,7 @@ impl QuickPanel {
         self.flip = Some((0, dir));
         self.pass = None;
         self.ctx = None;
+        self.scan = None;
         self.scroll.set(0);
         ON_WIFI.set(to == Page::Wifi);
     }
@@ -733,7 +756,7 @@ impl Content for QuickPanel {
     }
 
     fn animating(&self, now: u64) -> bool {
-        self.pass.is_some() || self.flip.is_some() || self.wifi.joining.is_some() || self.toggle || self.slide.running(now) || self.pos.iter().any(|p| p.0.running(now) || p.1.running(now))
+        self.pass.is_some() || self.flip.is_some() || self.scan.is_some() || self.wifi.joining.is_some() || self.toggle || self.slide.running(now) || self.pos.iter().any(|p| p.0.running(now) || p.1.running(now))
     }
 
     fn draw(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
@@ -741,6 +764,8 @@ impl Content for QuickPanel {
         self.host.tick(self.page == Page::Wifi);
         self.st = self.host.state();
         self.wifi = self.host.wifi();
+        // the search for networks is stamped by its first frame and over after its time, or when the radio goes off
+        self.scan = self.scan.map(|t0| if t0 == 0 { f.now } else { t0 }).filter(|_| self.wifi.on && self.scanning());
         // a tile came or went (a radio was plugged in): the others take their slots at once, there is nothing to glide from
         let present = self.shown();
         if present != std::mem::replace(&mut self.present, present) {
@@ -806,6 +831,9 @@ impl Content for QuickPanel {
                 }
                 if self.back_rect().contains(x, y) {
                     return Some(BACK);
+                }
+                if self.wifi.on && Self::rescan_rect().contains(x, y) {
+                    return Some(RESCAN);
                 }
                 if Rect::new(Self::switch_rect().x - 10.0, PAD + 36.0 + 4.0, 56.0, 34.0).contains(x, y) {
                     return Some(SWITCH);
@@ -873,6 +901,12 @@ impl Content for QuickPanel {
             }
             BACK => self.go(Page::Main),
             SWITCH => self.host.wifi_power(!self.wifi.on),
+            RESCAN => {
+                if self.wifi.on && !self.scanning() {
+                    self.host.wifi_scan();
+                    self.scan = Some(0);
+                }
+            }
             NETWORKS => self.host.settings("ms-settings:network-wifi", cx),
             DISCONNECT => self.host.wifi_leave(),
             n if (NET..NET + LISTED).contains(&n) => {
@@ -998,6 +1032,9 @@ impl Content for QuickPanel {
 
     /// The tiles in their row have no labels: the tooltip says which is which (`title` in the mockup).
     fn tip(&self, id: i32) -> Option<(String, Rect)> {
+        if id == RESCAN && self.page == Page::Wifi {
+            return Some((t!("Искать сети заново", "Search for networks again", ja: "ネットワークを再検索", pt: "Procurar redes novamente", zh: "重新搜索网络").to_string(), Self::rescan_rect()));
+        }
         let i = usize::try_from(id).ok().filter(|&i| i < 9 && self.page == Page::Main && self.sheet().tiles[i] > 0.9)?;
         Some((label(i).to_string(), self.geo().tiles[i]))
     }
@@ -1011,7 +1048,9 @@ impl Content for QuickPanel {
             }
             Page::Wifi => {
                 let (card, _, rows) = self.layout();
-                let mut v = vec![BACK, SWITCH];
+                let mut v = vec![BACK];
+                v.extend(self.wifi.on.then_some(RESCAN));
+                v.push(SWITCH);
                 if let (Some(_), Some(i)) = (card, self.wifi.nets.iter().position(|n| n.connected)) {
                     v.push(NET + i as i32);
                 }

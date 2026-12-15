@@ -523,12 +523,17 @@ impl qp::Host for Live {
     }
 
     fn wifi_open(&mut self) {
+        self.wifi_scan();
+        NOTE.set(String::new());
+    }
+
+    /// Asks every adapter to look around and reads what they know now; the page's 1 s tick then shows what the scan finds.
+    fn wifi_scan(&mut self) {
         // SAFETY: WLAN calls on the bar's thread.
         unsafe {
             for_each_wlan(|h, g| _ = WlanScan(h, g, null(), null(), null()));
             read_nets();
         }
-        NOTE.set(String::new());
         // SAFETY: the clock.
         self.last = unsafe { now_ms() };
     }
