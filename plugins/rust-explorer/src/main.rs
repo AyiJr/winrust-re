@@ -62,21 +62,58 @@ fn launch_target(args: Vec<String>) -> (PathBuf, Option<String>) {
     parse_start_target(args.into_iter())
 }
 
+/// What `start_target` makes of the arguments, in every form Explorer takes: `/n,` `/e,` `/separate,` `/reuse,` (ignored), `/root,path`,
+/// `/select,path`, `/select path`, `--select,path`, `--select=path`; a path with spaces that was not quoted arrives split over several
+/// arguments and is put together again; `D:` is `D:\`. A selected path opens its folder with the item picked, also when it is a folder.
 fn parse_start_target(args: impl Iterator<Item = String>) -> (PathBuf, Option<String>) {
-    let mut a = args;
-    let mut p = a.next().unwrap_or_default();
-    if p.to_lowercase().starts_with("/select,") || p.to_lowercase().starts_with("--select") {
-        p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
-        if p.is_empty() { p = a.next().unwrap_or_default(); }
+    let (mut select, mut parts) = (false, Vec::<String>::new());
+    for raw in args {
+        let mut s = raw.trim();
+        // the switches only stand before the path: what follows its first word is the rest of it
+        if parts.is_empty() { let (sel, rest) = explorer_switches(s); select |= sel; s = rest; }
+        let s = s.trim_matches('"');
+        if !s.is_empty() { parts.push(s.to_string()); }
     }
-    let p = PathBuf::from(p.trim_matches('"'));
+    let p = launch_path(&parts.join(" "));
     if p.as_os_str().is_empty() { return (PathBuf::from("C:\\"), None); }
-    match (p.is_file(), p.parent()) {
-        (true, Some(d)) => (d.to_path_buf(), p.file_name().map(|n| n.to_string_lossy().into_owned())),
+    match (p.is_file() || select, p.parent(), p.file_name()) {
+        (true, Some(d), Some(n)) => (d.to_path_buf(), Some(n.to_string_lossy().into_owned())),
         _ => (p, None),
     }
 }
 
+/// One argument without the switches of Explorer in front of its path: (whether it was a `select`, what is left).
+fn explorer_switches(mut s: &str) -> (bool, &str) {
+    let mut select = false;
+    loop {
+        let low = s.to_ascii_lowercase(); // the same byte offsets as `s`
+        if let Some(sw) = ["/n,", "/e,", "/separate,", "/reuse,"].iter().find(|sw| low.starts_with(**sw)) {
+            s = s[sw.len()..].trim_start();
+        } else if ["/n", "/e", "/separate", "/reuse"].contains(&low.as_str()) {
+            return (select, "");
+        } else if ["/select", "--select"].contains(&low.as_str()) {
+            return (true, ""); // the path is the next argument
+        } else if let Some(sw) = ["/select,", "--select,", "--select="].iter().find(|sw| low.starts_with(**sw)) {
+            select = true;
+            return (select, s[sw.len()..].trim_start());
+        } else if low.starts_with("/root,") {
+            return (select, s[6..].trim_start());
+        } else {
+            return (select, s);
+        }
+    }
+}
+
+/// The path of a command line: no quotes, no closing slash, and a bare drive (`D:`) is the drive's root.
+fn launch_path(raw: &str) -> PathBuf {
+    let s = raw.trim().trim_matches('"');
+    let bare = s.trim_end_matches(['\\', '/']);
+    match bare.as_bytes() {
+        [_, b':'] => PathBuf::from(format!("{bare}\\")),
+        [] => PathBuf::from(s),
+        _ => PathBuf::from(bare),
+    }
+}
 use winrust_common::wide as w;
 
 fn put(h: HWND, msg: u32, wp: usize, lp: isize) -> isize { unsafe { SendMessageW(h, msg, wp, lp) } }
@@ -181,6 +218,29 @@ mod tests {
     use super::*;
 
     fn args(a: &[&str]) -> Vec<String> { a.iter().map(ToString::to_string).collect() }
+
+    #[test]
+    fn show_in_folder_selects_the_item_in_every_form_explorer_takes() {
+        let parse = |a: &[&str]| parse_start_target(a.iter().map(ToString::to_string));
+        let sel = |d: &str, n: &str| (PathBuf::from(d), Some(n.to_string()));
+        assert_eq!(parse(&[r"/select,C:\Users\Alice\file.txt"]), sel(r"C:\Users\Alice", "file.txt"));
+        assert_eq!(parse(&["/select", r"C:\Users\Alice\My Folder"]), sel(r"C:\Users\Alice", "My Folder"));
+        assert_eq!(parse(&["/n", r#"/select,"D:\Media\clip.mp4""#]), sel(r"D:\Media", "clip.mp4"));
+        assert_eq!(parse(&["/n,", "/e,", r"/SELECT,D:\Media\clip.mp4"]), sel(r"D:\Media", "clip.mp4"));
+        assert_eq!(parse(&[r"/e,/select,D:\Projects\WinRust\"]), sel(r"D:\Projects", "WinRust"));
+        assert_eq!(parse(&["--select,C:\\x\\a.txt"]), sel(r"C:\x", "a.txt"));
+        assert_eq!(parse(&["--select", r"C:\x\a.txt"]), sel(r"C:\x", "a.txt"));
+        assert_eq!(parse(&[r"--select=C:\Program", r"Files\App\app.exe"]), sel(r"C:\Program Files\App", "app.exe"));
+        assert_eq!(parse(&["/separate,/select,", r"C:\x\a.txt"]), sel(r"C:\x", "a.txt"));
+        // the switches that only open a folder, and the shapes of the folder itself
+        assert_eq!(parse(&[r"/root,C:\Windows"]), (PathBuf::from(r"C:\Windows"), None));
+        assert_eq!(parse(&["/e,", r"D:\Folder\"]), (PathBuf::from(r"D:\Folder"), None));
+        assert_eq!(parse(&["/reuse,D:"]), (PathBuf::from(r"D:\"), None));
+        assert_eq!(parse(&[r"C:\"]), (PathBuf::from(r"C:\"), None));
+        assert_eq!(parse(&[r"\\server\share\"]), (PathBuf::from(r"\\server\share"), None));
+        assert_eq!(parse(&[]), (PathBuf::from(r"C:\"), None));
+        assert_eq!(parse(&["/n"]), (PathBuf::from(r"C:\"), None));
+    }
 
     #[test]
     fn the_addresses_of_this_pc_open_our_page_and_every_other_shell_address_still_goes_to_explorer() {
