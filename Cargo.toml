@@ -70,6 +70,7 @@ members = [
     "plugins/rs-notepad",
     "plugins/rs-events",
     "plugins/rs-devices",
+    "plugins/rs-diskmgmt",
     "plugins/debloat",
     "plugins/purge",
     "plugins/rust-settings",
