@@ -68,6 +68,7 @@ members = [
     "plugins/videoview",
     "plugins/rs-calc",
     "plugins/rs-notepad",
+    "plugins/rs-regedit",
     "plugins/debloat",
     "plugins/purge",
     "plugins/rust-settings",
