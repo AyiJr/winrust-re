@@ -69,6 +69,7 @@ mod fs_peek;
 mod appbar;
 mod icons;
 mod pins;
+mod file_manager;
 mod appid;
 mod fullscreen;
 mod drag_hover;
@@ -189,6 +190,7 @@ struct Pin {
     args: String,   // what the shortcut passes to it (browser profile), "" if none
     aumid: String,  // lower-case AppUserModelID the shortcut carries (a browser profile's own, #132), "" if none
     icon: HICON,
+    file_manager: bool, // the one button of the file manager that replaces Explorer: Explorer's pin and rust-explorer's merged (`file_manager`)
 }
 struct Btn {
     pin: Option<usize>,
@@ -319,7 +321,7 @@ unsafe fn tip_text(h: i32) -> String {
         },
         t if t > TAPP && t < TAPP + 100 => bar_idx().get((t - TAPP - 1) as usize).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|i| i.tip.clone()))).unwrap_or_default(),
         i if i >= 1 => {
-            let (wins, lnk) = btn_at(i).map(|(pin, wins, _)| (wins, pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| wstr_of(&x.lnk)))))).unwrap_or_default();
+            let (wins, lnk) = btn_at(i).map(|(pin, wins, _)| (wins, pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| (wstr_of(&x.lnk), x.file_manager)))))).unwrap_or_default();
             let title = |w: HWND| {
                 let mut b = [0u16; 256];
                 let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
@@ -328,7 +330,8 @@ unsafe fn tip_text(h: i32) -> String {
             match (wins.first(), lnk) {
                 (Some(&w), _) if wins.len() > 1 => format!("{}  (+{})", title(w), wins.len() - 1),
                 (Some(&w), _) => title(w),
-                (None, Some(l)) => std::path::Path::new(&l).file_stem().unwrap_or_default().to_string_lossy().into(),
+                (None, Some((_, true))) => file_manager::NAME.into(),
+                (None, Some((l, _))) => std::path::Path::new(&l).file_stem().unwrap_or_default().to_string_lossy().into(),
                 _ => String::new(),
             }
         }

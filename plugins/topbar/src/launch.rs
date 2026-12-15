@@ -112,6 +112,15 @@ pub(crate) unsafe fn open(path: &[u16]) {
     if p.to_lowercase().starts_with("ms-settings:") {
         return winrust_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
     }
+    // rust-explorer replaces Explorer: its pin, a folder and an explorer.exe command line open in it, not in a second file manager
+    if let Some(exe) = file_manager::replacement()
+        && let Some(target) = file_manager::target(&p, &exe)
+    {
+        AllowSetForegroundWindow(ASFW_ANY); // its window comes to the front
+        if target.launch(&exe) {
+            return;
+        }
+    }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
     // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
     let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p).or_else(|| store_pin_id(&p)) };

@@ -258,6 +258,8 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
 /// Pinned apps (the .lnk files Windows keeps for the taskbar) with their icons and target exe.
 pub(crate) unsafe fn load_pins() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let replacement = winrust_common::replacement_file_manager();
+    file_manager::INSTALLED.set(replacement.clone());
     let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
     files.sort();
@@ -277,21 +279,59 @@ pub(crate) unsafe fn load_pins() {
     // an order the user set (Move left / right) wins; pins not in it keep the order above, after the listed ones
     let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
     files.sort_by_key(|f| order.iter().position(|n| *n == f.file_name().unwrap_or_default().to_string_lossy().to_lowercase()).unwrap_or(usize::MAX));
+    let suppressed = std::fs::read_to_string(unpinned_file()).unwrap_or_default().lines().any(|l| l == file_manager::UNPINNED);
+    let pins = load_pin_files(files, replacement.as_deref(), suppressed);
+    PINS.with_borrow_mut(|p| p.extend(pins));
+    // once: a File Explorer button for the installed file manager (the marker keeps an unpinned one gone), unless the user's own
+    // File Explorer pin is already that button
+    let marker = appdata_file("topbar-explorer-pin.txt");
+    if let Some(rx) = winrust_common::installed(r"rust-explorer\rust-explorer.exe").filter(|_| !marker.exists()) {
+        if !suppressed && !PINS.with_borrow(|p| p.iter().any(|p| p.file_manager)) {
+            pin_exe(&rx.to_string_lossy(), "");
+        }
+        let _ = std::fs::write(marker, "1");
+    }
+}
+
+/// The pins of the shortcuts `files`, in their order. While rust-explorer replaces Explorer (`replacement`), Explorer's File Explorer
+/// pin and rust-explorer's own are one pin, the first of them: it stands for the file manager (its target is rust-explorer, so its
+/// windows find it) and the other shortcuts stay as they are, for Windows. `manager_seen`: the user took that button off (none shows).
+pub(crate) unsafe fn load_pin_files(files: Vec<PathBuf>, replacement: Option<&std::path::Path>, mut manager_seen: bool) -> Vec<Pin> {
+    let mut pins = Vec::new();
     for f in files {
         let lnk = wide(&f.to_string_lossy());
         let target = lnk_target(&lnk);
-        let target = fix_msix_pin(&lnk, &target).unwrap_or(target);
-        let icon = lnk_icon(&lnk, &target, bar_icon_px());
         let args = lnk_args(&lnk);
         let aumid = lnk_aumid(&lnk).to_lowercase();
-        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target, args, aumid, icon }));
+        if let Some(rx) = replacement.filter(|rx| file_manager::is_alias(Some(&lnk), &target, &args, &aumid, rx)) {
+            if !manager_seen {
+                let target = rx.to_string_lossy().to_lowercase();
+                let icon = lnk_icon(&wide(&target), &target, bar_icon_px());
+                pins.push(Pin { lnk, target, args, aumid, icon, file_manager: true });
+                manager_seen = true;
+            }
+        } else {
+            let target = fix_msix_pin(&lnk, &target).unwrap_or(target);
+            let icon = lnk_icon(&lnk, &target, bar_icon_px());
+            pins.push(Pin { lnk, target, args, aumid, icon, file_manager: false });
+        }
     }
-    // once: a File Explorer button for the installed file manager (the marker keeps an unpinned one gone)
-    let marker = appdata_file("topbar-explorer-pin.txt");
-    if let Some(rx) = winrust_common::installed(r"rust-explorer\rust-explorer.exe").filter(|_| !marker.exists()) {
-        pin_exe(&rx.to_string_lossy(), "");
-        let _ = std::fs::write(marker, "1");
+    pins
+}
+
+/// Remembers that the user took the file manager's button off the bar (`unpin`), or forgets it (`!unpin`: pinned again). False when
+/// the file could not be written.
+fn set_manager_unpinned(unpin: bool) -> bool {
+    let text = std::fs::read_to_string(unpinned_file()).unwrap_or_default();
+    if text.lines().any(|l| l == file_manager::UNPINNED) == unpin {
+        return true;
     }
+    let mut text: String = text.lines().filter(|l| *l != file_manager::UNPINNED).map(|l| format!("{l}\n")).collect();
+    if unpin {
+        text.push_str(file_manager::UNPINNED);
+        text.push('\n');
+    }
+    std::fs::create_dir_all(appdata_file("topbar-taskband")).is_ok() && std::fs::write(unpinned_file(), text).is_ok()
 }
 
 /// The exe the File Explorer pin stands for (lower-case): its icon location, "%windir%\explorer.exe".
@@ -301,7 +341,8 @@ pub(crate) fn file_explorer_exe() -> String {
 
 /// The windows of WinRust's file manager belong to the File Explorer pin when there is one: that pin is what the user clicks
 /// to open "Explorer" here, and only windows of explorer.exe matched it, so its button never showed them (a minimized
-/// window looked gone and the click started a second one). Without such a pin they keep their own exe's button.
+/// window looked gone and the click started a second one). Without such a pin they keep their own exe's button. (The rule for
+/// an install that keeps Explorer; where rust-explorer replaces it the two pins are one, see `file_manager`.)
 pub(crate) fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) -> String {
     if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer.to_string() } else { exe.to_string() }
 }
@@ -331,6 +372,15 @@ fn pin_dir() -> PathBuf {
 
 pub(crate) unsafe fn unpin(i: usize) {
     let Some(p) = PINS.with_borrow_mut(|p| (i < p.len()).then(|| p.remove(i))) else { return };
+    if p.file_manager {
+        // only the button goes: the shortcuts stay as they are, Windows' own and usable again where Explorer is not replaced
+        if set_manager_unpinned(true) {
+            destroy_icon(p.icon);
+        } else {
+            PINS.with_borrow_mut(|pins| pins.insert(i, p));
+        }
+        return;
+    }
     let n = p.lnk.iter().position(|&c| c == 0).unwrap_or(p.lnk.len());
     // remembered, or the next start would bring it back from the Windows taskbar's list
     let key = pin_key(&p.lnk);
@@ -584,7 +634,7 @@ pub(crate) unsafe fn pin_steam(appid: u32, name: &str, running_exe: &str) {
     if write_steam_lnk(&lnk, &exe, &key).is_some() {
         forget_unpinned(&(exe.clone(), String::new()));
         let icon = lnk_icon(&lnk, &exe, bar_icon_px());
-        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe, args: String::new(), aumid: key, icon }));
+        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe, args: String::new(), aumid: key, icon, file_manager: false }));
     }
 }
 
@@ -619,7 +669,7 @@ pub(crate) unsafe fn pin_aumid(id: &str, name: &str) {
         if icon.is_null() {
             icon = lnk_icon(&lnk, "", bar_icon_px());
         }
-        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: String::new(), args: String::new(), aumid: low, icon }));
+        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: String::new(), args: String::new(), aumid: low, icon, file_manager: false }));
     }
 }
 
@@ -633,10 +683,24 @@ pub(crate) unsafe fn pin_exe(path: &str, args: &str) {
 /// [`pin_exe`] with a name for the pin (the shortcut's file name, which the bar shows when the app is not running); by default the
 /// file's.
 pub(crate) unsafe fn pin_exe_named(path: &str, args: &str, name: Option<&str>) {
-    let is_lnk = path.to_lowercase().ends_with(".lnk");
+    let mut is_lnk = path.to_lowercase().ends_with(".lnk");
     // targets are compared with exe_of(), which is lower-case
-    let exe = if is_lnk { lnk_target(&wide(path)) } else { path.to_lowercase() };
+    let mut exe = if is_lnk { lnk_target(&wide(path)) } else { path.to_lowercase() };
     let args = if is_lnk { lnk_args(&wide(path)) } else { args.to_string() };
+    // Explorer's pin or rust-explorer's, while rust-explorer replaces Explorer: the one button of the file manager (after upstream #380)
+    let manager = file_manager::replacement().filter(|rx| {
+        let lnk = is_lnk.then(|| wide(path));
+        let aumid = lnk.as_deref().map_or_else(String::new, |l| lnk_aumid(l).to_lowercase());
+        file_manager::is_alias(lnk.as_deref(), &exe, &args, &aumid, rx)
+    });
+    let name = if manager.is_some() { Some(file_manager::NAME) } else { name };
+    if let Some(rx) = &manager {
+        if !set_manager_unpinned(false) || PINS.with_borrow(|p| p.iter().any(|p| p.file_manager)) {
+            return;
+        }
+        exe = rx.to_string_lossy().to_lowercase();
+        is_lnk = false;
+    }
     let exe = exe.as_str();
     if exe.is_empty() || PINS.with_borrow(|p| p.iter().any(|p| p.target == exe && same_args(&p.args, &args))) {
         return;
@@ -653,7 +717,7 @@ pub(crate) unsafe fn pin_exe_named(path: &str, args: &str, name: Option<&str>) {
         // the shortcut's own app id from the start (as `load_pins` reads it): without it two browser profiles' pins would both take
         // the first window, an empty id matching any
         let aumid = if is_lnk { lnk_aumid(&lnk).to_lowercase() } else { String::new() };
-        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe.to_string(), args, aumid, icon }));
+        PINS.with_borrow_mut(|p| p.push(Pin { lnk, target: exe.to_string(), args, aumid, icon, file_manager: manager.is_some() }));
     }
 }
 
@@ -812,6 +876,36 @@ mod tests {
         assert_eq!(as_pinned_exe(rx, ex, true), ex); // the pin the user clicks gets the windows
         assert_eq!(as_pinned_exe(rx, ex, false), rx); // no such pin: the file manager's own pin keeps them
         assert_eq!(as_pinned_exe(r"c:\tools\other.exe", ex, true), r"c:\tools\other.exe");
+    }
+
+    #[test]
+    fn explorers_pin_and_rust_explorers_are_one_button_only_while_rust_explorer_replaces_explorer() {
+        let dir = std::env::temp_dir().join(format!("topbar-manager-pins-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let windows = super::expand_env(r"%windir%\explorer.exe");
+        let rx = std::env::current_exe().unwrap(); // stands for the installed rust-explorer
+        let folder = format!("/e,\"{}\"", dir.display());
+        // SAFETY: COM for this test's thread; the files are in a folder of the test's own.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            let make = |name: &str, exe: &str, args: &str| {
+                let file = dir.join(name);
+                super::write_exe_lnk(&super::wide(&file.to_string_lossy()), exe, args).expect("written");
+                file
+            };
+            let files = vec![make("File Explorer.lnk", &windows, ""), make("My Folder.lnk", &windows, &folder), make("Rust Explorer.lnk", &rx.to_string_lossy(), "")];
+            let merged = super::load_pin_files(files.clone(), Some(&rx), false);
+            assert_eq!(merged.len(), 2, "the two file manager pins are one");
+            assert!(merged[0].file_manager && merged[0].target.eq_ignore_ascii_case(&rx.to_string_lossy()), "the first of them, now rust-explorer's");
+            assert!(!merged[1].file_manager && merged[1].args == folder, "a pin of a folder is another button");
+            assert_eq!(super::load_pin_files(files.clone(), Some(&rx), true).len(), 1, "taken off the bar by the user: none of them shows");
+            let kept = super::load_pin_files(files, None, false);
+            assert!(kept.len() == 3 && kept.iter().all(|p| !p.file_manager), "Explorer is not replaced: as before");
+            for p in merged.into_iter().chain(kept) {
+                super::destroy_icon(p.icon);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

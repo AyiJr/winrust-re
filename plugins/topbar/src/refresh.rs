@@ -57,13 +57,14 @@ pub(crate) fn app_style(ex: u32) -> bool {
 pub(crate) fn pin_of_window(p: &[Pin], exes: &[&str], id: &str) -> Option<usize> {
     // the window's own app id is the surest word: the pin that has exactly it, whatever its exe (a Store window finds the Store pin, not
     // the pin of ApplicationFrameHost.exe)
+    // (the file manager's pin takes its windows by their class, in `refresh_buttons`: Explorer's own windows are not its windows)
     if !id.is_empty()
-        && let Some(i) = (0..p.len()).find(|&i| p[i].aumid == id)
+        && let Some(i) = (0..p.len()).find(|&i| !p[i].file_manager && p[i].aumid == id)
     {
         return Some(i);
     }
     // the pin of a Steam game is found by its id alone: its exe is only a guess (or Steam's own, which is Steam's windows' pin to take)
-    let by_exe = |i: usize| !p[i].aumid.starts_with(crate::pins::STEAM_PIN);
+    let by_exe = |i: usize| !p[i].file_manager && !p[i].aumid.starts_with(crate::pins::STEAM_PIN);
     exes.iter().find_map(|exe| {
         let mine: Vec<usize> = (0..p.len()).filter(|&i| by_exe(i) && !p[i].target.is_empty() && p[i].target == *exe).collect();
         if mine.is_empty() {
@@ -96,9 +97,20 @@ pub(crate) fn refresh_buttons() {
     PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), app: 0 })));
     let mut loose: Vec<HWND> = Vec::new();
     let explorer = file_explorer_exe();
-    let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
+    // rust-explorer replacing Explorer: its windows have the file manager's one button (if the user left it on the bar), whatever
+    // else is pinned; the older rule below is for installs that keep Explorer
+    let active = file_manager::replacement().is_some();
+    let manager = PINS.with_borrow(|p| p.iter().position(|p| p.file_manager));
+    let explorer_pinned = !active && PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
     for w in wins {
         let exe = unsafe { exe_of(w) };
+        if active && unsafe { file_manager::window(w, &exe) } {
+            match manager {
+                Some(i) => btns[1 + i].wins.push(w),
+                None => loose.push(w),
+            }
+            continue;
+        }
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
         let id = unsafe { win_meta(w).0 };
         // the app the window stands for (Steam for a window of steamwebhelper.exe): its pin first, then the window's own exe's as before
@@ -411,7 +423,18 @@ mod tests {
     }
 
     fn pin(target: &str, args: &str, aumid: &str) -> crate::Pin {
-        crate::Pin { lnk: Vec::new(), target: target.to_string(), args: args.to_string(), aumid: aumid.to_string(), icon: std::ptr::null_mut() }
+        crate::Pin { lnk: Vec::new(), target: target.to_string(), args: args.to_string(), aumid: aumid.to_string(), icon: std::ptr::null_mut(), file_manager: false }
+    }
+
+    #[test]
+    fn the_file_managers_one_button_takes_no_window_by_exe_or_id() {
+        use super::pin_of_window;
+        let rx = r"c:\program files\rust-explorer\rust-explorer.exe";
+        let mut manager = pin(rx, "", "microsoft.windows.explorer");
+        manager.file_manager = true;
+        // its windows are matched by their class (`refresh_buttons`); a window of Explorer itself, or one with Explorer's id, is not its own
+        assert_eq!(pin_of_window(std::slice::from_ref(&manager), &[rx], ""), None);
+        assert_eq!(pin_of_window(std::slice::from_ref(&manager), &[r"c:\windows\explorer.exe"], "microsoft.windows.explorer"), None);
     }
 
     #[test]
