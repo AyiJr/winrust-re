@@ -60,7 +60,9 @@ fn auto_update_read() {
     let state = match out {
         Ok(o) if o.status.success() => {
             let xml = String::from_utf8_lossy(&o.stdout).replace(['\0', ' '], "");
-            if xml.contains("<Enabled>false</Enabled>") { 2 } else { 1 }
+            // the installer's own flag says off even where the task was made again enabled
+            let off = reg_dword(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust", "AutoUpdate") == Some(0);
+            if off || xml.contains("<Enabled>false</Enabled>") { 2 } else { 1 }
         }
         _ => 3,
     };
@@ -213,8 +215,10 @@ unsafe fn check_update() {
 }
 
 unsafe fn set_auto_update(on: bool) {
-    let flag = if on { "/enable" } else { "/disable" };
-    let done = Command::new("schtasks.exe").args(["/change", "/tn", UPDATE_TASK, flag]).creation_flags(NO_WINDOW).output().is_ok_and(|o| o.status.success());
+    // through the installer, which also writes the choice where a later install or update reads it (a bare schtasks /disable was
+    // undone by the next install)
+    let exe = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"WinRust\WinRust.exe"));
+    let done = exe.is_some_and(|e| Command::new(e).args(["autoupdate", if on { "on" } else { "off" }]).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success()));
     if done {
         AUTO.store(if on { 1 } else { 2 }, Relaxed);
     } else {
