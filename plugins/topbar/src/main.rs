@@ -81,6 +81,7 @@ mod refresh;
 mod frame;
 mod alarms;
 mod alarms_live;
+mod reminders;
 mod load;
 use ui::bar::{self as barui, keys::*};
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*, qs::*, wins::*, appbar::*, icons::*, pins::*, fullscreen::*, snap::*, launch::*, jumplist::*, wndproc::*, refresh::*, frame::*};

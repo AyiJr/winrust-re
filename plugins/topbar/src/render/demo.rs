@@ -163,7 +163,7 @@ thread_local! {
 }
 
 pub(super) fn demo_now() -> ui::cal_popup::Now {
-    ui::cal_popup::Now { date: DEMO_DATE.get(), time: "03:57".into(), tick: NOTIFY_BASE }
+    ui::cal_popup::Now { date: DEMO_DATE.get(), time: "03:57".into(), min: 3 * 60 + 57, tick: NOTIFY_BASE }
 }
 
 /// `y-m-d` or `y-m` as numbers.

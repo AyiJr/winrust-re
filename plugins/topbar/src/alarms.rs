@@ -227,6 +227,8 @@ impl Default for Prefs {
 pub(crate) enum Kind {
     Alarm,
     Timer,
+    /// A reminder of the calendar (`reminders`): only its ring is here.
+    Reminder,
 }
 
 /// Something ringing: what it is and how it sounds.
@@ -245,6 +247,10 @@ pub(crate) struct Ring {
     pub snz: u8,
     /// When it began ringing (UTC ms).
     pub since: i64,
+    /// A reminder's own day (a day number): the card names it when it is not today.
+    pub day: i64,
+    /// Only the card, without a sound: a reminder seen late, or one nobody has answered for [`RING_LIMIT_MS`].
+    pub quiet: bool,
 }
 
 /// What was deleted last, for Undo, and where it stood.
@@ -472,14 +478,14 @@ impl Store {
     pub(crate) fn delete_alarm(&mut self, id: u32) {
         if let Some(i) = self.alarms.iter().position(|a| a.id == id) {
             self.deleted = Some(Deleted::Alarm(self.alarms.remove(i), i));
-            self.rings.retain(|r| !(r.kind == Kind::Alarm && r.id == id));
+            self.drop_ring(Kind::Alarm, id);
         }
     }
 
     pub(crate) fn delete_timer(&mut self, id: u32) {
         if let Some(i) = self.timers.iter().position(|t| t.id == id) {
             self.deleted = Some(Deleted::Timer(self.timers.remove(i), i));
-            self.rings.retain(|r| !(r.kind == Kind::Timer && r.id == id));
+            self.drop_ring(Kind::Timer, id);
         }
     }
 
@@ -523,7 +529,7 @@ impl Store {
             if let Some(u) = at {
                 changed = true;
                 if now - u <= GRACE_MS {
-                    rings.push(Ring { kind: Kind::Alarm, id: a.id, label: a.label.clone(), h: a.h, m: a.m, total: 0, snd: a.snd, vol: a.vol, fade: a.fade, snz: a.snz, since: now });
+                    rings.push(Ring { kind: Kind::Alarm, id: a.id, label: a.label.clone(), h: a.h, m: a.m, total: 0, snd: a.snd, vol: a.vol, fade: a.fade, snz: a.snz, since: now, day: 0, quiet: false });
                 }
             }
         }
@@ -534,15 +540,46 @@ impl Store {
                 t.left = 0;
                 changed = true;
                 if now - t.end <= GRACE_MS {
-                    rings.push(Ring { kind: Kind::Timer, id: t.id, label: t.label.clone(), h: 0, m: 0, total: t.total, snd: t.snd, vol: t.vol, fade: false, snz: 1, since: now });
+                    rings.push(Ring { kind: Kind::Timer, id: t.id, label: t.label.clone(), h: 0, m: 0, total: t.total, snd: t.snd, vol: t.vol, fade: false, snz: 1, since: now, day: 0, quiet: false });
                 }
             }
         }
-        if !rings.is_empty() && self.rings.is_empty() {
-            rings[0].since = now;
-        }
-        self.rings.extend(rings);
+        self.queue(rings, now);
         changed
+    }
+
+    /// More rings, after those that wait; what has a sound goes before the quiet cards.
+    pub(crate) fn queue(&mut self, rings: Vec<Ring>, now: i64) {
+        self.rings.extend(rings);
+        self.order(now);
+    }
+
+    fn order(&mut self, now: i64) {
+        let first = self.rings.first().map(|r| (r.kind, r.id));
+        self.rings.sort_by_key(|r| r.quiet);
+        if let Some(r) = self.rings.first_mut().filter(|r| Some((r.kind, r.id)) != first) {
+            r.since = now;
+        }
+    }
+
+    /// A ring nobody has answered for [`RING_LIMIT_MS`] stops by itself; a reminder only goes quiet, its card waits. True when one did.
+    pub(crate) fn expire(&mut self, now: i64) -> bool {
+        let mut changed = false;
+        while let Some(r) = self.rings.first_mut().filter(|r| !r.quiet && now - r.since > RING_LIMIT_MS) {
+            changed = true;
+            if r.kind == Kind::Reminder {
+                r.quiet = true;
+                self.order(now);
+            } else {
+                self.stop(now);
+            }
+        }
+        changed
+    }
+
+    /// What `id` was ringing for is gone or has changed.
+    pub(crate) fn drop_ring(&mut self, kind: Kind, id: u32) {
+        self.rings.retain(|r| !(r.kind == kind && r.id == id));
     }
 
     /// When something is due next (UTC ms): an alarm, a snooze, a timer's end.
@@ -562,8 +599,8 @@ impl Store {
         }
     }
 
-    /// The first ring is put off: an alarm rings again in its snooze length, a timer runs one more minute. When it rings again
-    /// (UTC ms), `None` when it cannot be put off.
+    /// The first ring is put off: an alarm rings again in its snooze length, a timer runs one more minute, a reminder's new time is
+    /// for `reminders::answer` to keep. When it rings again (UTC ms), `None` when it cannot be put off.
     pub(crate) fn snooze(&mut self, now: i64) -> Option<i64> {
         let r = self.rings.first()?.clone();
         let at = match r.kind {
@@ -581,6 +618,7 @@ impl Store {
                 t.done = false;
                 t.end
             }
+            Kind::Reminder => now + i64::from(r.snz) * 60_000,
             Kind::Alarm => return None,
         };
         self.stop(now);

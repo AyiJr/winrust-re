@@ -385,7 +385,9 @@ pub(crate) unsafe fn render(args: &[String]) {
 /// `batt=<n|none>` `charging` `media` `wifioff`, and for `wifi` `ask=<ssid>` (the password prompt), `menu=<ssid>` (the context
 /// menu) or `searching` (the refresh button spins); `quick` also takes the order of the tiles: `order=<tiles by place>` (the rest follow as the design has them),
 /// `hide=<tiles>` (tiles the machine has nothing for) and `drag=<tile>,<slot>,<t>` (that tile picked up and carried `t`,
-/// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>` and `sel=<y-m-d>`.
+/// 0..1, of the way to that slot); `calendar` takes `today=<y-m-d>`, `view=<y-m>`, `sel=<y-m-d>` and
+/// `state=rem|done|typing|past|edit` (the mockup's reminders, in a state of their card; without it there are none); `ring` takes
+/// `state=timer|reminder|missed`.
 ///
 /// `settings` takes a page (main, colors, templates, lang, layout, buttons, widgets, windows, keys, system, help, reset, upd, rollback) and, besides
 /// the above, `q=<text>` (typed in the main page's search), `lang=<en|ru|ja|pt|zh>`,
@@ -739,7 +741,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             Box::new(ui::alarms_panel::AlarmsPanel::new(side, room).in_state(state))
         } else if what == "ring" {
             let state = fm_state;
-            crate::alarms_live::demo(|s| crate::alarms_live::demo_ring(s, state == "timer"));
+            crate::alarms_live::demo(|s| crate::alarms_live::demo_ring(s, state));
             Box::new(ui::alarm_ring::RingCard::new())
         } else if what == "calendar" {
             let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k).and_then(|v| v.strip_prefix('=')));
@@ -748,7 +750,13 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             let view = get("view").and_then(parse_date).map_or((today.0, today.1), |d| (d.0, d.1));
             // the whole column: the mockup's room is the screen less 12 at the top and the bar's 12 and height at the bottom
             let room = if side == Side::Bottom { (p.rest.1 as f32 / scale) - 24.0 } else { screen_h - 24.0 };
-            Box::new(ui::cal_popup::CalPanel::new(demo_now, side, room).pick(view, get("sel").and_then(parse_date).unwrap_or(today)))
+            let panel = ui::cal_popup::CalPanel::new(demo_now, side, room).pick(view, get("sel").and_then(parse_date).unwrap_or(today));
+            Box::new(if let Some(state) = get("state") {
+                crate::reminders::demo();
+                panel.in_state(state)
+            } else {
+                panel
+            })
         } else if what == "start" && !real {
             // The design's own machine: its apps, tabs, files, desktops and account, and nothing of this one. `state=<name>` is a
             // state of the design (see `StartPanel::in_state` and `start_demo::tabs`), `q` what is typed, `desks` how many desktops.
