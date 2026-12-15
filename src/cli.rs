@@ -44,7 +44,8 @@ fn install_preview(args: Result<Vec<&str>, ()>, say: &mut dyn FnMut(&str)) -> i3
 //   plugin-launcher update <plugin>|all         (from payload\ next to this exe, else the embedded copies)
 //   plugin-launcher uninstall <plugin>
 //   plugin-launcher rollback --yes
-//   plugin-launcher autoupdate               (what the WinRust-update task runs as SYSTEM: src/update)
+//   plugin-launcher autoupdate               (what the WinRust-update task runs as SYSTEM: src/update; does nothing while switched off)
+//   plugin-launcher autoupdate on|off        (the switch: HKLM\...\Uninstall\WinRust\AutoUpdate, and the task enabled or disabled to match)
 // Exit code 0 = done, 1 = failed, 2 = bad arguments or --yes missing. Run it from an elevated terminal: the manifest
 // demands admin, and from a normal one Windows opens a separate elevated console whose output is lost.
 
@@ -157,6 +158,8 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             Some(i) => uninstall_plugin(i),
         },
         ["autoupdate"] => autoupdate(),
+        ["autoupdate", "on"] => set_autoupdate(true),
+        ["autoupdate", "off"] => set_autoupdate(false),
         ["rollback"] if yes => rollback(),
         ["rollback"] => return { say(t!("Удаляет все установленные плагины. Повторите с --yes.", "Removes every installed plugin. Repeat with --yes.", ja: "インストール済みのプラグインをすべて削除します。--yes を付けてやり直してください。", pt: "Remove todos os plugins instalados. Repita com --yes.", zh: "会移除所有已安装的插件。请加上 --yes 重新执行。")); 2 },
         _ => return { say(usage); say(PREVIEW_USAGE); 2 },
