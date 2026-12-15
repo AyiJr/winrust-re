@@ -1416,6 +1416,8 @@ impl Content for SettingsPanel {
             YES => {
                 style::reset_all();
                 super::qs_order::reset(); // the quick settings tiles go back to the design's order too
+                crate::reset_shown(); // the tray icons kept on the bar: none
+                crate::set_stick(false); // windows do not stick to edges
                 self.tiled = false;
                 self.go(Page::Main, false);
                 self.relook(cx);

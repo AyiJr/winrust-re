@@ -351,6 +351,16 @@ pub(crate) fn over_idx() -> Vec<usize> {
     TAPPS.with_borrow(|t| (0..t.len()).filter(|i| !t[*i].hidden && !bar.contains(i)).collect())
 }
 
+/// Back to the icons a fresh install keeps on the bar: none (every tray icon in the chevron flyout), and the file that says
+/// otherwise goes (after upstream #356).
+pub(crate) fn reset_shown() {
+    forget_shown(&appdata_file("topbar-tray.txt"));
+}
+
+fn forget_shown(file: &std::path::Path) {
+    let _ = std::fs::remove_file(file);
+    SHOWN.set(None);
+}
 pub(crate) fn toggle_shown(key: &str) {
     let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_else(|| TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect()));
     match cur.iter().position(|k| k == key) {
@@ -579,6 +589,15 @@ mod tests {
         d
     }
 
+    #[test]
+    fn reset_brings_the_tray_back_to_no_icon_kept_on_the_bar() {
+        let file = std::env::temp_dir().join(format!("winrust-tray-reset-{}.txt", std::process::id()));
+        std::fs::write(&file, "a.exe\nb.exe").unwrap();
+        SHOWN.set(Some(vec!["a.exe".to_string()]));
+        forget_shown(&file);
+        assert!(!file.exists(), "the saved choice is gone");
+        assert!(SHOWN.with_borrow(Option::is_none), "and so is the one in memory");
+    }
     #[test]
     fn get_rect_request_is_parsed_and_answered() {
         for corner in [1, 2] {
