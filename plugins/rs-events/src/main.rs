@@ -5,12 +5,16 @@
 //! rs-events --render <png> <state> [light] [scale=1.5] [lang=ru] [max]   a state of the design as a picture, on made-up events
 //! rs-events --render-all <dir>                                         every state, dark and light, scale 1 and 1.5
 //! rs-events --bench [open|hover|scroll|rest|memory|all]                what the window costs (made-up events, windows off the screen)
+//! rs-events --bench logs                                               this PC's logs, read only: the time to the first rows of System
+//!                                                                      and Application, to the list of all logs, and the memory of
+//!                                                                      10 000 events
 //! rs-events --selftest window | ...                                    the toolkit's self-tests on the made-up window
 //!
-//! The renders and the generic benchmark never read a log.
+//! The renders and the generic benchmark never read a log; `--bench logs` reads (never writes, never clears) this PC's logs.
 #[macro_use]
 extern crate winrust_common;
 
+mod bench;
 mod cmdline;
 mod evt;
 mod export;
@@ -55,6 +59,9 @@ fn main() {
     if tool {
         let lang = args.iter().find_map(|a| a.strip_prefix("lang=")).map_or(winrust_common::Lang::En, winrust_common::Lang::parse);
         winrust_common::use_lang(lang);
+        if let Some(code) = bench::cli(&args) {
+            quit(code);
+        }
         let r = render_args(args.clone());
         if let Some(code) = winrust_ui::render::cli(&r, view::demo::demo, &STATES) {
             quit(code as u32);
