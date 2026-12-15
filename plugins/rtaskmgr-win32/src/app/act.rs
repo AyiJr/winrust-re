@@ -120,7 +120,7 @@ impl Tm {
                 return self.say(t!("Запуск от имени администратора отменён", "Running as administrator was cancelled", ja: "管理者としての実行がキャンセルされました", pt: "A execução como administrador foi cancelada", zh: "已取消以管理员身份运行"), crate::look::DOT_WARN);
             }
             Act::Go(p) => return self.go_page(p),
-            Act::RunTask => return self.m.run_dialog(),
+            Act::RunTask => return self.open_run(cx),
             Act::SetTheme(th) => {
                 self.d.cfg.theme = th;
                 if th == 2 {

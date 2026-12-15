@@ -86,6 +86,16 @@ fn load(path: &str) -> Res {
     r
 }
 
+/// The "FileDescription" of a program, "" when it has none (its icon is not kept).
+pub fn description(path: &str) -> String {
+    let r = load(path);
+    if r.icon != 0 {
+        // SAFETY: the icon was made for us a line above and nobody else has it.
+        unsafe { winapi::um::winuser::DestroyIcon(r.icon as _) };
+    }
+    r.desc
+}
+
 impl ResCache {
     pub fn new() -> Self {
         let map: Arc<Mutex<HashMap<String, Option<Res>>>> = Arc::new(Mutex::new(HashMap::new()));

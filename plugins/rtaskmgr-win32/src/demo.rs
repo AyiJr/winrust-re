@@ -9,11 +9,14 @@ use std::{
     },
 };
 
-use winrust_ui::core::App;
+use winrust_ui::{
+    core::App,
+    frame::{Cx, Mods},
+};
 
 use crate::{
-    app::{ID_ACT, SWITCH_COL, Tm},
-    backend::{Machine, TrayItem},
+    app::{Act, ID_ACT, ID_RUN_FIELD, SWITCH_COL, Tm},
+    backend::{MSG_RUN, Machine, TrayItem},
     boost,
     data::{CAP, Data, Proc},
     draw::{AppM, MemView, UDot, UserM},
@@ -22,16 +25,18 @@ use crate::{
     net,
     perfview::{GraphSpec, PerfItem, PerfKind, Rgb},
     res::Res,
+    run::{Look, Outcome, RunEv},
     startup, store, suspect,
     sys::Svc,
     webview,
 };
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, and every page.
-pub const STATES: [&str; 34] = [
+pub const STATES: [&str; 40] = [
     "processes", "performance", "users", "speed", "settings", "alert", "no-alert", "process-menu", "more-menu", "end-tree", "no-results", "history-cleared", "no-rules",
     "history", "startup", "details", "services", "rules", "slow", "slow-app", "slow-drv", "slow-ok", "slow-checking", "perf-memory", "perf-disk", "perf-network", "perf-gpu", "processes-expanded", "users-collapsed", "speed-open",
     "toast", "tray-question", "processes-webview", "processes-cols",
+    "run-empty", "run-typed", "run-admin", "run-history", "run-no-match", "run-error",
 ];
 
 /// What a state of the design needs by hand after the window is up.
@@ -44,6 +49,8 @@ pub enum Hook {
     EndTree,
     /// The "More" button of the head, pressed.
     MoreMenu,
+    /// "Run new task", with the caret in its field.
+    Run,
     /// The window's close, asked of a program that has never been asked what to do with it.
     CloseAsk,
 }
@@ -595,6 +602,33 @@ pub fn build(state: &str) -> (Tm, Arc<Fake>) {
         tm.cols.grip_down(2, 0.0);
         tm.cols.grip_drag(-60.0);
     }
+    if state.starts_with("run-") {
+        // the design's six lines of history and what each state has typed
+        tm.d.cfg.run = ["notepad.exe", "cmd", r"C:\Projects\WinRust", "regedit", "https://github.com/Lemxy/WinRust", "powershell"].map(String::from).to_vec();
+        let mut cx = Cx::default();
+        tm.do_act(Act::RunTask, &mut cx);
+        tm.text(
+            match state {
+                "run-typed" => "notepad.exe",
+                "run-admin" => "regedit",
+                "run-no-match" => "zzz",
+                "run-error" => "notepd.exe",
+                _ => "",
+            },
+            &mut Cx { focus: Some(ID_RUN_FIELD), ..Cx::default() },
+        );
+        tm.run_answers(&mut cx);
+        if let Some(r) = tm.run.as_mut() {
+            (r.admin, r.hist) = (state == "run-admin", matches!(state, "run-history" | "run-no-match"));
+        }
+        if state == "run-error" {
+            tm.key(0x0D, Mods::default(), &mut cx);
+            tm.run_answers(&mut cx);
+        }
+        if let Some(d) = tm.demo.as_mut() {
+            d.hook = Hook::Run;
+        }
+    }
     if state == "tray-question" {
         tm.d.cfg.tray_asked = false;
         if let Some(d) = tm.demo.as_mut() {
@@ -654,6 +688,7 @@ impl Tm {
         match self.demo.as_ref().map(|d| d.hook) {
             Some(Hook::ProcessMenu | Hook::EndTree | Hook::CloseAsk) => vec![crate::app::ID_DEMO],
             Some(Hook::MoreMenu) => vec![ID_ACT + 3],
+            Some(Hook::Run) => vec![ID_RUN_FIELD],
             _ => Vec::new(),
         }
     }
@@ -676,11 +711,36 @@ pub struct Fake {
     pub deny: AtomicBool,
     /// The startup entries it was told to switch (by key): the next read of them shows it.
     pub startup: Mutex<HashMap<String, bool>>,
+    /// What "Run new task" is answered with at the next [`Machine::run_events`].
+    pub run: Mutex<Vec<RunEv>>,
+}
+
+/// What a line of the design opens (its own table); nothing is looked up on this computer.
+fn made_up_look(line: &str) -> Option<Look> {
+    let l = line.to_lowercase();
+    let app = |n: &str| Some(Look::App(n.to_string()));
+    match l.as_str() {
+        "notepad" | "notepad.exe" => app("Notepad"),
+        "cmd" => app("Command Prompt"),
+        "powershell" => app("PowerShell"),
+        "regedit" => app("Registry Editor"),
+        r"c:\program files\winrust\winrust-disk.exe" => app("WinRust Disk"),
+        _ if l.starts_with("http") => Some(Look::Web("Microsoft Edge".into())),
+        _ if l.starts_with(r"c:\") => Some(if l.ends_with(".txt") { Look::Doc } else { Look::Dir }),
+        _ => None,
+    }
 }
 
 impl Fake {
     fn log(&self, s: String) {
         self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(s);
+    }
+
+    fn answer(&self, hwnd: isize, evs: Vec<RunEv>) {
+        self.run.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(evs);
+        if hwnd != 0 {
+            winrust_ui::window::post(hwnd, MSG_RUN, 0, 0);
+        }
     }
 
     /// The log so far.
@@ -784,8 +844,22 @@ impl Machine for Fake {
     fn reveal(&self, path: &str) {
         self.log(format!("reveal {path}"));
     }
-    fn run_dialog(&self) {
-        self.log("run dialog".into());
+    fn run_look(&self, hwnd: isize, lines: Vec<String>) {
+        self.log("read: what a line opens".into());
+        self.answer(hwnd, lines.into_iter().map(|l| (made_up_look(&l), l)).map(|(k, l)| RunEv::Look(l, k)).collect());
+    }
+    fn run_start(&self, hwnd: isize, serial: u32, line: String, admin: bool) {
+        self.log(format!("run {line}{}", if admin { " (administrator)" } else { "" }));
+        // a line nobody knows does not start; `deny` is the user's "no" to the administrator prompt
+        let how = if admin && self.deny.load(Ordering::Relaxed) { Outcome::Declined } else if made_up_look(&line).is_some() { Outcome::Started { admin } } else { Outcome::Failed };
+        self.answer(hwnd, vec![RunEv::Done(serial, line, how)]);
+    }
+    fn run_browse(&self, hwnd: isize) {
+        self.log("read: browse".into());
+        self.answer(hwnd, vec![RunEv::Browsed(Some(r"C:\Program Files\WinRust\winrust-disk.exe".into()))]);
+    }
+    fn run_events(&self) -> Vec<RunEv> {
+        std::mem::take(&mut *self.run.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
     fn relaunch_admin(&self) -> bool {
         self.log("relaunch as administrator".into());
