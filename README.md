@@ -355,6 +355,7 @@ target\release\rtaskmgr-win32.exe --render-all shots\        # every state, dark
 ```
 plugin-launcher list
 plugin-launcher install <plugin>... --yes     (or `all`; without --yes it only prints the warnings)
+plugin-launcher install <plugin>... --dry-run --json   (the JSON of what install would do, in order; changes nothing; both flags required)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes                (remove everything)
 plugin-launcher autoupdate                    (one update check now)
