@@ -120,6 +120,7 @@ const SHOW_ALL: i32 = 640;
 const APPS_ON: i32 = 650; // + 0 all bars, 1 where the window is
 const OTHER_BARS: i32 = 660; // + 0 like Windows 11, 1 the same as the main bar
 const APP_ICON: i32 = 680; // + the place in `style::APP_ICON_SIZES`
+const AUTOHIDE: i32 = 690; // + the place in `style::AutoHide::ALL`
 const CANCEL: i32 = 700;
 const YES: i32 = 701;
 const ANIM: i32 = 820;
@@ -767,12 +768,14 @@ impl SettingsPanel {
                     rows: vec![
                         R::Seg { base: SIDE, label: t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置"), opts: sides.iter().map(|&s| side_name(s)).collect(), cur: sides.iter().position(|&s| s == side).unwrap_or(0) },
                         R::Seg { base: SIZE, label: t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), opts: (0..3).map(size_name).collect(), cur: usize::from(size.min(2)) },
-                    ],
-                },
-                Grp {
-                    title: "",
-                    rows: vec![
-                        sw(BEHAVIOR, t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏"), "", style::autohide()),
+                        // three choices take 31 px more than the switch this was; the switches under it stand on this card too,
+                        // where they had one of their own, and that gives back 14: the page still fits a 900 px screen
+                        R::Seg {
+                            base: AUTOHIDE,
+                            label: t!("Скрывать автоматически", "Hide automatically", ja: "自動的に隠す", pt: "Ocultar automaticamente", zh: "自动隐藏"),
+                            opts: vec![t!("Нет", "Off", ja: "オフ", pt: "Não", zh: "关闭"), t!("Под окнами", "Under windows", ja: "ウィンドウの下", pt: "Sob janelas", zh: "被窗口遮挡时"), t!("Всегда", "Always", ja: "常に", pt: "Sempre", zh: "始终")],
+                            cur: style::AutoHide::ALL.iter().position(|&m| m == style::autohide_mode()).unwrap_or(0),
+                        },
                         sw(if left_off { 0 } else { BEHAVIOR + 1 }, t!("Кнопки слева, как в Windows 10", "Buttons on the left, like Windows 10", ja: "ボタンを左に配置 (Windows 10 風)", pt: "Botões à esquerda, como no Windows 10", zh: "按钮靠左，如同 Windows 10"), left_sub, style::align_left() && !left_off),
                         R::Link(GO_BUTTONS, Row::new(BAR_ICON, t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮")).chevron()),
                         sw(if dock { 0 } else { BEHAVIOR + 2 }, t!("Кнопка «Пуск» слева", "Start button on the left", ja: "スタートボタンを左に配置", pt: "Botão Iniciar à esquerda", zh: "开始按钮靠左"), start_sub, style::start_left() && !dock),
@@ -1423,6 +1426,15 @@ impl Content for SettingsPanel {
                 style::set_app_icon(style::APP_ICON_SIZES[(i - APP_ICON) as usize]);
                 self.relook(cx);
             }
+            i if (AUTOHIDE..AUTOHIDE + 3).contains(&i) => {
+                let mode = style::AutoHide::ALL[(i - AUTOHIDE) as usize];
+                style::set_autohide(mode);
+                self.say(cx, match mode {
+                    style::AutoHide::Off => t!("Панель всегда на виду", "The bar stays visible", ja: "バーを常に表示", pt: "A barra fica visível", zh: "任务栏始终显示"),
+                    style::AutoHide::Smart => t!("Панель прячется под окнами — наведите на край экрана", "The bar hides under windows — point at the screen edge", ja: "バーはウィンドウの下に隠れます — 画面の端にポインターを", pt: "A barra se oculta sob janelas — aponte para a borda", zh: "任务栏被窗口遮挡时隐藏 — 指向屏幕边缘"),
+                    style::AutoHide::Always => t!("Панель прячется — наведите на край экрана", "The bar hides — point at the screen edge", ja: "バーが隠れます — 画面の端にポインターを", pt: "A barra se oculta — aponte para a borda", zh: "任务栏已隐藏 — 指向屏幕边缘"),
+                });
+            }
             CANCEL => self.go(Page::Help, false),
             YES => {
                 style::reset_all();
@@ -1490,15 +1502,7 @@ impl SettingsPanel {
     fn toggle(&mut self, n: usize, cx: &mut Cx) {
         use style::{ALTTAB_HOVER, CPU_WIDGET, LOAD_GRAPH, PREVIEW_ON_CLICK, PRTSC_REGION, RAM_WIDGET, TRAY_OTHER_MONITORS};
         let text: &'static str = match n {
-            0 => {
-                let on = !style::autohide();
-                style::set_autohide(on);
-                if on {
-                    t!("Панель прячется — наведите на край экрана", "The bar hides — point at the screen edge", ja: "バーが隠れます — 画面の端にポインターを", pt: "A barra se oculta — aponte para a borda", zh: "任务栏已隐藏 — 指向屏幕边缘")
-                } else {
-                    t!("Панель всегда на виду", "The bar stays visible", ja: "バーを常に表示", pt: "A barra fica visível", zh: "任务栏始终显示")
-                }
-            }
+            0 => return, // was "Hide automatically": the AUTOHIDE row now
             1 => {
                 let on = !style::align_left();
                 style::set_align_left(on);

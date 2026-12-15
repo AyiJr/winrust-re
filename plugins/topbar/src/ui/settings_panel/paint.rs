@@ -484,7 +484,7 @@ fn draw_preview(c: &mut Canvas<'_>, f: &mut Frame<'_>, r: Rect, d: &Dc<'_>) {
     let mut g = |slot: u8, to: f32| f.tween(PREVIEW, slot, to, 350, SNAP);
     let (x0, y0, x1, y1) = (g(0, x0), g(1, y0), g(2, x1), g(3, y1));
     let rad = f.tween(PREVIEW, 4, rad, 350, EASE);
-    let o = f.tween(PREVIEW, 5, if style::autohide() { 0.35 } else { 1.0 }, 300, EASE);
+    let o = f.tween(PREVIEW, 5, if style::autohide_mode() == style::AutoHide::Always { 0.35 } else { 1.0 }, 300, EASE);
     wallpaper(c, r, 12.0, d.walls.and_then(|w| w.preview.as_ref()), 0.85, false);
     let bar = Rect::new(r.x + x0, r.y + y0, x1 - x0, y1 - y0);
     let bg = Rgba::colorref(pal().bg).alpha(f32::from(style::bar_opacity()) / 100.0);

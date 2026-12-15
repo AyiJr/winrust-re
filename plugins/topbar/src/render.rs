@@ -382,7 +382,7 @@ pub(crate) unsafe fn render(args: &[String]) {
 ///
 /// `settings` takes a page (main, colors, templates, lang, layout, buttons, widgets, windows, keys, system, help, reset, upd, rollback) and, besides
 /// the above, `q=<text>` (typed in the main page's search), `lang=<en|ru|ja|pt|zh>`,
-/// `open=<colour row>`, `upd=busy|done`, `tpl=<n>` sample templates, `tiled`, `del`, `size=<0|1|2>`, `op=<percent>`, `hide`,
+/// `open=<colour row>`, `upd=busy|done`, `tpl=<n>` sample templates, `tiled`, `del`, `size=<0|1|2>`, `op=<percent>`, `hide`, `hidesmart` (auto-hide: always, under windows),
 /// `alignl`, `appicon=<16|20|24|28|32>`, `accent=<blue|teal|lilac|amber|rose>`, `dir=fwd|bwd` (the page has just arrived: `t` is the time since); `toast` takes `text=<words>`. Both run on a scratch `%ProgramData%`: the
 /// settings and the language are theirs, the machine's own are never read or written.
 ///
@@ -412,7 +412,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     let mut query = String::new();
     let (mut screen_w, mut screen_h) = (1440.0f32, 900.0f32);
     let (mut t_given, mut lang_arg, mut open_row, mut upd, mut tpl, mut text) = (false, "en", None, "", 0usize, "Alt+Tab lists windows from this monitor only");
-    let (mut tiled, mut del, mut hide, mut alignl, mut bar_size, mut opacity, mut accent) = (false, false, false, false, 1u8, 85u8, "blue");
+    let (mut tiled, mut del, mut hide, mut alignl, mut bar_size, mut opacity, mut accent) = (false, false, i18n::style::AutoHide::Off, false, 1u8, 85u8, "blue");
     let mut app_icon = 0u8; // `appicon=<px>`: what the App icons row shows
     let (mut dir_arg, mut mode_arg) = ("", "auto"); // `mode=light|dark|auto`: what the Appearance row shows (the picture itself is `light` or not)
     // the desktop's menu (`desk`): where the pointer is (DIPs) and what the desktop says its state is
@@ -486,7 +486,8 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 "onedisplay" => one_display = true,
                 "tiled" => tiled = true,
                 "del" => del = true,
-                "hide" => hide = true,
+                "hide" => hide = i18n::style::AutoHide::Always,
+                "hidesmart" => hide = i18n::style::AutoHide::Smart,
                 "alignl" => alignl = true,
                 "recent" => recent = true,
                 "nokill" => {} // `jumplist nokill`: "End process" is switched off; read where the jump list is made

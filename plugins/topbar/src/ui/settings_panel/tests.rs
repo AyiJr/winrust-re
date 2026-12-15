@@ -63,9 +63,18 @@ fn every_setting_of_the_old_pages_is_on_a_page() {
     let on = |page: Page| ids(&cats.iter().find(|c| c.page == page).unwrap().groups);
     // (a switch that the dock or a vertical bar greys out answers 0, so the count is what is asserted for those)
     assert_eq!(on(Page::Layout).len(), 9); // position, size; hide, buttons left, Start left; all displays, apps on, other bars
-    for id in [SIDE, SIZE, BEHAVIOR, SHOW_ALL, APPS_ON, OTHER_BARS] {
+    for id in [SIDE, SIZE, AUTOHIDE, SHOW_ALL, APPS_ON, OTHER_BARS] {
         assert!(on(Page::Layout).contains(&id), "{id}");
     }
+    // auto-hide is a choice of three now (Off, Under windows, Always) in place of the switch
+    let mut g = gfx();
+    let mut p = panel(Page::Layout, 0);
+    let h = p.size(&mut g).1;
+    assert_eq!(p.items.iter().filter(|it| (AUTOHIDE..AUTOHIDE + 3).contains(&it.id)).count(), 3);
+    assert!(p.items.iter().all(|it| it.id != BEHAVIOR), "the old switch is gone");
+    // and the page still fits a 900 px screen over its 54 px bar and the 12 px between them (16 more: the notes under the two
+    // switches that a dock or a vertical bar greys out)
+    assert!(h <= 900.0 - 54.0 - 12.0 + 16.0, "{h}");
     assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).chain([APP_ICON]).collect::<Vec<_>>()); // the buttons, then the app icons' size
     assert_eq!(on(Page::Widgets)[..2], [BEHAVIOR + 8, BEHAVIOR + 9]); // processor, memory; then the graph and the other monitors' tray
     assert_eq!((on(Page::Widgets).len(), on(Page::Widgets)[3]), (4, BEHAVIOR + 11));

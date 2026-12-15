@@ -364,24 +364,54 @@ fn autohide_file() -> Option<PathBuf> {
     crate::data_file("autohide.txt")
 }
 
-/// The bar hides when the pointer is away and comes back at the screen edge (off unless the file says 1). Re-read once a second.
-pub fn autohide() -> bool {
+/// When the bar hides (the pointer away from it for 2 s) to come back at the screen edge. autohide.txt holds 0, 1 or 2: the
+/// switch this was wrote 0 and 1, so what was saved as "on" is `Always`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AutoHide {
+    #[default]
+    Off,
+    Always,
+    /// Only while the window in front is in the bar's way: maximized, or reaching under the bar.
+    Smart,
+}
+
+impl AutoHide {
+    /// In the order of the settings row: Off, Under windows, Always.
+    pub const ALL: [AutoHide; 3] = [AutoHide::Off, AutoHide::Smart, AutoHide::Always];
+
+    /// Unknown or empty text (no file yet) is `Off`.
+    pub fn parse(s: &str) -> AutoHide {
+        match s.trim() {
+            "1" => AutoHide::Always,
+            "2" => AutoHide::Smart,
+            _ => AutoHide::Off,
+        }
+    }
+}
+
+/// Re-read once a second.
+pub fn autohide_mode() -> AutoHide {
     if now_ms().saturating_sub(HIDE_AT.load(Relaxed)) > 1000 {
-        HIDE.store(autohide_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        HIDE.store(AutoHide::parse(&autohide_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default()) as u8, Relaxed);
         HIDE_AT.store(now_ms(), Relaxed);
     }
-    HIDE.load(Relaxed) == 1
+    [AutoHide::Off, AutoHide::Always, AutoHide::Smart][HIDE.load(Relaxed) as usize % 3]
+}
+
+/// The bar may hide, so it reserves no strip of the screen.
+pub fn autohide() -> bool {
+    autohide_mode() != AutoHide::Off
 }
 
 static HIDE: AtomicU8 = AtomicU8::new(0);
 static HIDE_AT: AtomicU64 = AtomicU64::new(0);
 
-pub fn set_autohide(on: bool) {
-    HIDE.store(on as u8, Relaxed);
+pub fn set_autohide(m: AutoHide) {
+    HIDE.store(m as u8, Relaxed);
     HIDE_AT.store(now_ms(), Relaxed);
     if let Some(f) = autohide_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, if on { "1" } else { "0" });
+        let _ = std::fs::write(f, (m as u8).to_string());
     }
 }
 
@@ -909,7 +939,7 @@ pub fn reset_all() {
     set_side(Side::Bottom);
     set_bar_size(1);
     set_app_icon(0);
-    set_autohide(false);
+    set_autohide(AutoHide::Off);
     set_align_left(false);
     set_start_left(false);
     set_alttab_per_monitor(false);
@@ -1056,6 +1086,13 @@ mod tests {
     fn a_flag_without_a_file_is_its_default() {
         assert!(Flag::new("winrust-test-no-such-flag.txt", true).get());
         assert!(!Flag::new("winrust-test-no-such-flag.txt", false).get());
+    }
+
+    #[test]
+    fn an_auto_hide_saved_by_the_old_switch_reads_as_always_or_off() {
+        assert_eq!(["1", "0", "", "2\r\n", "junk"].map(AutoHide::parse), [AutoHide::Always, AutoHide::Off, AutoHide::Off, AutoHide::Smart, AutoHide::Off]);
+        // what is written is what is read back
+        assert!(AutoHide::ALL.into_iter().all(|m| AutoHide::parse(&(m as u8).to_string()) == m));
     }
 
     #[test]
