@@ -35,6 +35,7 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
     for a in &args[rest..] {
         match a.split_once('=') {
             Some(("state", v)) => state = v,
+            Some(("w" | "h", _)) => out.push(a.clone()), // a stage given by the caller (the installer's previews) wins
             Some(("scale" | "lang" | "hover" | "focus" | "click", _)) => out.push(a.clone()),
             None if a == "light" => out.push(a.clone()),
             None => state = a,
@@ -47,7 +48,7 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
     out.push(format!("state={state}"));
     if state == "maximized" {
         out.extend(["max".into(), "w=1240".into(), "h=820".into()]);
-    } else {
+    } else if !out.iter().any(|a| a.starts_with("w=")) {
         out.extend([format!("w={}", view::SIZE.0 + 80.0), format!("h={}", view::SIZE.1 + 80.0)]);
     }
     Ok(out)

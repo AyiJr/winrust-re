@@ -36,9 +36,12 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
     let rest = (at + 2).min(args.len());
     let mut out = args[..rest].to_vec();
     let mut state = "std";
+    let mut size: (Option<String>, Option<String>) = (None, None); // a stage given by the caller (the installer's previews) wins
     for a in &args[rest..] {
         match a.split_once('=') {
             Some(("state", v)) => state = v,
+            Some(("w", _)) => size.0 = Some(a.clone()),
+            Some(("h", _)) => size.1 = Some(a.clone()),
             Some(("scale" | "lang" | "hover" | "focus" | "click", _)) => out.push(a.clone()),
             None if a == "light" => out.push(a.clone()),
             None => state = a,
@@ -49,7 +52,7 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
         return Err(format!("unknown state `{state}`; the states are: {}", STATES.join(" ")));
     }
     let (w, h) = view::stage(mode_of(state));
-    out.extend([format!("state={state}"), format!("w={w}"), format!("h={h}")]);
+    out.extend([format!("state={state}"), size.0.unwrap_or(format!("w={w}")), size.1.unwrap_or(format!("h={h}"))]);
     Ok(out)
 }
 
