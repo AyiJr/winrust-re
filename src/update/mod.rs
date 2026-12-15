@@ -28,7 +28,7 @@ fn self_exe() -> PathBuf {
 }
 
 /// Where a released file lives once installed (debloat.exe in two places). Names are the ones in payload.txt.
-fn targets(name: &str) -> Vec<PathBuf> {
+pub(crate) fn targets(name: &str) -> Vec<PathBuf> {
     let pf = program_files();
     match name {
         "WinRust.exe" => vec![self_exe()],
@@ -40,6 +40,8 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)], // and the copy that is the app alone
         "rs-shell.exe" => vec![rx_dir().join(name)],
         "winrust-disk.exe" | "photoview.exe" | "videoview.exe" | "rust-settings.exe" | "rs-term.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
+        // the Windows tools and mmc's stand-in (install/standin.rs): each in a folder of its own name
+        "rs-notepad.exe" | "rs-calc.exe" | "rs-events.exe" | "rs-devices.exe" | "rs-regedit.exe" | "rs-diskmgmt.exe" | "rs-mmc.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
         _ => vec![],
     }
 }
@@ -118,6 +120,7 @@ pub(crate) fn autoupdate() -> Result<String, String> {
     // the renames of a swap (the failure that leaves an exe missing).
     let Some(one) = OneAtATime::take() else { return Ok("another update is already running".into()) };
     sweep();
+    standin_repair();
     let work = home().join("update"); // under Program Files: a normal user cannot swap a file between check and copy
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -282,6 +285,7 @@ fn check(work: &Path) -> Result<String, String> {
 
 /// After install / uninstall: the task and the installer copy exist exactly while at least one plugin is installed.
 pub(crate) fn updater_sync() {
+    standin_repair(); // a Debugger of ours whose exe is gone would leave Windows without that program
     if PLUGINS.iter().any(|p| (p.installed)()) {
         soft(t!("автообновление не включено", "automatic updates were not enabled", ja: "自動更新は有効になりませんでした", pt: "as atualizações automáticas não foram ativadas", zh: "未启用自动更新"), enable());
     } else {

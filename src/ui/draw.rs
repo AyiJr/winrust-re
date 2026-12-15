@@ -197,7 +197,7 @@ impl Installer {
         let mut sc = std::mem::take(&mut self.scroll);
         let row_w = view.w - 20.0 - if sc.scrollable() { 10.0 } else { 0.0 };
         scroll::scroll(c, f, ID_LIST, view, &mut sc, content_h, |c, f, v| {
-            for g in 0..3u8 {
+            for g in 0..4u8 {
                 let y = v.at(heads[g as usize]);
                 if y > view.y + view.h || y + 36.0 < view.y {
                     continue;
@@ -217,7 +217,7 @@ impl Installer {
 
     fn draw_group(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, g: u8, r: Rect) {
         let t = self.t();
-        let title = [t.g_shell, t.g_apps, t.g_sys][g as usize].to_uppercase();
+        let title = [t.g_shell, t.g_apps, t.g_tools, t.g_sys][g as usize].to_uppercase();
         c.text(&title, Rect::new(r.x + 10.0, r.y + 6.0, r.w - 80.0, 30.0), Font::new(11.0, 600).tracking(0.06), look::T4, Align::Start);
         if self.phase != Phase::Idle {
             return;
