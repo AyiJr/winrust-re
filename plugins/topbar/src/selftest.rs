@@ -116,6 +116,7 @@ fn view(style: Style, side: Side, apps: Vec<barui::AppView>) -> View {
         align_left: false,
         start_left: false,
         buttons: [true; 6],
+        icon: 0,
         screen: (W as f32, H as f32),
         full: true,
         op: 0.85,
@@ -167,7 +168,7 @@ pub(crate) unsafe fn run(args: &[String]) {
 /// The bar: the same frames through a layered window's DIB and through a composed window; the click regions.
 unsafe fn bar(st: &Stage, style: Style) {
     let icon = |path: &str| {
-        let ic = if std::path::Path::new(path).exists() { item_icon(path, bar_icon_px()) } else { null_mut() };
+        let ic = if std::path::Path::new(path).exists() { item_icon(path, icon_load_px(0, SCALE.get())) } else { null_mut() };
         wicon(ic)
     };
     let v = view(style, Side::Bottom, apps_of(&icon));
@@ -324,7 +325,7 @@ unsafe fn panels(st: &Stage) {
     panel::NO_FOCUS.store(true, Relaxed);
     let anchor = Anchor { side: Side::Bottom, button: (700, H - 48, 748, H - 6), bar: (0, H - 54, W, H), screen: (W, H), origin: (0, 0) };
     let icon = |path: &str| {
-        let ic = if std::path::Path::new(path).exists() { item_icon(path, bar_icon_px()) } else { null_mut() };
+        let ic = if std::path::Path::new(path).exists() { item_icon(path, icon_load_px(0, SCALE.get())) } else { null_mut() };
         wicon(ic)
     };
 
@@ -392,7 +393,7 @@ unsafe fn memory(st: &Stage) {
     st.say(&format!("memory ({}): process start {ws0:.0} / {pv0:.0} MB (working set / private); with the devices, the bar's renderer and the windows of the panels, tip and toast ({up}) {ws1:.0} / {pv1:.0} MB, video {:.0} MB", if composed { "composed" } else { "layered" }, gpu()));
     let anchor = Anchor { side: Side::Bottom, button: (700, H - 48, 748, H - 6), bar: (0, H - 54, W, H), screen: (W, H), origin: (0, 0) };
     let icon = |path: &str| {
-        let ic = if std::path::Path::new(path).exists() { item_icon(path, bar_icon_px()) } else { null_mut() };
+        let ic = if std::path::Path::new(path).exists() { item_icon(path, icon_load_px(0, SCALE.get())) } else { null_mut() };
         wicon(ic)
     };
     type Make<'a> = &'a dyn Fn() -> Box<dyn ui::panel::Content>;

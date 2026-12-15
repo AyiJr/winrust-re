@@ -66,7 +66,7 @@ fn every_setting_of_the_old_pages_is_on_a_page() {
     for id in [SIDE, SIZE, BEHAVIOR, SHOW_ALL, APPS_ON, OTHER_BARS] {
         assert!(on(Page::Layout).contains(&id), "{id}");
     }
-    assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).collect::<Vec<_>>());
+    assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).chain([APP_ICON]).collect::<Vec<_>>()); // the buttons, then the app icons' size
     assert_eq!(on(Page::Widgets)[..2], [BEHAVIOR + 8, BEHAVIOR + 9]); // processor, memory; then the graph and the other monitors' tray
     assert_eq!((on(Page::Widgets).len(), on(Page::Widgets)[3]), (4, BEHAVIOR + 11));
     assert_eq!(on(Page::Windows), [BEHAVIOR + 4, TILE, BEHAVIOR + 3, BEHAVIOR + 5, BEHAVIOR + 6, BEHAVIOR + 18, BEHAVIOR + 19, ANIM]); // + 18: never combine, + 19: End process
@@ -120,7 +120,7 @@ fn a_page_change_resizes_the_panel_and_keeps_its_bottom_against_the_bar() {
 #[test]
 fn every_page_has_its_own_ids() {
     let mut g = gfx();
-    let pages = [Page::Main, Page::Colors, Page::Templates, Page::Lang, Page::Layout, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Reset, Page::Upd, Page::Rollback];
+    let pages = [Page::Main, Page::Colors, Page::Templates, Page::Lang, Page::Layout, Page::Buttons, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Reset, Page::Upd, Page::Rollback];
     // and the main page with a search that finds rows of every page at once
     for (page, q) in pages.into_iter().map(|p| (p, "")).chain([(Page::Main, "a"), (Page::Main, "o")]) {
         let mut p = panel(page, 2).typed(q);
@@ -154,7 +154,7 @@ fn words_wrap_at_the_width() {
 #[test]
 fn pages_parse_by_name() {
     assert_eq!(Page::parse("rollback"), Some(Page::Rollback));
-    assert_eq!(["layout", "widgets", "windows", "keys", "system", "help"].map(Page::parse), [Page::Layout, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help].map(Some));
+    assert_eq!(["layout", "buttons", "widgets", "windows", "keys", "system", "help"].map(Page::parse), [Page::Layout, Page::Buttons, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help].map(Some));
     assert_eq!(Page::parse("nope"), None);
     assert_eq!(colorref(0x62a0ea), 0xea_a0_62);
 }

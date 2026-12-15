@@ -212,6 +212,8 @@ pub struct View {
     pub start_left: bool,
     /// Visibility of gear, search, Task view, input language, restart and shutdown.
     pub buttons: [bool; 6],
+    /// The size of the app icons, in dips (the "App icons" row); 0: the design's own, 30 and the dock's 40.
+    pub icon: u8,
     /// The monitor the bar stands on, in DIPs.
     pub screen: (f32, f32),
     /// The whole bar (the main one, or an other bar set to be "the same"): with the settings gear, the tray, the language, quick

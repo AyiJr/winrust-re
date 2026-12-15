@@ -119,6 +119,7 @@ const SWITCHES: i32 = 20;
 const SHOW_ALL: i32 = 640;
 const APPS_ON: i32 = 650; // + 0 all bars, 1 where the window is
 const OTHER_BARS: i32 = 660; // + 0 like Windows 11, 1 the same as the main bar
+const APP_ICON: i32 = 680; // + the place in `style::APP_ICON_SIZES`
 const CANCEL: i32 = 700;
 const YES: i32 = 701;
 const ANIM: i32 = 820;
@@ -955,7 +956,13 @@ impl SettingsPanel {
                 sw(BEHAVIOR + 15, t!("Язык ввода", "Input language", ja: "入力言語", pt: "Idioma de entrada", zh: "输入语言"), "", style::SHOW_INPUT_LANGUAGE.get()),
                 sw(BEHAVIOR + 16, t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启"), "", style::SHOW_RESTART.get()),
                 sw(BEHAVIOR + 17, t!("Выключение", "Shutdown", ja: "シャットダウン", pt: "Desligar", zh: "关机"), "", style::SHOW_SHUTDOWN.get()),
-            ] }],
+            ] }, Grp { title: "", rows: vec![R::Seg {
+                // here and not beside Size: the layout page is as tall as a 900 px screen lets it be
+                base: APP_ICON,
+                label: t!("Значки программ", "App icons", ja: "アプリのアイコン", pt: "Ícones dos aplicativos", zh: "应用图标"),
+                opts: vec![t!("Авто", "Auto", ja: "自動", pt: "Auto", zh: "自动"), "16 px", "20 px", "24 px", "28 px", "32 px"],
+                cur: style::APP_ICON_SIZES.iter().position(|&s| s == style::app_icon()).unwrap_or(0),
+            }] }],
         };
         vec![layout, widgets, windows, keys, system, help, buttons]
     }
@@ -1410,6 +1417,10 @@ impl Content for SettingsPanel {
             }
             i if (OTHER_BARS..OTHER_BARS + 2).contains(&i) => {
                 style::set_other_bars(style::OtherBars::ALL[(i - OTHER_BARS) as usize]);
+                self.relook(cx);
+            }
+            i if (APP_ICON..APP_ICON + style::APP_ICON_SIZES.len() as i32).contains(&i) => {
+                style::set_app_icon(style::APP_ICON_SIZES[(i - APP_ICON) as usize]);
                 self.relook(cx);
             }
             CANCEL => self.go(Page::Help, false),

@@ -277,6 +277,26 @@ pub fn set_other_bars(o: OtherBars) {
 }
 
 static ANIM: Choice = Choice::new("anim.txt");
+static APP_ICON: Choice = Choice::new("app-icon.txt");
+
+/// The sizes the "App icons" row offers, in dips. 0 is Auto: the design's own size (30, the dock's 40).
+pub const APP_ICON_SIZES: [u8; 6] = [0, 16, 20, 24, 28, 32];
+
+/// Where app-icon.txt's text stands in `APP_ICON_SIZES`: a size of the row, else Auto (no file yet, a hand edit).
+fn app_icon_index(s: &str) -> usize {
+    s.trim().parse::<u8>().ok().and_then(|v| APP_ICON_SIZES.iter().position(|&z| z == v)).unwrap_or(0)
+}
+
+/// The size of the app icons on the bar, in dips (%ProgramData%\WinRust\app-icon.txt); 0 is Auto.
+pub fn app_icon() -> u8 {
+    APP_ICON_SIZES[APP_ICON.get(app_icon_index)]
+}
+
+/// A size that the row does not offer is Auto.
+pub fn set_app_icon(px: u8) {
+    let i = APP_ICON_SIZES.iter().position(|&z| z == px).unwrap_or(0);
+    APP_ICON.set(i, &APP_ICON_SIZES[i].to_string());
+}
 
 pub fn accent() -> Accent {
     Accent::ALL[ACCENT.get(|s| Accent::parse(s) as usize)]
@@ -888,6 +908,7 @@ pub fn save_themes(t: &[Theme]) {
 pub fn reset_all() {
     set_side(Side::Bottom);
     set_bar_size(1);
+    set_app_icon(0);
     set_autohide(false);
     set_align_left(false);
     set_start_left(false);
@@ -1035,6 +1056,11 @@ mod tests {
     fn a_flag_without_a_file_is_its_default() {
         assert!(Flag::new("winrust-test-no-such-flag.txt", true).get());
         assert!(!Flag::new("winrust-test-no-such-flag.txt", false).get());
+    }
+
+    #[test]
+    fn the_app_icon_size_is_one_of_the_row_or_auto() {
+        assert_eq!(["", "24\r\n", "32", "23", "junk", "0"].map(app_icon_index), [0, 3, 5, 0, 0, 0]);
     }
 
     #[test]

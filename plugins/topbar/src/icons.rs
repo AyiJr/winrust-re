@@ -21,8 +21,39 @@ pub(crate) unsafe fn lnk_icon(lnk: &[u16], target: &str, px: i32) -> HICON {
 }
 
 /// Size the bar's app icons are loaded at: the design draws them up to 40 dip, and 1.24 times that when they lift on hover.
+/// A size chosen in the "App icons" row is loaded as it is drawn at rest, so the shell hands out its picture for that size.
 pub(crate) fn bar_icon_px() -> i32 {
-    sc(64)
+    icon_load_px(i18n::style::app_icon(), SCALE.get())
+}
+
+/// `bar_icon_px` for the row's `choice` (dips, 0: Auto) on a screen at `scale`.
+pub(crate) fn icon_load_px(choice: u8, scale: f32) -> i32 {
+    (f32::from(if choice == 0 { 64 } else { choice }) * scale) as i32
+}
+
+thread_local! {
+    static LOADED_PX: Cell<i32> = const { Cell::new(0) }; // what the pins' icons were loaded at (0: not noted yet)
+}
+
+/// The "App icons" row changed the size: the pins' icons and the running apps' are loaded again at it, in place of stretching
+/// what there is. The old icons are left alone (the renderer may hold pictures made of them, and a size is picked a few times
+/// in a bar's life). Called at start, to note the size, and on every relook.
+pub(crate) unsafe fn reload_resized() {
+    let px = bar_icon_px();
+    let was = LOADED_PX.replace(px);
+    if was == 0 || was == px {
+        return;
+    }
+    EXE_ICONS.with_borrow_mut(|m| m.clear());
+    forget_meta();
+    PINS.with_borrow_mut(|pins| {
+        for p in pins.iter_mut() {
+            let ic = if p.file_manager { lnk_icon(&wide(&p.target), &p.target, px) } else { lnk_icon(&p.lnk, &p.target, px) };
+            if !ic.is_null() {
+                p.icon = ic; // none at this size: the one it has, stretched
+            }
+        }
+    });
 }
 
 /// Icon of a file, shortcut (its target's icon, no arrow) or shell item ("shell:AppsFolder\<app id>") rendered by the

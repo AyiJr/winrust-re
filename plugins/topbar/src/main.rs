@@ -820,7 +820,8 @@ fn run() {
         load_pins();
         fly::init(GetModuleHandleW(null()));
         apps::pinned_load();
-        apps::set_icon_px(bar_icon_px());
+        reload_resized(); // notes the size the pins' icons have
+        apps::set_icon_px(icon_load_px(0, SCALE.get())); // the panels' icons: whatever size the bar's are set to
         thread::spawn(apps::load);
         qs::read_audio_soon(); // quick settings opens with the sound devices already read
         thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
