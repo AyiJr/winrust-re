@@ -18,6 +18,7 @@ pub mod eco;
 pub mod fg;
 pub mod filemenu;
 pub mod files;
+pub mod ifeo;
 pub mod journal;
 pub mod launch;
 pub mod mem;

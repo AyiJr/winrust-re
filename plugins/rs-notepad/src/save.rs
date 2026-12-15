@@ -1,0 +1,303 @@
+//! Files on the disk: reading one within the limit, what tells that it changed, and writing one so that a failure at any point leaves the
+//! old text whole.
+//!
+//! A save writes a temporary file beside the target, flushes it, and has Windows put it in the target's place (`ReplaceFileW`), which keeps
+//! the target's attributes, permissions, creation time and alternate streams. Where that cannot be done (no right to make files in the
+//! folder, a file with several names, a file system without it) the target is written over in place, with its old bytes at hand to put
+//! back.
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+
+use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, ReplaceFileW};
+use winrust_common::wide_os;
+
+/// Files up to this size are opened.
+pub const LIMIT: u64 = 50 << 20;
+
+/// What a file looked like when it was read or written; another one means another program changed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    /// The last write, in Windows' units of 100 ns.
+    pub time: u64,
+}
+
+impl Stamp {
+    pub fn of(p: &Path) -> Option<Stamp> {
+        std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| Stamp { size: m.file_size(), time: m.last_write_time() })
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// Its size in bytes.
+    TooLarge(u64),
+    NotText,
+    Missing,
+    Io(io::Error),
+}
+
+/// The bytes of a file and its stamp.
+pub fn read(p: &Path) -> Result<(Vec<u8>, Stamp), OpenError> {
+    let io = |e: io::Error| if matches!(e.kind(), io::ErrorKind::NotFound) { OpenError::Missing } else { OpenError::Io(e) };
+    let stamp = match std::fs::metadata(p).map_err(io)? {
+        m if m.is_dir() => return Err(OpenError::NotText),
+        m => Stamp { size: m.file_size(), time: m.last_write_time() },
+    };
+    if stamp.size > LIMIT {
+        return Err(OpenError::TooLarge(stamp.size));
+    }
+    let mut v = Vec::with_capacity(stamp.size as usize + 1);
+    // one that grows while it is read is cut off a byte past the limit
+    File::open(p).map_err(io)?.take(LIMIT + 1).read_to_end(&mut v).map_err(io)?;
+    if v.len() as u64 > LIMIT {
+        return Err(OpenError::TooLarge(v.len() as u64));
+    }
+    Ok((v, stamp))
+}
+
+/// Where a test makes a save fail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fail {
+    #[default]
+    Never,
+    /// Half of the temporary file is written.
+    HalfWritten,
+    /// The temporary file cannot take the target's place.
+    #[cfg_attr(not(test), allow(dead_code))]
+    NoReplace,
+    /// And neither can the target be written over: the disk is full half way.
+    InPlace,
+}
+
+fn broken() -> io::Error {
+    io::Error::from_raw_os_error(112) // ERROR_DISK_FULL
+}
+
+fn write_all(f: &mut File, data: &[u8], fail: bool) -> io::Result<()> {
+    if fail {
+        f.write_all(&data[..data.len() / 2])?;
+        return Err(broken());
+    }
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+/// Writes `data` to `path`; the file's new stamp. On an error the file is as it was and nothing is left beside it.
+pub fn save(path: &Path, data: &[u8]) -> io::Result<Stamp> {
+    save_failing(path, data, Fail::Never)
+}
+
+pub fn save_failing(path: &Path, data: &[u8], fail: Fail) -> io::Result<Stamp> {
+    // a link: the file it leads to is written, the link stays
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
+        _ => path.to_owned(),
+    };
+    match OpenOptions::new().write(true).open(&target) {
+        Ok(f) => {
+            let names = links(&f);
+            drop(f);
+            over(&target, data, names > 1, fail)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let tmp = temporary(&target, data, fail)?;
+            if let Err(e) = std::fs::rename(&tmp, &target) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    Stamp::of(&target).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+}
+
+/// How many names the file has.
+fn links(f: &File) -> u32 {
+    // SAFETY: a query on an open file into a local.
+    unsafe {
+        let mut i: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        if GetFileInformationByHandle(f.as_raw_handle().cast(), &mut i) != 0 { i.nNumberOfLinks } else { 1 }
+    }
+}
+
+/// A name beside `target` that no file has.
+fn beside(target: &Path, what: &str) -> PathBuf {
+    let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // an alternate stream's name has a colon, and the longest names leave no room for more
+    let name: String = name.split(':').next().unwrap_or_default().chars().take(100).collect();
+    (0..).map(|n| target.with_file_name(format!("~{name}.{}-{n}.{what}", std::process::id()))).find(|p| !p.exists()).expect("a free name")
+}
+
+fn temporary(target: &Path, data: &[u8], fail: Fail) -> io::Result<PathBuf> {
+    let tmp = beside(target, "tmp");
+    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let done = write_all(&mut f, data, fail == Fail::HalfWritten);
+    drop(f);
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(tmp)
+}
+
+/// Writes over a file that is there.
+fn over(target: &Path, data: &[u8], several_names: bool, fail: Fail) -> io::Result<()> {
+    if !several_names {
+        match temporary(target, data, fail) {
+            Ok(tmp) => {
+                if replace(target, &tmp, fail) {
+                    return Ok(());
+                }
+                let _ = std::fs::remove_file(&tmp);
+            }
+            // a folder where no file may be made: the file itself may still be written
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e),
+        }
+    }
+    in_place(target, data, fail == Fail::InPlace)
+}
+
+/// Puts `tmp` in the place of `target`; false when it could not be done, and then `target` is as it was.
+fn replace(target: &Path, tmp: &Path, fail: Fail) -> bool {
+    if matches!(fail, Fail::NoReplace | Fail::InPlace) {
+        return false;
+    }
+    let old = beside(target, "old");
+    // SAFETY: NUL-terminated paths that live for the call.
+    let ok = unsafe { ReplaceFileW(wide_os(target).as_ptr(), wide_os(tmp).as_ptr(), wide_os(&old).as_ptr(), 0, std::ptr::null(), std::ptr::null()) } != 0;
+    if ok {
+        let _ = std::fs::remove_file(&old);
+        return true;
+    }
+    // it may have stopped half way, with the target moved to its backup name
+    if !target.exists() && old.exists() {
+        let _ = std::fs::rename(&old, target);
+    }
+    false
+}
+
+/// Writes the bytes of the file that is there. If that fails its old bytes are put back.
+fn in_place(target: &Path, data: &[u8], fail: bool) -> io::Result<()> {
+    let old = std::fs::read(target)?;
+    let mut f = OpenOptions::new().write(true).open(target)?;
+    // the room is taken before a byte is changed: a full disk is found out here
+    if data.len() > old.len() {
+        f.set_len(data.len() as u64).inspect_err(|_| {
+            let _ = f.set_len(old.len() as u64);
+        })?;
+    }
+    let done = write_all(&mut f, data, fail).and_then(|()| f.set_len(data.len() as u64)).and_then(|()| f.sync_all());
+    if let Err(e) = done {
+        let _ = f.rewind().and_then(|()| f.write_all(&old)).and_then(|()| f.set_len(old.len() as u64)).and_then(|()| f.sync_all());
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A folder of a test, gone with it.
+    pub struct Tmp(pub PathBuf);
+    impl Tmp {
+        pub fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("rs-notepad-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+        pub fn names(&self) -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(&self.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn attributes(p: &Path, set: u32) {
+        // SAFETY: a NUL-terminated path of a test's own file.
+        unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide_os(p).as_ptr(), set) };
+    }
+
+    #[test]
+    fn a_save_keeps_the_files_attributes_streams_and_creation_time() {
+        let t = Tmp::new("keeps");
+        let f = t.0.join("a file.txt");
+        std::fs::write(&f, "old").unwrap();
+        let stream = t.0.join("a file.txt:Zone.Identifier");
+        std::fs::write(&stream, "[ZoneTransfer]").unwrap();
+        attributes(&f, 0x2 | 0x20); // hidden, archive
+        let born = std::fs::metadata(&f).unwrap().creation_time();
+        let stamp = save(&f, b"new text").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new text");
+        assert_eq!(std::fs::read(&stream).unwrap(), b"[ZoneTransfer]");
+        let m = std::fs::metadata(&f).unwrap();
+        assert_eq!((m.file_attributes() & 0x2, m.creation_time()), (0x2, born));
+        assert_eq!(Some(stamp), Stamp::of(&f));
+        assert_eq!(t.names(), ["a file.txt"], "nothing is left beside it");
+    }
+
+    #[test]
+    fn a_failure_at_any_point_leaves_the_old_text_and_nothing_else() {
+        let t = Tmp::new("fails");
+        let f = t.0.join("a.txt");
+        for fail in [Fail::HalfWritten, Fail::InPlace] {
+            for new in [&b"longer than what was there before"[..], b"x"] {
+                std::fs::write(&f, "the old text").unwrap();
+                assert_eq!(save_failing(&f, new, fail).unwrap_err().raw_os_error(), Some(112), "{fail:?}");
+                assert_eq!(std::fs::read(&f).unwrap(), b"the old text", "{fail:?}");
+                assert_eq!(t.names(), ["a.txt"], "{fail:?}");
+            }
+        }
+        // a new file that fails is not there at all
+        let n = t.0.join("new.txt");
+        assert!(save_failing(&n, b"half", Fail::HalfWritten).is_err());
+        assert_eq!(t.names(), ["a.txt"]);
+    }
+
+    #[test]
+    fn where_it_cannot_be_replaced_it_is_written_over() {
+        let t = Tmp::new("over");
+        let (a, b) = (t.0.join("a.txt"), t.0.join("b.txt"));
+        std::fs::write(&a, "a long old text").unwrap();
+        save_failing(&a, b"short", Fail::NoReplace).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), b"short");
+        // two names of one file stay two names of one file
+        std::fs::hard_link(&a, &b).unwrap();
+        save(&a, b"for both").unwrap();
+        assert_eq!(std::fs::read(&b).unwrap(), b"for both");
+        assert_eq!(t.names(), ["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn a_read_only_file_is_refused_and_kept() {
+        let t = Tmp::new("readonly");
+        let f = t.0.join("a.txt");
+        std::fs::write(&f, "old").unwrap();
+        attributes(&f, 0x1);
+        assert_eq!(save(&f, b"new").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&f).unwrap(), b"old");
+        assert_eq!(t.names(), ["a.txt"]);
+        attributes(&f, 0x80);
+    }
+
+    #[test]
+    fn too_large_missing_and_a_folder_are_told_apart() {
+        let t = Tmp::new("read");
+        let big = t.0.join("big.log");
+        File::create(&big).unwrap().set_len(LIMIT + 1).unwrap();
+        assert!(matches!(read(&big), Err(OpenError::TooLarge(n)) if n == LIMIT + 1));
+        assert!(matches!(read(&t.0.join("none.txt")), Err(OpenError::Missing)));
+        assert!(matches!(read(&t.0), Err(OpenError::NotText)));
+    }
+}

@@ -207,35 +207,15 @@ pub fn taskmgr_args(args: &[String]) -> Option<String> {
     first.to_lowercase().trim_matches('"').ends_with("taskmgr.exe").then(|| args[1..].join(" "))
 }
 
-/// Создаёт процесс под отладкой и сразу отпускает: такой запуск проходит мимо IFEO "Debugger".
-/// Возвращает (дескриптор процесса, код ошибки CreateProcess).
-fn spawn_past_ifeo(exe: &str, cmdline: &str) -> Result<HANDLE, u32> {
-    use winapi::um::{debugapi::DebugActiveProcessStop, processthreadsapi::*, winbase::{DEBUG_ONLY_THIS_PROCESS, DebugSetProcessKillOnExit}};
-    unsafe {
-        let mut si: STARTUPINFOW = std::mem::zeroed();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let mut cmd = wide(cmdline);
-        let ok = CreateProcessW(wide(exe).as_ptr(), cmd.as_mut_ptr(), null_mut(), null_mut(), 0, DEBUG_ONLY_THIS_PROCESS, null_mut(), null_mut(), &mut si, &mut pi);
-        if ok == 0 {
-            return Err(GetLastError());
-        }
-        DebugSetProcessKillOnExit(0); // our exit must not take it down
-        DebugActiveProcessStop(pi.dwProcessId);
-        CloseHandle(pi.hThread);
-        Ok(pi.hProcess)
-    }
-}
-
 /// Открывает настоящий диспетчер задач Windows (обходя наш собственный IFEO-перехват, иначе снова запустились бы мы).
 /// Без прав администратора Taskmgr.exe не стартует (ERROR_ELEVATION_REQUIRED): тогда просим UAC для себя
 /// с `--real-taskmgr` и делаем это уже оттуда; `elevate` = false не даёт этому зациклиться.
 pub fn start_real_taskmgr(args: &str, elevate: bool) -> bool {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let exe = format!(r"{root}\System32\Taskmgr.exe");
-    match spawn_past_ifeo(&exe, &format!("\"{exe}\" {args}")) {
+    match winrust_common::ifeo::spawn_past(&exe, &format!("\"{exe}\" {args}")) {
         Ok(h) => {
-            unsafe { CloseHandle(h) };
+            unsafe { CloseHandle(h.cast()) };
             true
         }
         Err(740) if elevate => relaunch_as_admin(&format!("--real-taskmgr {args}")),
@@ -329,19 +309,6 @@ mod tests {
         assert_eq!(a(&[]), None);
     }
 
-    #[test]
-    fn debug_spawn_is_released_and_runs_to_its_end() {
-        use winapi::um::{processthreadsapi::GetExitCodeProcess, synchapi::WaitForSingleObject};
-        let cmd = std::env::var("ComSpec").unwrap();
-        let h = spawn_past_ifeo(&cmd, &format!("\"{cmd}\" /c exit 7")).expect("spawn");
-        let mut code = 0u32;
-        unsafe {
-            assert_eq!(WaitForSingleObject(h, 10_000), 0, "a process we did not let go would hang here");
-            GetExitCodeProcess(h, &mut code);
-            CloseHandle(h);
-        }
-        assert_eq!(code, 7);
-    }
     #[test]
     fn first_bits() {
         assert_eq!(first_n_bits(0b1111_0000, 2), 0b0011_0000);

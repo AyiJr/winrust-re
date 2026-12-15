@@ -98,12 +98,14 @@ pub struct Dialog {
     pub buttons: Vec<String>,
     pub cancel: usize,
     pub width: f32,
+    /// The first button stands apart, at the left edge: another way out than yes or no ("Don't save").
+    pub apart: bool,
 }
 
 impl Dialog {
     #[must_use]
     pub fn new(title: impl Into<String>, text: impl Into<String>, buttons: &[&str]) -> Self {
-        Self { title: title.into(), text: text.into(), icon: None, danger: false, buttons: buttons.iter().map(|b| (*b).to_string()).collect(), cancel: 0, width: 400.0 }
+        Self { title: title.into(), text: text.into(), icon: None, danger: false, buttons: buttons.iter().map(|b| (*b).to_string()).collect(), cancel: 0, width: 400.0, apart: false }
     }
 
     #[must_use]
@@ -681,7 +683,7 @@ impl Overlays {
         }
         let r = Rect::new(((win.w - d.width) / 2.0).round(), ((win.h - h) / 2.0).round(), d.width, h);
         let widths: Vec<f32> = d.buttons.iter().map(|b| 28.0 + c.measure(b, label_f).ceil()).collect();
-        let (title, text, icon, danger, buttons, focus) = (d.title.clone(), d.text.clone(), d.icon, d.danger, d.buttons.clone(), s.focus);
+        let (title, text, icon, danger, buttons, focus, apart) = (d.title.clone(), d.text.clone(), d.icon, d.danger, d.buttons.clone(), s.focus, d.apart);
         c.faded(k, |c| {
             c.transformed(r.cx(), r.cy(), 0.95 + 0.05 * k, 0.0, 0.0, |c| {
                 c.outside(r, 16.0, |c| c.shadow(r, 16.0, 30.0, 80.0, Rgba::css(0, 0, 0, 0.5)));
@@ -702,6 +704,9 @@ impl Overlays {
                 y += lines * 19.5 + 10.0 + 10.0;
                 let mut x = r.x + r.w - 22.0;
                 for i in (0..buttons.len()).rev() {
+                    if i == 0 && apart {
+                        x = r.x + 22.0 + widths[0];
+                    }
                     let b = Rect::new(x - widths[i], y, widths[i], 34.0);
                     x -= widths[i] + 8.0;
                     let hot = f.item(DLG_BTN - i as Id, b);

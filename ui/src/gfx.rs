@@ -83,6 +83,7 @@ mod device;
 mod effects;
 mod images;
 mod mono;
+mod para;
 mod shapes;
 mod surface;
 mod text;
@@ -93,6 +94,7 @@ pub use color::*;
 pub use device::*;
 pub use effects::*;
 pub use images::*;
+pub use para::*;
 pub use surface::*;
 pub use text::*;
 
