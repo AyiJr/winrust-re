@@ -1,12 +1,51 @@
 //! Command line: list / install / update / uninstall / rollback (see README).
 use crate::*;
 
+mod preview;
+
+const PREVIEW_USAGE: &str = "usage: plugin-launcher install <plugin>...|all --dry-run --json";
+
+/// The table index of a plugin by its name or an old alias of it (`canonical_name`).
+fn plugin_index(name: &str) -> Option<usize> {
+    let name = canonical_name(name);
+    PLUGINS.iter().position(|p| p.name == name)
+}
+
+/// What `install` does with its names: table order, `all` = the defaults. `Err` is the first unknown name.
+fn install_indices<'a>(names: &[&'a str]) -> Result<Vec<usize>, &'a str> {
+    install_order(names, || ready().filter(|&i| selected_by_default(PLUGINS[i].name, false)), plugin_index)
+}
+
+fn unknown_plugin(n: &str) -> String {
+    tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")
+}
+
+/// The JSON of what `install` would do, in install order. Reads the table only: nothing is installed, written or started.
+fn install_preview(args: Result<Vec<&str>, ()>, say: &mut dyn FnMut(&str)) -> i32 {
+    let Ok(names) = args else {
+        say(PREVIEW_USAGE);
+        return 2;
+    };
+    match install_indices(&names) {
+        Ok(indices) => {
+            say(&preview::json(indices.into_iter().map(|i| (PLUGINS[i].name, PLUGINS[i].warn.get()))));
+            0
+        }
+        Err(name) => {
+            say(&unknown_plugin(name));
+            2
+        }
+    }
+}
+
 //   plugin-launcher list
 //   plugin-launcher install <plugin>... --yes   (several names, or `all` for the defaults; without --yes it only prints warnings)
+//   plugin-launcher install <plugin>...|all --dry-run --json   (the JSON of what install would do, in order; both flags, nothing else; changes nothing)
 //   plugin-launcher update <plugin>|all         (from payload\ next to this exe, else the embedded copies)
 //   plugin-launcher uninstall <plugin>
 //   plugin-launcher rollback --yes
-//   plugin-launcher autoupdate               (what the WinRust-update task runs as SYSTEM: src/update)
+//   plugin-launcher autoupdate               (what the WinRust-update task runs as SYSTEM: src/update; does nothing while switched off)
+//   plugin-launcher autoupdate on|off        (the switch: HKLM\...\Uninstall\WinRust\AutoUpdate, and the task enabled or disabled to match)
 // Exit code 0 = done, 1 = failed, 2 = bad arguments or --yes missing. Run it from an elevated terminal: the manifest
 // demands admin, and from a normal one Windows opens a separate elevated console whose output is lost.
 
@@ -24,6 +63,9 @@ pub(crate) fn cli(args: &[String]) -> i32 {
     let mut say = |s: &str| {
         let _ = writeln!(out, "{s}");
     };
+    if let Some(preview_args) = preview::install_args(args) {
+        return install_preview(preview_args, &mut say);
+    }
     let yes = args.iter().any(|a| a == "--yes");
     // `--lang zh` (or `--lang=zh`) also switches the interface language, so one elevated command installs and enables
     // it: the components restarted below read lang.txt and start in it.
@@ -45,10 +87,6 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             words.push(a);
         }
     }
-    let find = |n: &str| {
-        let n = canonical_name(n);
-        PLUGINS.iter().position(|p| p.name == n)
-    };
     if let Some(code) = &lang_arg {
         let l = i18n::Lang::parse(code);
         i18n::set_lang(l);
@@ -64,18 +102,10 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         }
         ["install", names @ ..] if !names.is_empty() => {
             // Order of the table, so topbar comes before rust-explorer if both are requested.
-            let mut idx = Vec::new();
-            for n in names {
-                match *n {
-                    "all" => idx.extend(ready().filter(|&i| selected_by_default(PLUGINS[i].name, false))),
-                    n => match find(n) {
-                        Some(i) => idx.push(i),
-                        None => return { say(&tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")); 2 },
-                    },
-                }
-            }
-            idx.sort_unstable();
-            idx.dedup();
+            let idx = match install_indices(names) {
+                Ok(indices) => indices,
+                Err(name) => return { say(&unknown_plugin(name)); 2 },
+            };
             if !yes {
                 for &i in &idx {
                     say(&format!("{}: {}", PLUGINS[i].name, PLUGINS[i].warn.get()));
@@ -114,26 +144,56 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             }
             return if failed { 1 } else { 0 };
         }
-        ["update", n] => match find(n) {
-            None => return { say(&tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")); 2 },
+        ["update", n] => match plugin_index(n) {
+            None => return { say(&unknown_plugin(n)); 2 },
             Some(i) if !(PLUGINS[i].installed)() => return { say(&tf!("{n} не установлен (используйте install)", "{n} is not installed (use install)", ja: "{n} はインストールされていません (install を使用してください)", pt: "{n} não está instalado (use install)", zh: "{n} 未安装（请使用 install）")); 2 },
             Some(i) => {
                 USE_DISK_PAYLOAD.store(true, std::sync::atomic::Ordering::Relaxed);
                 install_plugin(i)
             }
         },
-        ["uninstall", n] => match find(n) {
-            None => return { say(&tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")); 2 },
+        ["uninstall", n] => match plugin_index(n) {
+            None => return { say(&unknown_plugin(n)); 2 },
             Some(i) if !(PLUGINS[i].installed)() => return { say(&tf!("{n} не установлен", "{n} is not installed", ja: "{n} はインストールされていません", pt: "{n} não está instalado", zh: "{n} 未安装")); 0 },
             Some(i) => uninstall_plugin(i),
         },
         ["autoupdate"] => autoupdate(),
+        ["autoupdate", "on"] => set_autoupdate(true),
+        ["autoupdate", "off"] => set_autoupdate(false),
         ["rollback"] if yes => rollback(),
         ["rollback"] => return { say(t!("Удаляет все установленные плагины. Повторите с --yes.", "Removes every installed plugin. Repeat with --yes.", ja: "インストール済みのプラグインをすべて削除します。--yes を付けてやり直してください。", pt: "Remove todos os plugins instalados. Repita com --yes.", zh: "会移除所有已安装的插件。请加上 --yes 重新执行。")); 2 },
-        _ => return { say(usage); 2 },
+        _ => return { say(usage); say(PREVIEW_USAGE); 2 },
     };
     match result {
         Ok(m) => { say(&m); 0 }
         Err(e) => { say(&tf!("ошибка: {e}", "error: {e}", ja: "エラー: {e}", pt: "erro: {e}", zh: "错误：{e}")); 1 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_names_resolve_in_table_order_through_aliases() {
+        let at = |n: &str| PLUGINS.iter().position(|p| p.name == n).unwrap();
+        assert_eq!(install_indices(&["rust-explorer", "topbar"]), Ok(vec![at("topbar"), at("rust-explorer")]));
+        assert_eq!(install_indices(&["wiztree", "topbar", "topbar"]), Ok(vec![at("topbar"), at("winrust-disk")]));
+        let all = install_indices(&["all"]).unwrap();
+        assert!(all.contains(&at("topbar")) && !all.contains(&at("rust-explorer")) && !all.contains(&at("purge")));
+        assert_eq!(install_indices(&["topbar", "nope"]), Err("nope"));
+    }
+
+    #[test]
+    fn the_preview_prints_the_install_json_and_rejects_bad_commands() {
+        let mut lines = Vec::new();
+        let mut say = |s: &str| lines.push(s.to_string());
+        assert_eq!(install_preview(Ok(vec!["rust-explorer", "topbar"]), &mut say), 0);
+        assert_eq!(install_preview(Ok(vec!["nope"]), &mut say), 2);
+        assert_eq!(install_preview(Err(()), &mut say), 2);
+        assert!(lines[0].starts_with(r#"{"components":[{"order":1,"name":"topbar","warning":""#), "{}", lines[0]);
+        assert!(lines[0].contains(r#"{"order":2,"name":"rust-explorer","warning":""#) && lines[0].ends_with("}]}"));
+        assert!(lines[1].contains("nope"));
+        assert_eq!(lines[2], PREVIEW_USAGE);
     }
 }

@@ -189,6 +189,12 @@ impl IInstallationCompletedCallback_Impl for InstallDone_Impl {
     }
 }
 
+/// Optional: Windows would not install it by itself. Offered only to someone who browses for it (`IUpdate3::BrowseOnly`), a driver or a
+/// preview, or not selected automatically (`IUpdate::AutoSelectOnWebSites` false: what the Settings app lists as optional, #335).
+fn is_optional(browse_only: bool, not_auto_selected: bool, cat: Cat) -> bool {
+    browse_only || not_auto_selected || matches!(cat, Cat::Driver | Cat::Preview)
+}
+
 fn upd_of(u: &IUpdate) -> Option<Upd> {
     // SAFETY: COM objects read on the thread that made them.
     unsafe {
@@ -202,7 +208,8 @@ fn upd_of(u: &IUpdate) -> Option<Upd> {
         let bytes = u.MaxDownloadSize().ok().map_or(0, |d| d.Anonymous2.Lo64);
         let restart = u.InstallationBehavior().and_then(|b| b.RebootBehavior()).is_ok_and(|r| r.0 != 0);
         let browse_only = windows::core::Interface::cast::<IUpdate3>(u).and_then(|u| u.BrowseOnly()).is_ok_and(|b| b.as_bool());
-        let optional = browse_only || matches!(cat, Cat::Driver | Cat::Preview);
+        let not_auto_selected = u.AutoSelectOnWebSites().is_ok_and(|b| !b.as_bool()); // a failed read counts as selected: the update stays on the main list
+        let optional = is_optional(browse_only, not_auto_selected, cat);
         Some(Upd { id, title, kb, cat, mb: ((bytes + 524_288) / 1_048_576) as u32, restart, optional })
     }
 }
@@ -617,6 +624,14 @@ mod tests {
         assert_eq!(categorize(&c(&["Security Updates"]), "2026-11 Cumulative Update for Windows 11 Version 24H2 (KB5046617)", false), Cat::Security);
         assert_eq!(categorize(&c(&["Updates"]), "2026-11 Cumulative Update for Windows 11 (KB1)", false), Cat::Cumulative);
         assert_eq!(categorize(&[], "Something else", false), Cat::Other);
+    }
+
+    #[test]
+    fn an_update_windows_does_not_select_by_itself_is_optional() {
+        assert!(is_optional(false, true, Cat::Cumulative), "AutoSelectOnWebSites false");
+        assert!(is_optional(true, false, Cat::Cumulative), "browse only");
+        assert!(is_optional(false, false, Cat::Driver) && is_optional(false, false, Cat::Preview));
+        assert!(!is_optional(false, false, Cat::Security), "an ordinary update stays on the main list");
     }
 
     #[test]

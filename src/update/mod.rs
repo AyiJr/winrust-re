@@ -110,6 +110,10 @@ impl Drop for OneAtATime {
 
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
 pub(crate) fn autoupdate() -> Result<String, String> {
+    // the one switch (`autoupdate off`): while it is off nothing runs, whoever started it (the task, a manual run, the respawn below)
+    if !autoupdate_enabled() {
+        return Ok(t!("автообновление отключено", "autoupdate: disabled", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用").into());
+    }
     // One at a time: the daily task, a manual run and the respawn below would delete each other's download folder and interleave
     // the renames of a swap (the failure that leaves an exe missing).
     let Some(one) = OneAtATime::take() else { return Ok("another update is already running".into()) };
@@ -287,6 +291,30 @@ pub(crate) fn updater_sync() {
     }
 }
 
+/// Whether automatic updates are on: `HKLM\...\Uninstall\WinRust\AutoUpdate` (DWORD), the only place the choice is kept. Missing = on, so a
+/// machine that never chose keeps updating. The task's own Enabled state follows this flag, never the other way round (#353).
+pub(crate) fn autoupdate_enabled() -> bool {
+    out("reg", &["query", ARP, "/v", "AutoUpdate"]).map_or(true, |s| flag_is_on(&s))
+}
+
+/// The `reg query` output of the AutoUpdate value: off only when it says 0.
+fn flag_is_on(reg_query: &str) -> bool {
+    i18n::reg::value(reg_query).is_none_or(|(_, d)| d != "0x0" && d != "0")
+}
+
+/// `autoupdate on|off`: keeps the choice in the flag and sets the scheduled task to match.
+pub(crate) fn set_autoupdate(on: bool) -> Result<String, String> {
+    run("reg", &["add", ARP, "/v", "AutoUpdate", "/t", "REG_DWORD", "/d", if on { "1" } else { "0" }, "/f"])?;
+    if on {
+        enable()?; // registers the task again (and finds the flag on)
+    } else {
+        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]); // no task (nothing installed) is not an error: the flag is what counts
+    }
+    let msg = if on { t!("автообновление включено", "automatic updates enabled", ja: "自動更新を有効にしました", pt: "atualizações automáticas ativadas", zh: "已启用自动更新") } else { t!("автообновление отключено", "automatic updates disabled", ja: "自動更新を無効にしました", pt: "atualizações automáticas desativadas", zh: "已禁用自动更新") };
+    log(&format!("autoupdate: {msg}"));
+    Ok(msg.into())
+}
+
 fn enable() -> Result<(), String> {
     let me = env::current_exe().map_err(|e| e.to_string())?;
     fs::create_dir_all(home()).map_err(|e| e.to_string())?;
@@ -299,6 +327,11 @@ fn enable() -> Result<(), String> {
     let vals = [("DisplayName", "REG_SZ", "WinRust"), ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")), ("Publisher", "REG_SZ", "Lemxy"), ("DisplayIcon", "REG_SZ", &exe), ("UninstallString", "REG_SZ", &uninstall), ("NoModify", "REG_DWORD", "1"), ("NoRepair", "REG_DWORD", "1")];
     for (name, kind, data) in vals {
         soft(t!("нет записи в «Установленных приложениях»", "no entry in Installed apps", ja: "インストール済みアプリに登録されませんでした", pt: "sem entrada em Aplicativos instalados", zh: "未添加到“已安装的应用”"), run("reg", &["add", ARP, "/v", name, "/t", kind, "/d", data, "/f"]));
+    }
+    // switched off by the user: the Register-ScheduledTask below would make a new, enabled task of it (a re-install, an update of the installer)
+    if !autoupdate_enabled() {
+        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]);
+        return Ok(());
     }
     // SYSTEM: writes Program Files without asking. At boot (after 5 min: the network is up) and daily at a random time.
     let task = format!(
@@ -320,6 +353,14 @@ mod tests {
         for (name, _) in PAYLOAD {
             assert!(!targets(name).is_empty(), "{name} is in payload.txt but the updater would never replace an installed copy");
         }
+    }
+
+    #[test]
+    fn the_auto_update_flag_is_off_only_when_it_says_zero() {
+        assert!(!flag_is_on("\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\X\r\n    AutoUpdate    REG_DWORD    0x0\r\n\r\n"));
+        assert!(flag_is_on("\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\X\r\n    AutoUpdate    REG_DWORD    0x1\r\n\r\n"));
+        assert!(flag_is_on("\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\X\r\n    DisplayName    REG_SZ    WinRust\r\n"), "no value: on");
+        assert!(flag_is_on(""), "nothing read: on");
     }
 
     #[test]

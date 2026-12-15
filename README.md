@@ -246,7 +246,7 @@ Switch on the programs you want, with a live preview of each, in one of five lan
 
 If UAC asks for another administrator's password, your own settings still go to the user who is signed in; if the installer cannot tell who that is, it stops before changing anything.
 
-**Updates.** A `WinRust-update` scheduled task checks for a new release at boot and once a day. A running program switches to the new version the next time it starts. To turn it off, disable the task; to update by hand, run a newer `WinRust.exe` and press **Update**. Log: `%ProgramData%\plugin-launcher\install.log`.
+**Updates.** A `WinRust-update` scheduled task checks for a new release at boot and once a day. A running program switches to the new version the next time it starts. To turn it off, run `plugin-launcher autoupdate off` (`on` brings it back; the choice is kept in `HKLM\...\Uninstall\WinRust\AutoUpdate` and survives a re-install); to update by hand, run a newer `WinRust.exe` and press **Update**. Log: `%ProgramData%\plugin-launcher\install.log`.
 
 **Remove.** **Remove all** in the installer, or **Settings → Apps → Installed apps → WinRust → Uninstall**, brings back Windows Search, the taskbar, Explorer and the services. One component: `plugin-launcher uninstall <name>`. Left without a taskbar or a desktop? Ctrl+Alt+Del → Task Manager → Run new task → `explorer.exe`, then run the installer and press Remove all.
 
@@ -355,9 +355,11 @@ target\release\rtaskmgr-win32.exe --render-all shots\        # every state, dark
 ```
 plugin-launcher list
 plugin-launcher install <plugin>... --yes     (or `all`; without --yes it only prints the warnings)
+plugin-launcher install <plugin>... --dry-run --json   (the JSON of what install would do, in order; changes nothing; both flags required)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes                (remove everything)
 plugin-launcher autoupdate                    (one update check now)
+plugin-launcher autoupdate on|off            (the auto-update switch)
 ```
 
 Adding a plugin: a crate in `plugins/`, a line in `payload.txt`, an install/uninstall pair in `src/install/` that saves the originals first, an entry in `PLUGINS`.
