@@ -22,6 +22,11 @@ pub trait App {
     fn min_size(&self) -> (f32, f32) {
         (560.0, 380.0)
     }
+    /// The only size of the window (the client area, DIPs), for an app whose window cannot be resized: no edge takes hold, there is no
+    /// maximizing, and when the answer changes the window follows it, its top left corner staying where it is.
+    fn fixed_size(&self) -> Option<(f32, f32)> {
+        None
+    }
     /// The height of the caption strip (the mockups' 48): what the empty part of it, without an item, does is drag the window.
     fn caption_height(&self) -> f32 {
         48.0
@@ -624,7 +629,7 @@ impl Core {
     #[must_use]
     pub fn nc_test(&self, x: f32, y: f32, edges: bool) -> Nc {
         let (w, h) = self.size;
-        if !self.maximized {
+        if !self.maximized && self.app.fixed_size().is_none() {
             let (l, r, t, b) = (x < EDGE && edges, x >= w - EDGE && edges, y < EDGE, y >= h - EDGE && edges);
             match (l, r, t, b) {
                 (true, _, true, _) => return Nc::TopLeft,
