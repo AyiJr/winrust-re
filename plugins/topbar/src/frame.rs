@@ -100,6 +100,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         apps,
         tray,
         battery: (bat >= 0).then_some((bat, ac)),
+        effects: desks_slide::may_animate(),
         vol: (if vol < 0 { 50 } else { vol }, muted),
         net: match net() {
             Link::Wifi(q) => barui::Net::Wifi(q),
@@ -163,10 +164,19 @@ pub(crate) unsafe fn redraw(hwnd: HWND) {
     let Some(p) = bar.ui.borrow_mut().as_mut().map(|b| b.frame(&view, &live)) else { return };
     let shadow = bar.shadow;
     // what pulses by itself (a segment under high load, a blinking tray icon) is drawn ten times a second, not at every refresh,
-    // and not at all while the bar is slid away
-    let pulse = p.pulse && !p.gone;
+    // and not at all while the bar is slid away. The bars of a charging battery are slower still: the timer is aimed at their
+    // next step (and again from the frame it brings), so the bar is drawn once a step and never between
+    let pulse = if p.gone {
+        0
+    } else if p.pulse {
+        100
+    } else if p.steps {
+        (barui::CHARGE_STEP_MS - live.now % barui::CHARGE_STEP_MS) as u32 + 5
+    } else {
+        0
+    };
     if bar.pulse.replace(pulse) != pulse {
-        if pulse { SetTimer(hwnd, PULSE_TIMER, 100, None); } else { KillTimer(hwnd, PULSE_TIMER); }
+        if pulse > 0 { SetTimer(hwnd, PULSE_TIMER, pulse, None); } else { KillTimer(hwnd, PULSE_TIMER); }
     }
     if p.gone {
         ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game

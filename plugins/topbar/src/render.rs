@@ -1,5 +1,5 @@
 //! `topbar --render <file.png> [classic|floating|dock] [bottom|left|right] [0|1|2] [hover=<element>] [press=<element>]
-//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [tray=2] [apps=8] [drag=<app>,<app>,<t>]`
+//! [open=gear|start|qs|clock|tray|lang] [scale=1.25] [op=85] [battery] [batt=<percent>] [charging] [tray=2] [apps=8] [drag=<app>,<app>,<t>]`
 //!
 //! Draws one frame of the bar through the same renderer as the real one, with the mockup's fake buttons (8 apps, the focused
 //! one lit), onto a plain backdrop, and writes the strip around it to a PNG. It never touches the system taskbar and creates
@@ -173,6 +173,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let (mut style, mut side, mut size) = (Style::Classic, Side::Bottom, 1u8);
     let (mut hover, mut press, mut open, mut scale, mut op) = (NONE, NONE, "", 1.0f32, 0.85f32);
     let (mut battery, mut tray, mut n_apps) = (false, 0usize, 8usize);
+    let (mut batt, mut charging) = (98, false); // `batt=<percent>` `charging`: what the battery shows (`t=<ms>` moves its bars)
     let (mut unread, mut dnd) = (0usize, false);
     let mut rec_time = None::<String>;
     // `alarm=next|idle|off|run|ring`: the alarms pill as it shows the next alarm, a running timer or a ring
@@ -215,6 +216,7 @@ pub(crate) unsafe fn render(args: &[String]) {
             Some(("ram", v)) => ram = v.parse().ok(),
             Some(("tray2", v)) => tray2 = v.parse().ok(),
             Some(("blink", v)) => blink = v.parse().ok(),
+            Some(("batt", v)) => (battery, batt) = (true, v.parse().unwrap_or(98)),
             Some(("ime", v)) => ime = if v == "native" { 1 } else { 2 },
             Some(("t", v)) => t_blink = v.parse().unwrap_or(0),
             Some(("drag", v)) => {
@@ -228,6 +230,7 @@ pub(crate) unsafe fn render(args: &[String]) {
                 "second" => second = true,
                 "same" => same = true,
                 "battery" => battery = true,
+                "charging" => charging = true,
                 "nocombine" => nocombine = true,
                 "0" | "1" | "2" => size = a.parse().unwrap_or(1),
                 "bottom" | "left" | "right" => side = Side::parse(a),
@@ -280,7 +283,8 @@ pub(crate) unsafe fn render(args: &[String]) {
         mon: if second { Vec::new() } else { load::segs(cpu.is_some(), ram.is_some()) },
         mon_graph: graph,
         tray2: tray2.is_some(),
-        battery: battery.then_some((98, false)),
+        battery: battery.then_some((batt, charging)),
+        effects: true,
         vol: (72, false),
         net: Net::Wifi(85),
         lang: if ime == 0 { "RUS".into() } else { lang_label(0x0804_0804, ime, String::new) },
@@ -567,6 +571,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         tray2: what == "tray2",
         blink: Vec::new(),
         battery: None,
+        effects: true,
         vol: (72, false),
         net: Net::Wifi(85),
         lang: "RUS".into(),

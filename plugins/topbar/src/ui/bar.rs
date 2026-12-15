@@ -225,6 +225,8 @@ pub struct View {
     pub tray: Vec<HICON>,
     /// Battery percent and whether it is charging.
     pub battery: Option<(i32, bool)>,
+    /// Windows' animation effects are on: what moves by itself for hours (the bars of a charging battery) may.
+    pub effects: bool,
     /// Volume percent and muted.
     pub vol: (i32, bool),
     pub net: Net,
@@ -787,6 +789,24 @@ pub struct Placement {
     pub busy: bool,
     /// Something on the bar pulses by itself (a segment under high load, a blinking tray icon): a frame is wanted every 100 ms.
     pub pulse: bool,
+    /// The battery charges and its bars are shown: a frame is wanted at each step of theirs (`CHARGE_STEP_MS`), and no other.
+    pub steps: bool,
+}
+
+/// A charging battery fills bar by bar: one more every step, from none to all four, then over again (after upstream #421).
+pub const CHARGE_STEP_MS: u64 = 400;
+const CHARGE_BARS: u64 = 4;
+
+/// How many bars the battery shows at `now` while it charges. `None`: it shows its level and stands still (no battery, not on
+/// the charger, full, or `moving` is false: Windows' animation effects or the bar's own animations are off).
+fn charge_bars(battery: Option<(i32, bool)>, moving: bool, now: u64) -> Option<u64> {
+    let (pct, ac) = battery?;
+    (ac && pct < 100 && moving).then_some(now / CHARGE_STEP_MS % (CHARGE_BARS + 1))
+}
+
+/// `charge_bars` of what `v` shows.
+fn charge_of(v: &View, now: u64) -> Option<u64> {
+    charge_bars(v.battery, v.effects && style::anim() == style::Anim::Full, now)
 }
 
 /// The renderer and the state of the bar.
@@ -1015,6 +1035,8 @@ impl Bar {
             gone: hide >= 0.999 && live.hidden,
             busy: self.motion.running(now),
             pulse: style::anim() == style::Anim::Full && (v.mon.iter().any(|s| s.pct >= MON_HOT) || (v.tray2 && v.blink.contains(&true)) || v.alarm.as_ref().is_some_and(|a| a.state == PillState::Ring)),
+            // only where the battery is drawn: a bar without it has nothing to step
+            steps: charge_of(v, now).is_some() && self.lay.qs.iter().any(|q| q.0 == BAT_I),
         };
         self.place = place;
         place
