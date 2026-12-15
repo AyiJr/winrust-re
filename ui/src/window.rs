@@ -928,7 +928,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_SYSCOMMAND if (wp & 0xfff0) as u32 == SC_KEYMENU && lp != i32::from(b' ') as LPARAM => return 0,
         WM_SETFOCUS | WM_KILLFOCUS => {
             event(hwnd, |h| {
-                h.core.active = msg == WM_SETFOCUS;
+                h.core.activate(msg == WM_SETFOCUS, now);
                 h.core.ask_redraw();
                 None
             });
@@ -1035,6 +1035,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 unsafe { DestroyWindow(hwnd) };
             }
             return 0;
+        }
+        WM_QUERYENDSESSION => {
+            let ok = with(hwnd, |h| h.core.end_session(now)).unwrap_or(true);
+            event(hwnd, |_| None);
+            return LRESULT::from(ok);
         }
         WM_DESTROY => {
             crate::dnd::refuse(hwnd as isize);

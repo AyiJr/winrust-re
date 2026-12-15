@@ -69,6 +69,13 @@ pub trait App {
     fn close(&mut self, _cx: &mut Cx) -> bool {
         true
     }
+    /// The window got the keyboard focus (`on`) or lost it: what an app needs to look at its file again when it comes to the front.
+    fn activate(&mut self, _on: bool, _cx: &mut Cx) {}
+    /// The user signs out or the machine shuts down, and the process is ended right after: the app puts away what must not be lost.
+    /// False asks Windows not to go on.
+    fn end_session(&mut self, _cx: &mut Cx) -> bool {
+        true
+    }
     /// The window exists (its first frame is not drawn yet): `hwnd` is what a worker thread posts to ([`crate::window::post`]).
     fn start(&mut self, _hwnd: isize) {}
     /// The window is made and its first frame drawn, but not shown (a program that starts in the tray): the app shows it later.
@@ -568,6 +575,22 @@ impl Core {
     pub fn may_close(&mut self, now: u64) -> bool {
         let mut cx = self.cx();
         let ok = self.app.close(&mut cx);
+        self.finish(cx, now);
+        ok
+    }
+
+    /// The window got or lost the keyboard focus.
+    pub fn activate(&mut self, on: bool, now: u64) {
+        self.active = on;
+        let mut cx = self.cx();
+        self.app.activate(on, &mut cx);
+        self.finish(cx, now);
+    }
+
+    /// The session ends: whether the app lets it.
+    pub fn end_session(&mut self, now: u64) -> bool {
+        let mut cx = self.cx();
+        let ok = self.app.end_session(&mut cx);
         self.finish(cx, now);
         ok
     }
