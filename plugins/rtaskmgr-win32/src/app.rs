@@ -2,7 +2,7 @@
 //! a window, so `--render`, `--bench`, `--selftest` and the tests run it with none, on a [`Machine`] that touches nothing. How it is
 //! drawn is `draw.rs`; the numbers it shows, `data.rs`, `model.rs`, `perfview.rs`; what changes the system, `backend.rs`.
 use crate::{
-    backend::{MSG_START, MSG_TRAY_CMD, MSG_TRAY_SHOW, Machine, TrayItem},
+    backend::{MSG_RUN, MSG_START, MSG_TRAY_CMD, MSG_TRAY_SHOW, Machine, TrayItem},
     boost,
     data::*,
     demo::Demo,
@@ -34,6 +34,8 @@ use winrust_ui::{
 mod act;
 mod click;
 mod events;
+mod rundlg;
+pub use rundlg::*;
 
 // ---- ids of the window's items (0 and up; the window's own buttons and the overlays are negative)
 pub const ID_NAV: Id = 10;
@@ -205,6 +207,9 @@ pub struct Tm {
     pub alert_off: HashSet<String>,
     pub toast: Option<Toast>,
     toast_serial: u32,
+    /// "Run new task", while it is open (and for the moment it fades).
+    pub run: Option<RunDlg>,
+    run_serial: u32,
     pub ask: Option<Ask>,
     pub menu_acts: Vec<Act>,
     pub quitting: bool,
@@ -306,6 +311,8 @@ impl Tm {
             alert_off: HashSet::new(),
             toast: None,
             toast_serial: 0,
+            run: None,
+            run_serial: 0,
             ask: None,
             menu_acts: Vec::new(),
             quitting: false,

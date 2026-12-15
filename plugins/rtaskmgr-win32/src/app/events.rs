@@ -40,7 +40,11 @@ impl App for Tm {
     }
 
     fn click(&mut self, id: Id, b: Button, x: f32, y: f32, cx: &mut Cx) {
-        self.on_click(id, b, x, y, cx);
+        if self.run.is_some() {
+            self.run_click(id, b, cx);
+        } else {
+            self.on_click(id, b, x, y, cx);
+        }
         cx.invalidate();
     }
 
@@ -48,6 +52,8 @@ impl App for Tm {
         let now = now_ms();
         if id == ID_SEARCH {
             self.search.mouse_down(x, cx.mods.shift, now);
+        } else if let Some(r) = self.run.as_mut().filter(|_| id == ID_RUN_FIELD) {
+            r.field.mouse_down(x, cx.mods.shift, now);
         } else if id == scroll::bar_id(ID_PROC) {
             scroll::bar_down(&mut self.proc_sc, y, now);
         } else if id == scroll::bar_id(ID_TABLE) {
@@ -70,6 +76,8 @@ impl App for Tm {
         let now = now_ms();
         if id == ID_SEARCH {
             self.search.mouse_drag(x, now);
+        } else if let Some(r) = self.run.as_mut().filter(|_| id == ID_RUN_FIELD) {
+            r.field.mouse_drag(x, now);
         } else if id == scroll::bar_id(ID_PROC) {
             scroll::bar_drag(&mut self.proc_sc, y, now);
         } else if id == scroll::bar_id(ID_TABLE) {
@@ -91,6 +99,8 @@ impl App for Tm {
     fn release(&mut self, id: Id, cx: &mut Cx) {
         if id == ID_SEARCH {
             self.search.mouse_up();
+        } else if let Some(r) = self.run.as_mut().filter(|_| id == ID_RUN_FIELD) {
+            r.field.mouse_up();
         } else if id == scroll::bar_id(ID_PROC) {
             scroll::bar_up(&mut self.proc_sc);
         } else if id == scroll::bar_id(ID_TABLE) {
@@ -120,6 +130,9 @@ impl App for Tm {
     }
 
     fn wheel(&mut self, _id: Option<Id>, _dx: f32, dy: f32, _m: Mods, cx: &mut Cx) {
+        if self.run.is_some() {
+            return;
+        }
         let now = now_ms();
         let p = cx.pointer;
         match self.page {
@@ -141,6 +154,9 @@ impl App for Tm {
         const F: u32 = 0x46;
         const LEFT: u32 = 0x25;
         const RIGHT: u32 = 0x27;
+        if self.run.is_some() {
+            return self.run_key(vk, m, cx);
+        }
         let now = now_ms();
         if cx.focus == Some(ID_SEARCH) && self.page_has_search() {
             match field::key(&mut self.search, cx, vk, m, now) {
@@ -196,6 +212,9 @@ impl App for Tm {
     }
 
     fn text(&mut self, s: &str, cx: &mut Cx) {
+        if self.run.is_some() {
+            return self.run_text(s, cx);
+        }
         if cx.focus == Some(ID_SEARCH) && self.page_has_search() {
             field::text(&mut self.search, s, now_ms());
             self.on_search_edited();
@@ -261,6 +280,7 @@ impl App for Tm {
                     self.go_page(Page::Performance); // a second `taskmgr /performance` (the bar's processor and memory widgets)
                 }
             }
+            MSG_RUN => self.run_answers(cx),
             MSG_TRAY_CMD => {
                 let act = match wp {
                     1 => Act::ShowWindow,

@@ -2,9 +2,12 @@
 //! changing priorities and services and startup entries, the tray icon, the settings file. The window talks to a
 //! [`Machine`], so a render, a benchmark, a self-test and a test run it on a fake that touches nothing; only [`Real`] ever reads
 //! this computer or changes it.
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicU32, Ordering},
+};
 
-use crate::{boost, data::Data, net, startup, store, sys, tray::Tray};
+use crate::{boost, data::Data, net, run, run::RunEv, startup, store, sys, tray::Tray};
 
 /// A row of the tray icon's menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +36,8 @@ pub const MSG_START: u32 = 0x8000 + 1;
 pub const MSG_TRAY_SHOW: u32 = 0x8000 + 2;
 /// An item of the tray menu was chosen: `wp` is its `code`.
 pub const MSG_TRAY_CMD: u32 = 0x8000 + 3;
+/// A worker thread of "Run new task" has something for `Machine::run_events`.
+pub const MSG_RUN: u32 = 0x8000 + 4;
 
 pub trait Machine: Send + Sync {
     // ---- what this computer is doing
@@ -58,8 +63,12 @@ pub trait Machine: Send + Sync {
     fn startup_set(&self, it: &startup::Item, on: bool) -> Result<(), u32>;
     fn boost_start(&self, id: boost::Id, on: bool, donors: Vec<u32>) -> Result<(), String>;
     fn reveal(&self, path: &str);
-    /// The system's "Run" dialog.
-    fn run_dialog(&self);
+    /// "Run new task": what these lines open, how the start of one ended, the file picked with "Browse". Each is done on a thread of
+    /// its own and answered through [`Machine::run_events`], after [`MSG_RUN`].
+    fn run_look(&self, hwnd: isize, lines: Vec<String>);
+    fn run_start(&self, hwnd: isize, serial: u32, line: String, admin: bool);
+    fn run_browse(&self, hwnd: isize);
+    fn run_events(&self) -> Vec<RunEv>;
     /// Starts this program again with administrator rights (UAC); whether the user agreed.
     fn relaunch_admin(&self) -> bool;
     fn set_self_autostart(&self, on: bool) -> bool;
@@ -86,12 +95,29 @@ pub trait Machine: Send + Sync {
 #[derive(Default)]
 pub struct Real {
     tray: Mutex<Option<Tray>>,
+    run: Arc<Mutex<Vec<RunEv>>>,
+    /// One look at a time, and only the last one asked for: a letter typed while a slow disk answers makes the one before it stale.
+    looks: Arc<(Mutex<()>, AtomicU32)>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Real {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Runs `f` on a thread of its own and tells the window `hwnd` that its answers are there.
+    fn run_work(&self, hwnd: isize, f: impl FnOnce() -> Vec<RunEv> + Send + 'static) {
+        let out = self.run.clone();
+        std::thread::spawn(move || {
+            let evs = f();
+            lock(&out).extend(evs);
+            winrust_ui::window::post(hwnd, MSG_RUN, 0, 0);
+        });
     }
 }
 
@@ -148,8 +174,28 @@ impl Machine for Real {
     fn reveal(&self, path: &str) {
         winrust_common::reveal(path);
     }
-    fn run_dialog(&self) {
-        std::thread::spawn(run_dialog); // own thread: the dialog is modal
+    fn run_look(&self, hwnd: isize, lines: Vec<String>) {
+        let looks = self.looks.clone();
+        let mine = looks.1.fetch_add(1, Ordering::Relaxed) + 1;
+        self.run_work(hwnd, move || {
+            let _one = lock(&looks.0);
+            if looks.1.load(Ordering::Relaxed) != mine {
+                return Vec::new();
+            }
+            lines.into_iter().map(|l| (run::look(&l), l)).map(|(k, l)| RunEv::Look(l, k)).collect()
+        });
+    }
+    fn run_start(&self, hwnd: isize, serial: u32, line: String, admin: bool) {
+        self.run_work(hwnd, move || {
+            let how = run::start(&line, hwnd, admin);
+            vec![RunEv::Done(serial, line, how)]
+        });
+    }
+    fn run_browse(&self, hwnd: isize) {
+        self.run_work(hwnd, move || vec![RunEv::Browsed(run::browse(hwnd))]);
+    }
+    fn run_events(&self) -> Vec<RunEv> {
+        std::mem::take(&mut *lock(&self.run))
     }
     fn relaunch_admin(&self) -> bool {
         sys::relaunch_as_admin(crate::single::RELAUNCHED) // the new copy must not hand itself back to this one, about to close
@@ -215,15 +261,4 @@ impl Machine for Real {
         // dropping it takes the icon away
         self.tray.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     }
-}
-
-/// The Run box straight from shell32: the shell: link needs Explorer as the shell (after upstream #354).
-fn run_dialog() {
-    #[link(name = "shell32", kind = "raw-dylib")]
-    unsafe extern "system" {
-        #[link_ordinal(61)]
-        fn RunFileDlg(owner: *mut u8, icon: *mut u8, dir: *const u16, title: *const u16, prompt: *const u16, flags: u32);
-    }
-    use std::ptr::{null, null_mut};
-    unsafe { RunFileDlg(null_mut(), null_mut(), null(), null(), null(), 0) }
 }

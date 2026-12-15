@@ -31,12 +31,28 @@ pub struct Settings {
     /// The column widths the user dragged, by the page's number (as `view`), in logical px; 0 for the column that takes what is left.
     pub colw: BTreeMap<usize, Vec<f32>>,
     pub rules: Vec<Rule>,
+    /// The lines started with "Run new task", the last one first (see [`remember`]).
+    pub run: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, colw: BTreeMap::new(), rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, colw: BTreeMap::new(), rules: vec![], run: vec![] }
     }
+}
+
+/// How many lines of "Run new task" are kept.
+pub const RUN_MAX: usize = 8;
+
+/// `line` at the top of the list: no line twice (in any case), and at most [`RUN_MAX`].
+pub fn remember(list: &mut Vec<String>, line: &str) {
+    let (line, low) = (line.trim(), line.trim().to_lowercase());
+    if line.is_empty() {
+        return;
+    }
+    list.retain(|l| l.to_lowercase() != low);
+    list.insert(0, line.to_string());
+    list.truncate(RUN_MAX);
 }
 
 pub fn dir() -> PathBuf {
@@ -54,6 +70,9 @@ pub fn render(s: &Settings) -> String {
     }
     for r in &s.rules {
         t += &format!("rule={}|{}|{}|{}|{}\n", r.proc, r.cpu, r.secs, if r.act == RuleAct::Lower { "lower" } else { "notify" }, r.hits);
+    }
+    for l in &s.run {
+        t += &format!("run={l}\n");
     }
     t
 }
@@ -97,6 +116,7 @@ pub fn parse(text: &str) -> Settings {
                         });
                     }
             }
+            "run" if !v.trim().is_empty() && s.run.len() < RUN_MAX => s.run.push(v.trim().to_string()),
             _ => {}
         }
     }
@@ -159,6 +179,24 @@ mod tests {
         s.colw.insert(5, vec![200.0]);
         assert_eq!(parse(&render(&s)), s);
         assert!(parse("colw=0:120,wide\ncolw=x:1\ncolw=1:NaN\ncolw=7").colw.is_empty(), "a width line that is not numbers is not read");
+    }
+
+    #[test]
+    fn the_run_history_is_newest_first_without_doubles_and_comes_back_from_the_file() {
+        let mut s = Settings::default();
+        for i in 0..10 {
+            remember(&mut s.run, &format!("cmd /k set a={i}"));
+        }
+        assert_eq!((s.run.len(), s.run[0].as_str(), s.run[7].as_str()), (RUN_MAX, "cmd /k set a=9", "cmd /k set a=2"));
+        remember(&mut s.run, "  CMD /K set A=5 ");
+        remember(&mut s.run, " ");
+        assert_eq!((s.run.len(), s.run[0].as_str()), (RUN_MAX, "CMD /K set A=5"), "the same line in another case moved to the top");
+        assert_eq!(s.run.iter().filter(|l| l.eq_ignore_ascii_case("cmd /k set a=5")).count(), 1);
+        remember(&mut s.run, r#""C:\Program Files\x|y.exe" %TEMP% привет"#);
+        assert_eq!(parse(&render(&s)), s);
+        // a line of a later version, an empty one and too many
+        assert_eq!(parse("run=\nrunx=1\nrun=a=b\nfuture=3").run, vec!["a=b"]);
+        assert_eq!(parse(&"run=x\n".repeat(30)).run.len(), RUN_MAX);
     }
 
     #[test]

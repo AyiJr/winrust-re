@@ -66,7 +66,7 @@ pub fn program(target: &str) -> bool {
         }
         let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\cmd.exe");
         let line = if exe_like { format!("\"{target}\"") } else { format!("\"{}\" /c start \"\" \"{target}\"", cmd.display()) };
-        return as_session_user(&line) || (exe_like && Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok());
+        return as_session_user(&line).is_some() || (exe_like && Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok());
     }
     if exe_like && Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok() {
         return true;
@@ -77,6 +77,11 @@ pub fn program(target: &str) -> bool {
 /// [`as_session_user`] for the rest of the crate: a command line started with the session's normal token from an elevated caller
 /// (false when nothing was started, as when the caller is not elevated).
 pub fn start_as_session_user(cmdline: &str) -> bool {
+    as_session_user(cmdline).is_some()
+}
+
+/// The same, with the process to wait for and to ask for its exit code (the Task Manager's "Run new task"); None when nothing was started.
+pub fn session_process(cmdline: &str) -> Option<crate::proc::Started> {
     as_session_user(cmdline)
 }
 
@@ -89,8 +94,8 @@ fn elevated() -> bool {
 
 /// Starts `cmdline` with the token of this session's shell host (sihost.exe, always there and never elevated; Explorer when it is
 /// missing): the token a program started from the desktop gets. Needs an elevated caller (CreateProcessWithTokenW wants
-/// SeImpersonatePrivilege). False when nothing was started.
-fn as_session_user(cmdline: &str) -> bool {
+/// SeImpersonatePrivilege). None when nothing was started.
+fn as_session_user(cmdline: &str) -> Option<crate::proc::Started> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE},
         Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary},
@@ -108,7 +113,7 @@ fn as_session_user(cmdline: &str) -> bool {
         ProcessIdToSessionId(std::process::id(), &mut mine);
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap.is_null() || snap as isize == -1 {
-            return false;
+            return None;
         }
         let mut pe: PROCESSENTRY32W = std::mem::zeroed();
         pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
@@ -158,12 +163,11 @@ fn as_session_user(cmdline: &str) -> bool {
             let ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), flags, std::ptr::null(), dir.as_ptr(), &si, &mut pi) != 0;
             CloseHandle(prim);
             if ok {
-                CloseHandle(pi.hProcess);
                 CloseHandle(pi.hThread);
-                return true;
+                return Some(crate::proc::Started::own(pi.hProcess));
             }
         }
-        false
+        None
     }
 }
 

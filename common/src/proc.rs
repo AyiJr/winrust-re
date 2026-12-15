@@ -226,6 +226,20 @@ fn normal_parent() -> Option<u32> {
 pub struct Started(*mut c_void);
 
 impl Started {
+    /// Takes over the process handle `h`.
+    pub(crate) fn own(h: *mut c_void) -> Self {
+        Self(h)
+    }
+
+    /// The exit code of a process that has ended ([`Started::wait`]).
+    #[must_use]
+    pub fn exit_code(&self) -> u32 {
+        let mut code = u32::MAX;
+        // SAFETY: our own process handle, a plain out-parameter.
+        unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(self.0, &mut code) };
+        code
+    }
+
     #[must_use]
     pub fn pid(&self) -> u32 {
         // SAFETY: our own process handle.

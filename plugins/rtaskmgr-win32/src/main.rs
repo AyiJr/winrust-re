@@ -26,6 +26,7 @@ mod net;
 mod perf;
 mod perfview;
 mod res;
+mod run;
 mod single;
 mod slow;
 mod startup;
@@ -122,6 +123,10 @@ fn main() {
             eprintln!("{e}");
         }
         std::process::exit(i32::from(!errs.is_empty()));
+    }
+    // the copy an elevated Task Manager starts with normal rights to open what was typed in "Run new task"
+    if args.first().is_some_and(|a| a == run::OPEN) {
+        std::process::exit(run::open_main() as i32);
     }
     // a second call with administrator rights from start_real_taskmgr: only open the system's task manager
     if args.first().is_some_and(|a| a == "--real-taskmgr") {

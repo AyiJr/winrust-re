@@ -9,7 +9,7 @@ use winrust_ui::{
 
 use crate::{
     app::*,
-    backend::{MSG_TRAY_CMD, MSG_TRAY_SHOW},
+    backend::{MSG_RUN, MSG_TRAY_CMD, MSG_TRAY_SHOW},
     demo::{self, Fake},
     model::Page,
 };
@@ -348,8 +348,9 @@ fn the_settings_and_the_more_menu_reach_the_fake_not_the_registry() {
     let mut cx = Cx::default();
     tm.do_act(Act::Export, &mut cx);
     assert!(fake.changes().iter().any(|l| l.starts_with("export rtaskmgr-")), "the CSV goes to the fake's Desktop");
+    let n = fake.changes().len();
     tm.do_act(Act::RunTask, &mut cx);
-    assert!(fake.changes().iter().any(|l| l == "run dialog"));
+    assert!(tm.run.is_some() && fake.changes().len() == n, "Run new task is a dialog of our own: nothing is started yet");
 }
 
 #[test]
@@ -489,4 +490,148 @@ fn a_second_start_shows_the_window_and_one_for_the_startup_apps_opens_that_page(
     assert_eq!(tm.page, Page::Startup, "`taskmgr /0 /startup` from Settings");
     tm.message(MSG_TRAY_SHOW, crate::single::SHOW_PERFORMANCE, 0, &mut cx);
     assert_eq!(tm.page, Page::Performance, "`taskmgr /performance` from the bar's load widgets");
+}
+
+/// "Run new task" opened, `s` typed into its field, and the answers of the fake's workers heard.
+fn run_typed(s: &str) -> (Tm, Arc<Fake>) {
+    let (mut tm, fake) = window("processes");
+    let mut cx = Cx::default();
+    tm.do_act(Act::RunTask, &mut cx);
+    assert!(cx.reqs.iter().any(|r| matches!(r, Req::Focus(ID_RUN_FIELD))), "the caret is in the field at once");
+    tm.text(s, &mut in_field());
+    tm.message(MSG_RUN, 0, 0, &mut cx);
+    (tm, fake)
+}
+
+fn in_field() -> Cx {
+    Cx { focus: Some(ID_RUN_FIELD), ..Cx::default() }
+}
+
+fn run_key(tm: &mut Tm, vk: u32) -> Cx {
+    let mut cx = in_field();
+    assert!(tm.key(vk, Mods::default(), &mut cx), "key {vk:#x}");
+    let mut after = Cx::default();
+    tm.message(MSG_RUN, 0, 0, &mut after);
+    cx.reqs.extend(after.reqs);
+    cx
+}
+
+const ENTER: u32 = 0x0D;
+const ESC: u32 = 0x1B;
+const DOWN: u32 = 0x28;
+
+#[test]
+fn a_started_line_closes_the_dialog_and_goes_to_the_top_of_the_saved_history() {
+    let (mut tm, fake) = run_typed(" notepad.exe ");
+    tm.d.cfg.run = vec!["cmd".into(), "NOTEPAD.exe".into()];
+    assert_eq!(tm.run.as_ref().and_then(|r| r.look().cloned()), Some(crate::run::Look::App("Notepad".into())));
+    run_key(&mut tm, ENTER);
+    assert!(fake.changes().contains(&"run notepad.exe".to_string()), "{:?}", fake.changes());
+    assert!(tm.run.as_ref().is_some_and(|r| r.out), "it fades");
+    assert!(tm.toast.as_ref().is_some_and(|t| t.text.contains("notepad.exe")));
+    assert_eq!(tm.d.cfg.run, vec!["notepad.exe", "cmd"], "no line twice");
+    assert!(fake.changes().last().is_some_and(|l| l.starts_with("save settings")));
+    // while it fades nothing in it answers, and no key falls through to the page
+    let n = fake.changes().len();
+    run_key(&mut tm, ENTER);
+    click(&mut tm, ID_RUN_OK);
+    tm.text("x", &mut in_field());
+    assert_eq!(fake.changes().len(), n);
+}
+
+#[test]
+fn a_line_that_does_not_start_keeps_the_dialog_the_text_and_says_so_until_it_is_edited() {
+    let (mut tm, fake) = run_typed("notepd.exe");
+    run_key(&mut tm, ENTER);
+    let r = tm.run.as_ref().expect("the dialog");
+    assert!(!r.out && r.busy.is_none() && r.err.contains("notepd.exe"), "{}", r.err);
+    assert_eq!(r.field.text, "notepd.exe");
+    assert!(tm.d.cfg.run.is_empty() && tm.toast.is_none(), "what did not start is not remembered");
+    tm.text("x", &mut in_field());
+    assert!(tm.run.as_ref().is_some_and(|r| r.err.is_empty()));
+    // an empty line starts nothing
+    let (mut tm, fake2) = run_typed("  ");
+    run_key(&mut tm, ENTER);
+    click(&mut tm, ID_RUN_OK);
+    assert!(fake2.changes().is_empty());
+    assert_eq!(fake.changes(), vec!["run notepd.exe"]);
+}
+
+#[test]
+fn a_declined_administrator_prompt_closes_nothing_and_shows_no_error() {
+    let (mut tm, fake) = run_typed("regedit");
+    fake.deny.store(true, std::sync::atomic::Ordering::Relaxed);
+    click(&mut tm, ID_RUN_ADMIN);
+    run_key(&mut tm, ENTER);
+    assert_eq!(fake.changes(), vec!["run regedit (administrator)"]);
+    assert!(tm.run.as_ref().is_some_and(|r| !r.out && r.busy.is_none() && r.err.is_empty() && r.admin && r.field.text == "regedit"));
+    assert!(tm.toast.is_none() && tm.d.cfg.run.is_empty());
+}
+
+#[test]
+fn the_dialog_takes_one_start_at_a_time_and_a_late_failure_is_still_said() {
+    let (mut tm, fake) = run_typed("notepd.exe");
+    let mut cx = in_field();
+    tm.key(ENTER, Mods::default(), &mut cx); // the answer has not come yet
+    tm.key(ENTER, Mods::default(), &mut cx);
+    tm.text("x", &mut cx);
+    assert_eq!(fake.changes().len(), 1, "a second Enter waits for the first start");
+    assert_eq!(tm.run.as_ref().map(|r| r.field.text.as_str()), Some("notepd.exe"), "and the line it is about stays");
+    // closed and opened again meanwhile: the answer is not this dialog's
+    tm.key(ESC, Mods::default(), &mut cx);
+    tm.do_act(Act::RunTask, &mut cx);
+    tm.message(MSG_RUN, 0, 0, &mut cx);
+    assert!(tm.run.as_ref().is_some_and(|r| r.err.is_empty() && !r.out));
+    assert!(tm.toast.as_ref().is_some_and(|t| t.text.contains("notepd.exe")));
+}
+
+#[test]
+fn the_history_filters_is_walked_with_the_arrows_and_escape_closes_it_first() {
+    let (mut tm, fake) = run_typed("");
+    tm.d.cfg.run = ["notepad.exe", "cmd", "regedit", "calc", "control", "powershell"].map(String::from).to_vec();
+    run_key(&mut tm, DOWN);
+    let rows = |tm: &Tm| tm.run_rows(tm.run.as_ref().expect("the dialog"));
+    assert!(tm.run.as_ref().is_some_and(|r| r.hist));
+    assert_eq!(rows(&tm).len(), 5, "five at most");
+    tm.text("C", &mut in_field());
+    assert_eq!(rows(&tm), vec!["cmd", "calc", "control"]);
+    run_key(&mut tm, DOWN);
+    run_key(&mut tm, DOWN);
+    run_key(&mut tm, ENTER);
+    assert!(fake.changes().is_empty(), "Enter on a row only picks it");
+    assert!(tm.run.as_ref().is_some_and(|r| r.field.text == "calc" && !r.hist));
+    click(&mut tm, ID_RUN_HIST);
+    run_key(&mut tm, ESC);
+    assert!(tm.run.as_ref().is_some_and(|r| !r.hist && !r.out), "Escape closes the history");
+    run_key(&mut tm, ESC);
+    assert!(tm.run.as_ref().is_some_and(|r| r.out), "then the dialog");
+}
+
+#[test]
+fn tab_stays_in_the_dialog_and_browse_fills_the_field() {
+    let (mut tm, fake) = run_typed("");
+    let tab = |tm: &mut Tm, from: i32, shift: bool| {
+        let mut cx = Cx { focus: Some(from), ..Cx::default() };
+        assert!(tm.key(0x09, Mods { ctrl: false, shift }, &mut cx));
+        cx.reqs.iter().find_map(|r| if let Req::Focus(id) = r { Some(*id) } else { None }).expect("a focus")
+    };
+    let mut at = ID_RUN_FIELD;
+    for want in [ID_RUN_HIST, ID_RUN_ADMIN, ID_RUN_BROWSE, ID_RUN_CANCEL, ID_RUN_OK, ID_RUN_CLOSE, ID_RUN_FIELD] {
+        at = tab(&mut tm, at, false);
+        assert_eq!(at, want);
+    }
+    assert_eq!(tab(&mut tm, ID_RUN_FIELD, true), ID_RUN_CLOSE);
+    assert_eq!(tab(&mut tm, ID_SEARCH, false), ID_RUN_FIELD, "from the page behind it: into the field");
+    // Enter on a button is the window's to press, and keys of the page do nothing
+    let mut cx = Cx { focus: Some(ID_RUN_CANCEL), ..Cx::default() };
+    assert!(!tm.key(ENTER, Mods::default(), &mut cx) && !tm.key(0x2E, Mods::default(), &mut cx));
+    click(&mut tm, ID_RUN_BROWSE);
+    let mut cx = Cx::default();
+    tm.message(MSG_RUN, 0, 0, &mut cx);
+    tm.message(MSG_RUN, 0, 0, &mut cx); // what the picked file is
+    let r = tm.run.as_ref().expect("the dialog");
+    assert_eq!((r.field.text.as_str(), r.busy), (r"C:\Program Files\WinRust\winrust-disk.exe", None));
+    assert!(r.look().is_some() && fake.changes().is_empty(), "a picked file is not started yet");
+    click(&mut tm, ID_RUN); // beside the dialog
+    assert!(tm.run.as_ref().is_some_and(|r| r.out));
 }

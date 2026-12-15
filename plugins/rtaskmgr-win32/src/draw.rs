@@ -24,6 +24,7 @@ use winrust_ui::{
 pub mod slowpage;
 mod perfpage;
 mod procpage;
+mod runpage;
 mod setpage;
 mod speedpage;
 mod tablepage;
@@ -224,6 +225,7 @@ impl Tm {
         if self.demo.as_ref().is_some_and(|d| d.hook != crate::demo::Hook::None) {
             f.item(ID_DEMO, Rect::new(0.0, 0.0, 1.0, 1.0));
         }
+        self.draw_run(c, f, w, h);
         self.draw_toast(c, f, w, h);
     }
 
