@@ -12,7 +12,8 @@
 //! more is high load), `graph` draws them as bars, `hover=cpu|ram` lights one. `second tray2=<n>` is a lighter bar with `n` (0..4)
 //! of the other monitors' tray icons and its arrow, `blink=<i>` has icon `i` (0..) blinking and `t=<ms>` says how far into its
 //! second the flicker is (`open=tray` lights the arrow). `nocombine` gives every window a button of its own (the setting "never
-//! combine"): the demo's two windows of the file manager and three of Edge stand side by side.
+//! combine"): the demo's two windows of the file manager and three of Edge stand side by side. `ime=native|alpha` is the language
+//! button of a Chinese layout whose input method types hanzi or plain letters.
 use super::*;
 use ui::bar::Net;
 use ui::quick_popup as qp;
@@ -183,6 +184,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     let (mut cpu, mut ram, mut graph) = (None::<u8>, None::<u8>, false); // the load capsule's segments
     let (mut tray2, mut blink, mut t_blink) = (None::<usize>, None::<usize>, 0u64); // a lighter bar's tray icons
     let mut nocombine = false; // `nocombine`: every window has a button of its own
+    let mut ime = 0u8; // `ime=native|alpha`: the language button of a Chinese layout whose input method is in that mode
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
@@ -213,6 +215,7 @@ pub(crate) unsafe fn render(args: &[String]) {
             Some(("ram", v)) => ram = v.parse().ok(),
             Some(("tray2", v)) => tray2 = v.parse().ok(),
             Some(("blink", v)) => blink = v.parse().ok(),
+            Some(("ime", v)) => ime = if v == "native" { 1 } else { 2 },
             Some(("t", v)) => t_blink = v.parse().unwrap_or(0),
             Some(("drag", v)) => {
                 let n: Vec<f32> = v.split(',').filter_map(|n| n.parse().ok()).collect();
@@ -280,7 +283,7 @@ pub(crate) unsafe fn render(args: &[String]) {
         battery: battery.then_some((98, false)),
         vol: (72, false),
         net: Net::Wifi(85),
-        lang: "RUS".into(),
+        lang: if ime == 0 { "RUS".into() } else { lang_label(0x0804_0804, ime, String::new) },
         time: "03:57".into(),
         date: "11/26/2026".into(),
         unread,

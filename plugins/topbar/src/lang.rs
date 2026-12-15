@@ -175,12 +175,101 @@ pub(crate) unsafe fn set_lang(bar: HWND, next: HKL) {
 }
 
 pub(crate) unsafe fn lang_name() -> String {
-    let tid = GetWindowThreadProcessId(app_window(), null_mut());
-    let id = GetKeyboardLayout(tid) as usize as u32 & 0xffff;
-    let mut b = [0u16; 16];
-    let n = GetLocaleInfoW(id, 3, b.as_mut_ptr(), 16).max(1) as usize - 1; // LOCALE_SABBREVLANGNAME
-    let s = String::from_utf16_lossy(&b[..n]).to_uppercase();
-    if s == "ENU" { "ENG".into() } else { s }
+    let w = app_window();
+    let hkl = GetKeyboardLayout(GetWindowThreadProcessId(w, null_mut())) as usize;
+    if chinese(hkl) {
+        ime_watch(w);
+    }
+    lang_label(hkl, IME_MODE.load(Relaxed), || {
+        let mut b = [0u16; 16];
+        let n = GetLocaleInfoW(hkl as u32 & 0xffff, 3, b.as_mut_ptr(), 16).max(1) as usize - 1; // LOCALE_SABBREVLANGNAME
+        let s = String::from_utf16_lossy(&b[..n]).to_uppercase();
+        if s == "ENU" { "ENG".into() } else { s }
+    })
+}
+
+// ---- the mode of a Chinese input method (after upstream #366) ----
+
+#[link(name = "imm32")]
+unsafe extern "system" {
+    fn ImmGetDefaultIMEWnd(h: HWND) -> HWND;
+}
+
+const IMC_GETCONVERSIONMODE: usize = 1;
+const IMC_GETOPENSTATUS: usize = 5;
+
+/// What the worker learned last: 0 nothing, 1 native conversion, 2 closed or alphanumeric.
+static IME_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The app window whose input method is asked.
+static IME_TARGET: AtomicIsize = AtomicIsize::new(0);
+/// The worker lives.
+static IME_POLL: AtomicBool = AtomicBool::new(false);
+
+/// The layout's language is Chinese (PRIMARYLANGID is LANG_CHINESE): its input method types hanzi or plain letters, and Shift
+/// goes from one to the other with the layout unchanged.
+fn chinese(hkl: usize) -> bool {
+    hkl & 0x3ff == 0x04
+}
+
+/// The mode an input method answers with (1 native, 2 closed or alphanumeric); `query` asks it one `IMC_` question and has
+/// `None` when no answer came in time.
+fn ime_mode(query: impl Fn(usize) -> Option<usize>) -> Option<u8> {
+    if query(IMC_GETOPENSTATUS)? == 0 {
+        return Some(2);
+    }
+    Some(if query(IMC_GETCONVERSIONMODE)? & 1 != 0 { 1 } else { 2 }) // IME_CMODE_NATIVE
+}
+
+/// What the language button says: for a Chinese layout whose input method has told its mode, the mode; else the language's
+/// short code (`short`), as before.
+pub(crate) fn lang_label(hkl: usize, mode: u8, short: impl FnOnce() -> String) -> String {
+    match (chinese(hkl), mode) {
+        (true, 1) => "中".into(),
+        (true, 2) => "英".into(),
+        _ => short(),
+    }
+}
+
+/// Starts the worker that asks the input method of `w`'s thread for its mode every 80 ms and tells the bar when it changed. The questions are messages to another process, which may hang: they are never sent from the bar's thread. The
+/// worker ends by itself as soon as the layout it watches is not Chinese, so no other layout is ever polled.
+unsafe fn ime_watch(w: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SendMessageTimeoutW, WM_IME_CONTROL};
+    IME_TARGET.store(w as isize, Relaxed);
+    if IME_POLL.swap(true, Relaxed) {
+        return;
+    }
+    let bar = BAR.load(Relaxed);
+    thread::spawn(move || unsafe {
+        let mut asked = 0;
+        loop {
+            let w = IME_TARGET.load(Relaxed);
+            let tid = GetWindowThreadProcessId(w as HWND, null_mut());
+            let on = tid != 0 && chinese(GetKeyboardLayout(tid) as usize);
+            let told = if on {
+                let ime = ImmGetDefaultIMEWnd(w as HWND);
+                (!ime.is_null()).then_some(ime).and_then(|ime| {
+                    ime_mode(|q| {
+                        let mut r = 0usize;
+                        (SendMessageTimeoutW(ime, WM_IME_CONTROL, q, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 50, &mut r) != 0).then_some(r)
+                    })
+                })
+            } else {
+                Some(0)
+            };
+            // an input method that did not answer this time keeps what it said last; the silence of another window says nothing
+            let mode = told.unwrap_or(if w == asked { IME_MODE.load(Relaxed) } else { 0 });
+            asked = w;
+            if IME_MODE.swap(mode, Relaxed) != mode {
+                PostMessageW(bar as HWND, IME_MODE_CHANGED, 0, 0);
+            }
+            if !on {
+                // the bar starts another worker the next time it meets a Chinese layout (at its 1 s look at the latest)
+                IME_POLL.store(false, Relaxed);
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(80));
+        }
+    });
 }
 
 thread_local! {
@@ -197,6 +286,28 @@ mod tests {
         assert_eq!(klid(0x0409_0409).as_deref(), Some("00000409"));
         assert_eq!(klid(0x0002_0409).as_deref(), Some("00020409")); // United States-International
         assert_eq!(klid(0xf0a8_0419), None); // looked up by its Layout Id
+    }
+
+    #[test]
+    fn a_chinese_layout_shows_the_mode_of_its_input_method() {
+        let mode = |open: usize, conversion: Option<usize>| {
+            ime_mode(|q| match q {
+                IMC_GETOPENSTATUS => Some(open),
+                IMC_GETCONVERSIONMODE => conversion,
+                _ => unreachable!(),
+            })
+        };
+        assert_eq!(mode(1, Some(0x401)), Some(1)); // open, native conversion
+        assert_eq!(mode(1, Some(0x400)), Some(2)); // open, alphanumeric (Shift was pressed)
+        assert_eq!(mode(0, None), Some(2)); // closed: the conversion mode is not even asked
+        assert_eq!(mode(1, None), None); // no answer in time
+        let label = |hkl, mode| lang_label(hkl, mode, || "CODE".into());
+        assert_eq!(label(0x0804_0804, 1), "中"); // Chinese (Simplified, China)
+        assert_eq!(label(0x0404_0404, 2), "英"); // Chinese (Traditional, Taiwan)
+        assert_eq!(label(0x0804_0804, 0), "CODE"); // the input method has said nothing yet
+        // any other layout is as before, whatever a Chinese one left behind
+        assert_eq!(label(0x0419_0419, 1), "CODE");
+        assert_eq!(label(0x0411_0411, 2), "CODE"); // Japanese has an IME too: not this feature
     }
 
     #[test]

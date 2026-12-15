@@ -308,6 +308,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             search_toggle();
         }
         NEXT_LANG => next_lang(hwnd, wp == 1),
+        IME_MODE_CHANGED => repaint_if_changed(hwnd, false), // the language button of every bar says the new mode
         snapshots::SNAPSHOT => snapshots::take_done(),
         notify::APP_NAME => notify::names_done(),
         ALT_UP if wp == 2 => alt_close(),
