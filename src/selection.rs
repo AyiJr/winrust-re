@@ -41,6 +41,21 @@ pub(crate) fn express_pick(name: &str, bulk: bool, installed: bool) -> bool {
     installed || (bulk && selected_by_default(name, false))
 }
 
+/// The modules whose install step (src/install/) takes nothing over from Windows: no part of the shell, no hot key, no default program,
+/// no service. Each copies its files into Program Files and adds a Start menu shortcut; the two viewers also add themselves to "Open
+/// with", which leaves the default the user's. The others: rust-search disables the WSearch service and blocks SearchHost.exe,
+/// rtaskmgr-win32 is started in place of taskmgr.exe, topbar hides the taskbar and takes the desktop's hot keys, rust-explorer becomes
+/// the shell and changes services, debloat disables services and sets policies, purge removes apps for good.
+pub(crate) fn replaces_nothing(name: &str) -> bool {
+    matches!(name, "winrust-disk" | "photoview" | "videoview" | "rust-settings" | "rs-term" | EXPLORER_APP)
+}
+
+/// The "Safe set" choice of the window: exactly the modules that replace nothing, and everything already installed stays (the choice
+/// never removes anything).
+pub(crate) fn safe_pick(name: &str, installed: bool) -> bool {
+    installed || replaces_nothing(name)
+}
+
 /// What the window's button does with the switches: (to remove, to install). A switch says "I want this installed", so
 /// only the difference is touched. `rows` is in install order; removal runs backwards (rust-explorer before topbar).
 pub(crate) fn plan(rows: &[usize], installed: impl Fn(usize) -> bool, wanted: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<usize>) {

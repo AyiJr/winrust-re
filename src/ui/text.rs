@@ -80,6 +80,14 @@ strings! {
     g_sys: ["System", "Система", "システム", "Sistema", "系统"],
     all: ["All", "Все", "すべて", "Todos", "全选"],
     none: ["None", "Снять", "解除", "Nenhum", "清除"],
+    safe: ["Safe set", "Безопасный набор", "安全なセット", "Conjunto seguro", "安全组合"],
+    safe_tip: [
+        "Only tools that replace nothing in Windows",
+        "Только то, что ничего не заменяет в Windows",
+        "Windows の何も置き換えないツールだけ",
+        "Só as ferramentas que não substituem nada no Windows",
+        "只选不取代 Windows 任何部分的工具"
+    ],
     size: ["Size", "Размер", "サイズ", "Tamanho", "大小"],
     ram: ["Memory at idle", "Память в простое", "待機時のメモリ", "Memória em repouso", "空闲内存"],
     key: ["Shortcut", "Клавиши", "ショートカット", "Atalho", "快捷键"],

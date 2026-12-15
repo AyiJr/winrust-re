@@ -169,11 +169,22 @@ impl Model {
         ROWS[r].solo() && self.row_of(RUST_EXPLORER).is_some_and(|full| self.sel[full])
     }
 
-    /// The only thing switched on is the file manager alone: nothing of Windows changes.
+    /// Something is switched on and none of it replaces a part of Windows (the file manager alone, the "Safe set"): nothing of
+    /// Windows changes.
     #[must_use]
-    pub fn only_solo(&self) -> bool {
-        let mut on = (0..ROWS.len()).filter(|&r| self.own[r].is_some() && self.sel[r]);
-        on.next().is_some_and(|r| ROWS[r].solo()) && on.next().is_none()
+    pub fn replaces_nothing(&self) -> bool {
+        let mut on = (0..ROWS.len()).filter(|&r| self.sel[r]).filter_map(|r| self.own[r]).peekable();
+        on.peek().is_some() && on.all(|m| selection::replaces_nothing(self.mods[m].name))
+    }
+
+    /// "Safe set": the modules that replace nothing in Windows are switched on and every other one that is not installed is switched
+    /// off. An installed module stays on whatever it is: this choice removes nothing.
+    pub fn safe_set(&mut self) {
+        for r in 0..ROWS.len() {
+            if let Some(m) = self.own[r] {
+                self.sel[r] = selection::safe_pick(self.mods[m].name, self.mods[m].installed);
+            }
+        }
     }
 
     /// The row's plugin (or its carrier's) is installed now.
@@ -377,6 +388,25 @@ mod tests {
     }
 
     #[test]
+    fn the_safe_set_is_exactly_what_replaces_nothing_and_never_turns_an_installed_module_off() {
+        let on = |m: &Model| (0..ROWS.len()).filter(|&r| m.sel[r]).map(|r| ROWS[r].id).collect::<Vec<_>>();
+        // a fresh machine: the recommended set had the bar, the search and the task manager on
+        let mut m = Model::new(mods(&[]));
+        m.safe_set();
+        assert_eq!(on(&m), ["exapp", "term", "settings", "photo", "video", "disk"]);
+        let (rm, add) = m.diff();
+        assert!(rm.is_empty() && add.len() == 6 && !m.needs_confirm(&rm, &add) && m.replaces_nothing(), "nothing of Windows changes");
+        // a machine with the bar, the search, a debloat and the photo viewer, the search switched off by hand: they all stay on
+        let mut m = Model::new(mods(&["topbar", "rust-search", "debloat", "photoview"]));
+        m.toggle(row("search"));
+        m.safe_set();
+        assert_eq!(on(&m), ["topbar", "exapp", "search", "term", "settings", "photo", "video", "disk", "debloat"]);
+        let (rm, add) = m.diff();
+        assert!(rm.is_empty(), "the choice removes nothing");
+        assert!(add.iter().map(|s| ROWS[s.row].id).eq(["disk", "video", "settings", "term", "exapp"]), "and installs only what replaces nothing");
+    }
+
+    #[test]
     fn the_file_manager_alone_is_its_own_choice_and_is_in_the_full_one() {
         let mut m = Model::new(mods(&[]));
         let (app, full) = (row("exapp"), row("explorer"));
@@ -386,13 +416,13 @@ mod tests {
         m.toggle_group(0);
         assert!(!m.sel[app]);
         m.sel.iter_mut().for_each(|s| *s = false);
-        assert!(m.toggle(app) && m.on(app) && m.only_solo());
+        assert!(m.toggle(app) && m.on(app) && m.replaces_nothing());
         let (rm, add) = m.diff();
         assert!(rm.is_empty() && add.iter().map(|s| ROWS[s.row].id).eq(["exapp"]));
         assert!(!m.needs_confirm(&rm, &add), "nothing of Windows changes");
         // the full file manager has it in it: the row has no switch and nothing is installed for it
         m.toggle(full);
-        assert!(m.included(app) && !m.on(app) && !m.toggle(app) && !m.only_solo());
+        assert!(m.included(app) && !m.on(app) && !m.toggle(app) && !m.replaces_nothing());
         assert!(m.diff().1.iter().all(|s| s.row != app));
         assert_eq!(m.selected().0, 2, "the bar and the file manager");
         // a copy that is installed is left alone beside the full one, and updated with the rest

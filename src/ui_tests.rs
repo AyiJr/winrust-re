@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fake::Fake;
-use ui::app::{ID_BACK, ID_CANCEL, ID_INSTALL, ID_LANG, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SIGN_OUT, ID_UPDATE, Installer, MSG_JOB, Phase};
+use ui::app::{ID_BACK, ID_CANCEL, ID_INSTALL, ID_LANG, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SAFE, ID_SIGN_OUT, ID_UPDATE, Installer, MSG_JOB, Phase};
 use ui::catalog::index_of;
 use winrust_common::Lang;
 use winrust_ui::core::{App, Core, Nc};
@@ -76,6 +76,17 @@ fn the_safe_set_installs_without_a_question_in_the_order_of_the_table() {
     let fin = a.fin.as_ref().unwrap();
     assert!(fin.ok() && fin.added == 8 && fin.removed == 0 && fin.chips.len() == 8);
     assert!(a.model.installed(index_of("topbar").unwrap()), "what is installed is read again");
+}
+
+#[test]
+fn the_safe_set_button_leaves_only_what_replaces_nothing_to_install() {
+    let be = Arc::new(Fake::new());
+    let mut a = app(&be);
+    click(&mut a, ID_SAFE);
+    let cx = click(&mut a, ID_INSTALL);
+    assert!(dialogs(&cx).is_empty(), "nothing of Windows changes: no question");
+    settle(&mut a);
+    assert_eq!(asked(&be), ["install winrust-disk", "install photoview", "install videoview", "install rust-settings", "install rs-term", "install rust-explorer-app"]);
 }
 
 #[test]
