@@ -72,9 +72,8 @@ fn now() -> u64 {
 }
 
 /// The next reminder, as (when, what): "Today, 15:30", "Call mom". Shown by the open clock of a PC without a battery.
-/// The calendar's reminders are to be connected here.
 fn next_reminder() -> Option<(String, String)> {
-    None
+    crate::reminders::next_today().map(|(time, text)| (tf!("Сегодня, {}", "Today, {}", ja: "今日 {}", pt: "Hoje, {}", zh: "今天 {}", time), text))
 }
 
 unsafe fn facts() -> Facts {

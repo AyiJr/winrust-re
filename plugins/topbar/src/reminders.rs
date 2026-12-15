@@ -318,7 +318,6 @@ pub(crate) fn next_due() -> Option<i64> {
 
 /// The next reminder still to come today, for the Dynamic Island: its time («15:30») and its text. The bar is painted again
 /// whenever the answer may have changed (one added, changed, deleted, answered, or rung).
-#[allow(dead_code)] // the island is made on another branch
 pub(crate) fn next_today() -> Option<(String, String)> {
     with(|b| b.next_on_day(live::now(), live::tz()).map(|(min, text)| (hhmm(min), text.to_string())))
 }
