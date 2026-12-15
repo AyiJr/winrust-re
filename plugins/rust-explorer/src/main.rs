@@ -54,8 +54,16 @@ fn desk() -> bool { DESKTOP.load(Relaxed) }
 
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other
 /// apps pass for "show in folder"), a plain folder, or a plain file path (its folder, file selected).
-fn start_target() -> (PathBuf, Option<String>) {
-    let mut a = env::args().skip(1);
+fn start_target() -> (PathBuf, Option<String>) { launch_target(env::args().skip(1).collect()) }
+
+/// `start_target` of the given arguments: the addresses of This PC open its page, the rest is a folder or a file.
+fn launch_target(args: Vec<String>) -> (PathBuf, Option<String>) {
+    if namespace_of(args.iter().cloned()).is_some_and(|t| fm::model::is_pc_address(&t)) { return (fm::model::pc_dir(), None); }
+    parse_start_target(args.into_iter())
+}
+
+fn parse_start_target(args: impl Iterator<Item = String>) -> (PathBuf, Option<String>) {
+    let mut a = args;
     let mut p = a.next().unwrap_or_default();
     if p.to_lowercase().starts_with("/select,") || p.to_lowercase().starts_with("--select") {
         p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
@@ -79,14 +87,18 @@ fn wstr(p: *const u16) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
 }
 
-/// Control Panel, Recycle Bin, "This PC" arrive as shell addresses (`::{GUID}`, `shell:...`), not folders: not ours to show (#85, #80, #70).
-fn namespace_target() -> Option<String> {
-    env::args().skip(1).find_map(|a| {
+/// Control Panel and the like arrive as shell addresses (`::{GUID}`, `shell:...`), not folders: not ours to show (#85, #80, #70).
+/// This PC and the Recycle Bin are the exceptions, they are places of our window.
+fn namespace_of(mut args: impl Iterator<Item = String>) -> Option<String> {
+    args.find_map(|a| {
         let t = a.trim_matches('"').rsplit(',').next().unwrap_or("").to_string(); // `/e,::{...}`
         let l = t.to_lowercase();
         (l.starts_with("::{") || l.starts_with("shell:")).then_some(t)
     })
 }
+
+/// The shell address among the arguments that is not ours to show (the bin is told apart by the caller).
+fn foreign_namespace(args: &[String]) -> Option<String> { namespace_of(args.iter().cloned()).filter(|t| !fm::model::is_pc_address(t)) }
 
 /// The Recycle Bin on the command line: `--bin`, or its own address (`::{645FF040-...}`, `shell:RecycleBinFolder`, `/e,::{...}`) from
 /// Start, a shortcut or another program.
@@ -116,7 +128,7 @@ fn main() {
         winrust_ui::window::quit(code as u32);
     }
     let bin = bin_wanted();
-    if let Some(t) = namespace_target().filter(|_| !bin) {
+    if let Some(t) = foreign_namespace(&args).filter(|_| !bin) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
         // Only the "open" verb of folders is ours: control.exe and explorer.exe <address> both come back here through it
         // (an endless control.exe <-> rust-explorer loop, flickering cursor). The "explore" verb still has Explorer's own
@@ -161,5 +173,25 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> { a.iter().map(ToString::to_string).collect() }
+
+    #[test]
+    fn the_addresses_of_this_pc_open_our_page_and_every_other_shell_address_still_goes_to_explorer() {
+        for a in [&["shell:MyComputerFolder"][..], &["SHELL:mycomputerfolder"], &["/e,::{20d04fe0-3aea-1069-a2d8-08002b30309d}"], &["\"shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\""], &["/n,", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"]] {
+            assert_eq!(launch_target(args(a)), (fm::model::pc_dir(), None), "{a:?}");
+            assert_eq!(foreign_namespace(&args(a)), None, "{a:?}: not handed on, or Explorer would open it");
+        }
+        // the loop guard and control.exe's protection work on what is left
+        for a in ["shell:ControlPanelFolder", "::{26EE0668-A00A-44D7-9371-BEB064C98683}", "shell:MyComputerFolder\\", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}x"] {
+            assert_eq!(foreign_namespace(&args(&[a])).as_deref(), Some(a), "{a}");
+        }
+        assert_eq!(foreign_namespace(&args(&[r"C:\Users"])), None);
     }
 }
