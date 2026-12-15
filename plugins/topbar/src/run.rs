@@ -51,6 +51,12 @@ fn ctrl_alt_key(vk: u32, ctrl: bool, left_alt: bool, shift: bool, win: bool) -> 
     }
 }
 
+/// Win+I is ours (Settings) while Explorer is not the shell: without it Windows half-opens its Settings, a black window that eats the
+/// clicks (after upstream #464). Only the plain chord: Win alone with I, no Ctrl, Alt or Shift.
+fn win_i_ours(explorer_up: bool, vk: u32, win: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
+    !explorer_up && vk == b'I' as u32 && win && !ctrl && !alt && !shift
+}
+
 /// Win+Ctrl+D or F4 was taken: its key repeat must not make or delete more desktops.
 static DESK_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -201,6 +207,16 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
+            // Win+I: Settings, ours while Explorer is not the shell (see `win_i_ours`)
+            if win_i_ours(EXPLORER_UP.load(Relaxed), k.vkCode, held(VK_LWIN) || held(VK_RWIN), held(VK_CONTROL), held(VK_MENU), held(VK_SHIFT)) {
+                if down0 {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); // the hook must not wait for it
+                }
+                return 1;
+            }
             // Win+V: clipboard history is Explorer's; without it, ours (#171)
             if !EXPLORER_UP.load(Relaxed) && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
@@ -312,6 +328,14 @@ mod tests {
         assert_eq!(ctrl_alt_key(0x52, true, true, false, false), None, "only these two keys");
     }
 
+    #[test]
+    fn win_i_is_taken_only_without_explorer_and_only_as_the_plain_chord() {
+        assert!(win_i_ours(false, 0x49, true, false, false, false));
+        assert!(!win_i_ours(true, 0x49, true, false, false, false), "Explorer is the shell: its own Win+I");
+        assert!(!win_i_ours(false, 0x49, false, false, false, false), "I without Win");
+        assert!(!win_i_ours(false, 0x49, true, true, false, false) && !win_i_ours(false, 0x49, true, false, true, false) && !win_i_ours(false, 0x49, true, false, false, true));
+        assert!(!win_i_ours(false, 0x4F, true, false, false, false), "another key");
+    }
     #[test]
     fn the_desktop_keys() {
         assert_eq!(desk_key(0x25, false), Some(desks_win::KEY_LEFT));
