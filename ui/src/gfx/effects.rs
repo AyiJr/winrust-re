@@ -68,12 +68,26 @@ impl Canvas<'_> {
             }
             return;
         }
-        let key = [r.w.to_bits(), r.h.to_bits(), radius.to_bits(), sigma.to_bits(), c.a.to_bits(), (c.r + c.g * 2.0 + c.b * 4.0).to_bits()];
+        self.shadow_of_size(r, (r.w, r.h, radius), dy, blur, c, 1.0);
+    }
+
+    /// The shadow a box of the size and radius `like` has, stretched under `r`, at `opacity`. A small box whose size moves is given
+    /// the sizes it moves between and so keeps to their two shadows, instead of a new bitmap and a new blur each frame.
+    pub fn shadow_of_size(&mut self, r: Rect, like: (f32, f32, f32), dy: f32, blur: f32, c: Rgba, opacity: f32) {
+        let c = c.themed();
+        let (w, h, radius) = like;
+        if c.a <= 0.0 || opacity <= 0.0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let sigma = blur / 2.0;
+        let pad = (sigma * 3.0).ceil();
+        let dst = Rect::new(r.x - pad, r.y - pad + dy, r.w + 2.0 * pad, r.h + 2.0 * pad);
+        let key = [w.to_bits(), h.to_bits(), radius.to_bits(), sigma.to_bits(), c.a.to_bits(), (c.r + c.g * 2.0 + c.b * 4.0).to_bits()];
         let cached = self.dev().shadows.get(&key).cloned();
         let bmp = match cached {
             Some((b, _)) => b,
             None => {
-                let Some(b) = self.shadow_bitmap(r.w, r.h, radius, sigma, pad, c) else { return };
+                let Some(b) = self.shadow_bitmap(w, h, radius, sigma, pad, c) else { return };
                 let dev = self.dev();
                 if dev.shadows.len() > 8 {
                     dev.shadows.clear(); // sizes animate; keep only recent ones
@@ -85,7 +99,7 @@ impl Canvas<'_> {
         let ctx = self.dev().cur.clone();
         // SAFETY: drawing inside BeginDraw/EndDraw.
         unsafe {
-            ctx.DrawBitmap(&bmp, Some(&dst.d2d()), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            ctx.DrawBitmap(&bmp, Some(&dst.d2d()), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
         }
     }
 
@@ -282,10 +296,20 @@ impl Canvas<'_> {
     /// DIPs: CSS `mask-image: linear-gradient(to bottom, transparent, #000 <top>, #000 calc(100% - <bottom>), transparent)` on
     /// a scrolling list, which says there is more beyond the edge without a hard cut. With neither it is a plain clip.
     pub fn faded_edges(&mut self, r: Rect, top: f32, bottom: f32, f: impl FnOnce(&mut Self)) {
-        if (top <= 0.0 && bottom <= 0.0) || r.h <= 0.0 {
+        self.faded_along(r, true, top, bottom, f);
+    }
+
+    /// [`Canvas::faded_edges`] sideways: fading out towards the left and right edge (a line of text too long for its box).
+    pub fn faded_sides(&mut self, r: Rect, left: f32, right: f32, f: impl FnOnce(&mut Self)) {
+        self.faded_along(r, false, left, right, f);
+    }
+
+    fn faded_along(&mut self, r: Rect, down: bool, top: f32, bottom: f32, f: impl FnOnce(&mut Self)) {
+        let len = if down { r.h } else { r.w };
+        if (top <= 0.0 && bottom <= 0.0) || len <= 0.0 {
             return self.clipped(r, f);
         }
-        let (a, b) = ((top / r.h).clamp(0.0, 0.5), 1.0 - (bottom / r.h).clamp(0.0, 0.5));
+        let (a, b) = ((top / len).clamp(0.0, 0.5), 1.0 - (bottom / len).clamp(0.0, 0.5));
         let ink = |alpha: f32| Rgba::new(0.0, 0.0, 0.0, alpha).d2d();
         let stops = [
             D2D1_GRADIENT_STOP { position: 0.0, color: ink(if top > 0.0 { 0.0 } else { 1.0 }) },
@@ -294,7 +318,7 @@ impl Canvas<'_> {
             D2D1_GRADIENT_STOP { position: 1.0, color: ink(if bottom > 0.0 { 0.0 } else { 1.0 }) },
         ];
         let (rt, ctx) = (self.rt(), self.dev().cur.clone());
-        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: Vector2 { X: r.x, Y: r.y + r.h } };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: if down { Vector2 { X: r.x, Y: r.y + r.h } } else { Vector2 { X: r.x + r.w, Y: r.y } } };
         // SAFETY: plain brush creation on the target.
         let brush = unsafe { self.stops(&stops).and_then(|coll| rt.CreateLinearGradientBrush(&props, None, &coll).ok()).and_then(|b| b.cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>().ok()) };
         let Some(brush) = brush else { return self.clipped(r, f) };
