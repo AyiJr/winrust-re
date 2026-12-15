@@ -3,11 +3,9 @@
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows_sys::Win32::System::Diagnostics::Debug::{DebugActiveProcessStop, DebugSetProcessKillOnExit};
 use windows_sys::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
-use windows_sys::Win32::System::Threading::{CreateProcessW, DEBUG_ONLY_THIS_PROCESS, PROCESS_INFORMATION, STARTUPINFOW};
 use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, IsUserAnAdmin, SHGetKnownFolderPath, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SendMessageW, SetForegroundWindow, ShowWindow, WM_COPYDATA};
 use winrust_common::{from_wide, wide};
@@ -36,32 +34,14 @@ pub fn relaunch_as_admin(log: &LogId) -> bool {
     unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide(&args).as_ptr(), null(), 1) as usize > 32 }
 }
 
-/// Starts a process under the debugger and lets it go at once: such a start passes the IFEO "Debugger" entry that sends eventvwr.exe
-/// to us. A copy of `rtaskmgr-win32/src/sys.rs`; it belongs in `common/` (the notepad branch moves it there): share it then.
-fn spawn_past_ifeo(exe: &str, cmdline: &str) -> Result<(), u32> {
-    // SAFETY: plain process creation with locals; the handles are closed here.
-    unsafe {
-        let mut si: STARTUPINFOW = std::mem::zeroed();
-        si.cb = size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let mut cmd = wide(cmdline);
-        if CreateProcessW(wide(exe).as_ptr(), cmd.as_mut_ptr(), null(), null(), 0, DEBUG_ONLY_THIS_PROCESS, null(), null(), &si, &mut pi) == 0 {
-            return Err(GetLastError());
-        }
-        DebugSetProcessKillOnExit(0);
-        DebugActiveProcessStop(pi.dwProcessId);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        Ok(())
-    }
-}
-
 /// Windows' own Event Viewer, past the redirect to us: what runs when this PC cannot draw our window. `args` are eventvwr's own.
+/// It is mmc with eventvwr.msc, started past mmc's redirect: eventvwr.exe itself would start mmc.exe, which rs-mmc sends back here.
 pub fn start_windows_viewer(args: &[String]) -> bool {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let exe = format!(r"{root}\System32\eventvwr.exe");
-    let line = std::iter::once(format!("\"{exe}\"")).chain(args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() })).collect::<Vec<_>>().join(" ");
-    spawn_past_ifeo(&exe, &line).is_ok()
+    let exe = format!(r"{root}\System32\mmc.exe");
+    let line = [format!("\"{exe}\""), format!("\"{root}\\System32\\eventvwr.msc\""), "/s".into()].into_iter().chain(args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() })).collect::<Vec<_>>().join(" ");
+    // SAFETY: the process handle `spawn_past` handed us, closed once.
+    winrust_common::ifeo::spawn_past(&exe, &line).map(|h| unsafe { CloseHandle(h) }).is_ok()
 }
 
 /// The user's Documents, where a saved copy of a log goes.

@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 //! rs-devices [C:\Windows\System32\mmc.exe C:\Windows\system32\devmgmt.msc [/s]]   The Device Manager of WinRust:RE, a window of
-//! `winrust-ui` in the Obsidian design. Windows starts it in place of mmc.exe (Image File Execution Options) with mmc's path first;
-//! a console that is not devmgmt.msc goes on to the real mmc.
+//! `winrust-ui` in the Obsidian design. rs-mmc, mmc.exe's stand-in, starts it for devmgmt.msc with mmc's own arguments, which it ignores.
+//! rs-devices --version                  prints the version and ends (the installer's smoke start)
 //!
 //! rs-devices --render <png> [state=]<name> [light] [scale=1.5] [lang=ru] [hover=id] [focus=id] [click=id,..]   a state of the design
 //! rs-devices --render-all <dir>          every state, dark and light, scale 1 and 1.5
@@ -84,6 +84,10 @@ fn bench_tree() -> i32 {
 fn main() {
     winrust_common::crash::install("rs-devices"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--version") {
+        println!("rs-devices {}", env!("CARGO_PKG_VERSION")); // the installer's smoke start: prints and ends, no window
+        quit(0);
+    }
     if args.iter().any(|a| a == "--bench") && args.iter().any(|a| a == "tree") {
         quit(bench_tree() as u32);
     }
@@ -98,10 +102,6 @@ fn main() {
             }
         };
         quit(code as u32);
-    }
-    if let shell::Start::Mmc(rest) = shell::start(&args) {
-        // another console of mmc: not ours
-        quit(u32::from(!shell::real_mmc(&rest)));
     }
     shell::wait_for_predecessor(&args);
     if shell::another_came_forward() {

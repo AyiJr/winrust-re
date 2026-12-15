@@ -56,6 +56,10 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
 fn main() {
     winrust_common::crash::install("rs-calc"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--version") {
+        println!("rs-calc {}", env!("CARGO_PKG_VERSION")); // the installer's smoke start: prints and ends, no window
+        quit(0);
+    }
     if args.iter().any(|a| matches!(a.as_str(), "--render" | "--render-all" | "--bench" | "--selftest")) {
         // the renders are English unless told otherwise, whatever the machine says: the design is
         winrust_common::use_lang(args.iter().find_map(|a| a.strip_prefix("lang=")).map_or(winrust_common::Lang::En, winrust_common::Lang::parse));

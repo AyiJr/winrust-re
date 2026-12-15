@@ -113,6 +113,10 @@ fn export(file: &Path, key: Option<&str>) -> u32 {
 fn main() {
     winrust_common::crash::install("rs-regedit"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--version") {
+        println!("rs-regedit {}", env!("CARGO_PKG_VERSION")); // the installer's smoke start: prints and ends, no window
+        quit(0);
+    }
     if let Some(code) = service(&args) {
         quit(code as u32);
     }
