@@ -166,18 +166,24 @@ unsafe fn extra_large_icons() -> Option<usize> {
     (SHGetImageList(2, &iid, &mut p) >= 0 && !p.is_null()).then_some(p as usize)
 }
 
-/// Desktop icon size: the system's 16, 32 or 48 px icons with a grid to match. Same icon indexes in all three.
+/// Desktop icon size: 16, 32 or 48 px icons at the window's scale, with a grid to match. The rows keep the shell's icon numbers; the list
+/// gets its own image list of that size (see `icons`), and falls back to the system's lists when it cannot be made.
 #[allow(unsafe_op_in_unsafe_fn)]
 pub(crate) unsafe fn apply_icon_size(list: HWND) {
     let size = view().size;
-    let mut fi: SHFILEINFOW = std::mem::zeroed();
-    let mut sys = |flag| SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | flag);
-    let il = match size {
-        IconSize::Small => sys(SHGFI_SMALLICON),
-        IconSize::Medium => sys(SHGFI_LARGEICON),
-        IconSize::Large => extra_large_icons().unwrap_or_else(|| sys(SHGFI_LARGEICON)),
+    let px = gdi::sc([16, 32, 48][size as usize]).max(1);
+    let own = ImageList_Create(px, px, ILC_COLOR32 | ILC_MASK, 64, 64) as isize;
+    let il = if own != 0 { own } else {
+        let mut fi: SHFILEINFOW = std::mem::zeroed();
+        let mut sys = |flag| SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | flag);
+        (match size {
+            IconSize::Small => sys(SHGFI_SMALLICON),
+            IconSize::Medium => sys(SHGFI_LARGEICON),
+            IconSize::Large => extra_large_icons().unwrap_or_else(|| sys(SHGFI_LARGEICON)),
+        }) as isize
     };
-    put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, il as isize);
+    put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, il);
+    icons::adopt(own, px); // after the list view has the new one: the old own list goes
     let (cx, cy) = spacing(size);
     put(list, LVM_SETICONSPACING, 0, ((gdi::sc(cy) as isize) << 16) | gdi::sc(cx) as isize);
 }
@@ -339,6 +345,7 @@ pub(crate) mod desk;
 pub(crate) mod gdi; // the old GDI look: the system scale, rounded fills and text for the menu below, dark system menus
 mod menu; // the desktop's own menu (when the bar does not draw it), painted in our colours
 mod droptarget; // files dropped onto the desktop or one of its folder icons
+mod icons; // the icons at the size the screen needs, sharp, and the picture of an icon drag
 mod window; // the window itself: the icon list, keys, menus, renames, drags
 pub(crate) use window::*;
 

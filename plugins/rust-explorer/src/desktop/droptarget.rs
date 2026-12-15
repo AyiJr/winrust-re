@@ -1,12 +1,12 @@
 //! The desktop's drop target: files dragged onto it, or onto one of its folder icons.
 
 use std::{ffi::c_void, path::PathBuf};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::WindowsAndMessaging::*}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{CLSID_DragDropHelper, IDropTargetHelper}, WindowsAndMessaging::*}}};
 
 use crate::sh::{Op, fileop, hdrop_paths};
 
 #[implement(IDropTarget)]
-struct DropT { main: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize>, from_bin: std::cell::Cell<bool> }
+struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize>, from_bin: std::cell::Cell<bool>, helper: Option<IDropTargetHelper> }
 
 /// Whether what is dragged is items of the Recycle Bin (their `$R` files, see `sh::drag`): they go into a folder as a move, under their
 /// old names, and onto the bin itself (or anywhere that is no folder) nothing happens.
@@ -81,6 +81,23 @@ impl DropT {
         }
     }
 
+    /// Tells the shell's drag picture (the translucent icon next to the pointer) where the drag is and what it is going to do.
+    fn follow(&self, pt: &POINTL, e: DROPEFFECT, enter: Option<&IDataObject>) {
+        let Some(h) = &self.helper else { return };
+        let p = POINT { x: pt.x, y: pt.y };
+        unsafe {
+            let _ = match enter { Some(o) => h.DragEnter(HWND(self.own as *mut c_void), o, &p, e), None => h.DragOver(&p, e) };
+        }
+    }
+
+    /// The drop is decided with the effect `e`: the picture goes (before a file operation that may ask something).
+    fn dropped(&self, o: &Ref<'_, IDataObject>, pt: &POINTL, e: DROPEFFECT) {
+        if let (Some(h), Ok(obj)) = (&self.helper, o.ok()) {
+            let p = POINT { x: pt.x, y: pt.y };
+            unsafe { let _ = h.Drop(obj, &p, e); }
+        }
+    }
+
     unsafe fn offer(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) {
         let to = self.target(pt);
         if self.from_bin.get() {
@@ -103,14 +120,17 @@ impl IDropTarget_Impl for DropT_Impl {
         *self.dragged.borrow_mut() = o.ok().and_then(hdrop_paths).unwrap_or_default();
         self.from_bin.set(from_bin(&self.dragged.borrow()));
         unsafe { self.offer(k, pt, e) };
+        if let Ok(obj) = o.ok() { self.follow(pt, unsafe { *e }, Some(obj)); }
         Ok(())
     }
     fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
         unsafe { self.offer(k, pt, e) };
+        self.follow(pt, unsafe { *e }, None);
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
         self.light(-1);
+        if let Some(h) = &self.helper { unsafe { let _ = h.DragLeave(); } }
         Ok(())
     }
     fn Drop(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
@@ -120,16 +140,19 @@ impl IDropTarget_Impl for DropT_Impl {
             // desktop icons dropped back on the desktop: a move of the icons, not of the files (the dragger finishes it)
             super::desk::dropped_here((pt.x, pt.y));
             unsafe { *e = DROPEFFECT_NONE };
+            self.dropped(&o, pt, DROPEFFECT_NONE);
             return Ok(());
         }
         let Some(to) = to else { // nothing can be dropped into an archive here
             unsafe { *e = DROPEFFECT_NONE };
+            self.dropped(&o, pt, DROPEFFECT_NONE);
             return Ok(());
         };
         let paths = hdrop_paths(o.ok()?)?;
         if from_bin(&paths) {
             // done here by a worker: the source is told nothing was moved, and takes nothing away (the `$R` files go as they are put back)
             unsafe { *e = DROPEFFECT_NONE };
+            self.dropped(&o, pt, DROPEFFECT_NONE);
             let ids: Vec<PathBuf> = paths.iter().filter_map(|p| crate::recycle::item_of_data(p)).map(|i| i.info).collect();
             if bin_effect(&paths, Some(&to)) == DROPEFFECT_MOVE && !ids.is_empty() {
                 if super::desk() { super::desk::want_near((pt.x, pt.y)); } // the icons appear at the drop point
@@ -140,6 +163,7 @@ impl IDropTarget_Impl for DropT_Impl {
         if crate::recycle::is_bin(&to) {
             // the shell's own confirmation and undo; the source is told it was a move only when the files did go to the bin (it
             // removes its originals on a move: a cancelled or failed delete must not cost it them)
+            self.dropped(&o, pt, DROPEFFECT_MOVE);
             let done = fileop(self.main as *mut c_void, Op::Delete, &paths, &to).is_ok();
             unsafe { *e = bin_drop_effect(done) };
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
@@ -150,17 +174,22 @@ impl IDropTarget_Impl for DropT_Impl {
         let paths = to_do(paths, &to, copy);
         if paths.is_empty() {
             unsafe { *e = DROPEFFECT_NONE };
+            self.dropped(&o, pt, DROPEFFECT_NONE);
             return Ok(());
         }
-        unsafe { *e = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } };
+        let effect = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE };
+        unsafe { *e = effect };
+        self.dropped(&o, pt, effect);
         let _ = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
         unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
         Ok(())
     }
 }
 
+/// Makes `list` (a window of the desktop) take drops. `main` is the desktop window, which is told to list again.
 pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
-    let t: IDropTarget = DropT { main, dragged: Default::default(), lit: std::cell::Cell::new(-1), from_bin: std::cell::Cell::new(false) }.into();
+    let helper = unsafe { CoCreateInstance::<_, IDropTargetHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok() };
+    let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), lit: std::cell::Cell::new(-1), from_bin: std::cell::Cell::new(false), helper }.into();
     unsafe { RegisterDragDrop(HWND(list), &t) }
 }
 

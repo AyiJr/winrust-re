@@ -590,7 +590,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                             if r.hdr { if it.mask & LVIF_IMAGE != 0 { it.iImage = I_IMAGENONE; } return; }
                             if it.mask & LVIF_IMAGE != 0 {
                                 if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                                it.iImage = r.icon;
+                                it.iImage = icons::desk_icon(r.icon);
                             }
                         });
                     }
@@ -613,7 +613,19 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         if !paths.is_empty() {
                             let p = (*(lp as *const NMLISTVIEW)).ptAction;
                             desk::drag_start((p.x, p.y));
-                            let _ = sh::drag(h, &paths);
+                            // the icon of the row that was grabbed, translucent next to the pointer, with the number of items
+                            let ghost = {
+                                let i = (*(lp as *const NMLISTVIEW)).iItem;
+                                let sys = ST.with_borrow_mut(|st| {
+                                    let dir = st.dir.clone();
+                                    let r = st.rows.get_mut(usize::try_from(i).ok()?)?;
+                                    if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+                                    Some(r.icon)
+                                });
+                                sys.filter(|&s| s >= 0).map(|s| icons::drag_picture(s, paths.len())).filter(|g| !g.0.is_null())
+                                    .map(|(b, gw, gh)| sh::Ghost { bitmap: windows::Win32::Graphics::Gdi::HBITMAP(b), w: gw, h: gh })
+                            };
+                            let _ = sh::drag_with(h, &paths, ghost);
                             // dropped on the desktop itself: the icons were moved (or went into a folder icon), no reload needed
                             let handled = desk::drag_end(h, list);
                             if !handled { reload(h); }
@@ -815,6 +827,7 @@ mod tests {
 
     #[test]
     fn the_bin_has_one_icon_empty_and_another_full() {
+        let _turn = icons::SHELL_ICONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (empty, full) = (bin_icon(false), bin_icon(true));
         assert!(empty >= 0 && full >= 0, "the system has both stock icons: {empty} {full}");
         assert_ne!(empty, full, "the icon turns when the bin fills");
