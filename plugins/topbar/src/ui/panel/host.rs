@@ -27,6 +27,9 @@ struct Host {
     under: isize,
 }
 
+const WM_IME_STARTCOMPOSITION: u32 = 0x010D; // not exported under the enabled features
+const WM_IME_COMPOSITION: u32 = 0x010F;
+
 /// How long after a click was handed to a program its taking the focus still counts as the answer to that click, ms.
 const LEND_MS: u64 = 3000;
 
@@ -573,6 +576,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 with(|h| h.frame(now()));
                 apply(cx);
             }
+        }
+        // the IME writes and lists its candidates at the field's caret; the text it makes comes as WM_CHAR
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+            if let Some((r, s)) = with(|h| h.popup.as_ref().and_then(Popup::ime_caret)).flatten() {
+                winrust_ui::window::place_ime_at(hwnd as _, r, s);
+            }
+            // SAFETY: the default procedure of our own window.
+            return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
         }
         WM_MOUSEWHEEL => {
             let mut pt = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };

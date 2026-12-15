@@ -1064,6 +1064,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 /// Puts the IME's composition and candidate windows at the caret of the focused text field.
 fn place_ime(hwnd: HWND) {
     let Some((Some(r), s)) = with(hwnd, |h| (h.core.ime_caret(), h.core.scale)) else { return };
+    place_ime_at(hwnd as isize, r, s);
+}
+
+/// The same for a window that keeps its caret itself (the bar's panels): `r` is the caret in the window's DIPs, `s` its scale.
+pub fn place_ime_at(hwnd: isize, r: Rect, s: f32) {
+    let hwnd = hwnd as HWND;
     let (x, y, below) = ((r.x * s).round() as i32, (r.y * s).round() as i32, ((r.y + r.h) * s).round() as i32 + 2);
     // SAFETY: the window's own input context, released at once; the forms are locals.
     unsafe {
