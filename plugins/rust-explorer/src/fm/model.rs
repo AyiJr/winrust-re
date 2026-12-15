@@ -194,6 +194,8 @@ pub enum Hook {
     EmptyAsk,
     /// The question of Shift+Del about the picked row.
     PurgeAsk,
+    /// The menu of a standard folder of the sidebar (Documents).
+    PlaceMenu,
 }
 
 pub struct Fm {

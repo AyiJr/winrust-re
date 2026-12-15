@@ -110,7 +110,7 @@ pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
         Some(MENU_COPY_PATH) => shellmenu::copy_paths_text(h, paths),
         Some(MENU_PROPS) => properties(&paths[0]),
         Some(MENU_DELETE) => { let _ = sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf()); reload(h); }
-        Some(MENU_PIN) => pins::toggle_pin(&paths[0]),
+        Some(MENU_PIN) => { if let Err(e) = pins::toggle_pin(&paths[0]) { warn(h, &e); } }
         Some(MENU_RENAME) => rename_row(&paths[0]),
         Some(MENU_ZIP) => {
             let base = if paths.len() == 1 { paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };

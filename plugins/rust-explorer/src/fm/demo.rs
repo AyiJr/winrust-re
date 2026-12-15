@@ -20,9 +20,9 @@ use super::{
 use crate::Row;
 
 /// The states of the mockup, as `--render-all` goes through them.
-pub const STATES: [&str; 23] = [
+pub const STATES: [&str; 24] = [
     "folder", "this-pc", "images", "empty", "search", "nothing-found", "large-icons", "grouped", "no-preview", "file-menu", "folder-menu", "renaming", "copying", "usb-ejected", "pictures-list", "deep", "many", "recycle-bin", "recycle-bin-empty",
-    "recycle-bin-menu", "recycle-bin-search", "recycle-bin-ask", "delete-ask",
+    "recycle-bin-menu", "recycle-bin-search", "recycle-bin-ask", "delete-ask", "place-menu",
 ];
 
 const GIB: f64 = 1_073_741_824.0;
@@ -134,7 +134,7 @@ fn drive_list() -> Vec<DriveInfo> {
 }
 
 fn places(drives: Vec<DriveInfo>, pins: &[PathBuf]) -> Places {
-    let sp = |t: &str, name: &str, s: Special| Place { title: t.into(), path: p(&format!(r"{HOME}\{name}")), icon: IconKind::Folder(Some(s)), pinned: false };
+    let sp = |t: &str, name: &str, s: Special| Place { title: t.into(), path: p(&format!(r"{HOME}\{name}")), icon: IconKind::Folder(Some(s)), pinned: true };
     let mut quick = vec![
         Place { title: "Home".into(), path: p(HOME), icon: IconKind::Home, pinned: false },
         sp("Desktop", "Desktop", Special::Desktop),
@@ -473,6 +473,7 @@ pub fn build(state: &str) -> (Fm, Arc<Fake>) {
         "recycle-bin-menu" => fm.hook = Hook::ItemMenu,
         "recycle-bin-ask" => fm.hook = Hook::EmptyAsk,
         "delete-ask" => fm.hook = Hook::PurgeAsk, // Shift+Del on the picked folder (Projects)
+        "place-menu" => fm.hook = Hook::PlaceMenu,
         "folder-menu" => {
             fm.list.sel.clear();
             fm.hook = Hook::FolderMenu;

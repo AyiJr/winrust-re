@@ -19,7 +19,7 @@ use winrust_ui::{
 
 use super::{
     backend::{BinDone, Do},
-    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NET, MSG_NEWTAB, MSG_TAB_HOP,MSG_OPEN,MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
+    live::{MSG_BIN_DONE, MSG_DONE, MSG_DRAG_DONE, MSG_MENU_OWN, MSG_BACK, MSG_FORWARD, MSG_NET, MSG_NEWTAB, MSG_TAB_HOP,MSG_OPEN,MSG_OPENED, MSG_REGISTER, MSG_PLACES, MSG_SAY, MSG_RELOAD, MSG_RENAME, MSG_THUMB, MSG_TICK, MSG_WATCH, ThumbMsg},
     model::*,
 };
 
@@ -452,6 +452,7 @@ impl App for Fm {
                 Hook::FolderMenu => self.open_folder_menu_at_pointer(640.0, 520.0, cx),
                 Hook::EmptyAsk => self.bin_empty_ask(cx),
                 Hook::PurgeAsk => self.delete_or_purge(true, cx),
+                Hook::PlaceMenu => self.place_menu(3, (150.0, 300.0), cx),
                 Hook::None => {}
             },
             ID_BACK => self.back(cx),
@@ -779,6 +780,10 @@ impl App for Fm {
                 self.reload(cx);
             }
             MSG_PLACES => self.places = self.be.places(),
+            MSG_SAY => {
+                // SAFETY: `wp` is the `Box<String>` `live::toggle_pin` posted for this window, taken back exactly once.
+                cx.toast(unsafe { *Box::from_raw(wp as *mut String) }, None);
+            }
             MSG_MENU_OWN => self.item_menu_own(None, cx),
             MSG_DRAG_DONE => self.drag_over_done(),
             _ => {}

@@ -814,8 +814,10 @@ impl Win for Desk {
         let _ = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg(p).spawn();
     }
 
-    fn toggle_pin(&self, _hw: *mut c_void, p: PathBuf) {
-        crate::pins::toggle_pin(&p);
+    fn toggle_pin(&self, hw: *mut c_void, p: PathBuf) {
+        if let Err(e) = crate::pins::toggle_pin(&p) {
+            crate::warn(hw, &e);
+        }
     }
 }
 

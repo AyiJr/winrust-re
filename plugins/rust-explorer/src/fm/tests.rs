@@ -968,6 +968,18 @@ fn pinning_a_folder_from_its_menu_is_asked_of_the_machine() {
 }
 
 #[test]
+fn a_standard_folder_of_the_sidebar_can_be_unpinned_and_home_cannot() {
+    let mut t = T::new("folder");
+    let k = t.fm.places.quick.iter().position(|p| p.title == "Documents").unwrap();
+    t.click(ID_PLACE + k as Id, Button::Right);
+    assert_eq!(t.menu.take().map(|m| m.1.len()), Some(4), "Open, Open in new tab, a line, Unpin");
+    t.fm.command(TAG_PLACE, I_PIN, &mut Cx::default());
+    assert_eq!(t.calls(), [r#"Pin("C:\\Users\\Alex\\Documents")"#]);
+    t.click(ID_PLACE, Button::Right);
+    assert_eq!(t.menu.take().map(|m| m.1.len()), Some(2), "Home is no pin");
+}
+
+#[test]
 fn the_toolbar_buttons_do_what_the_keys_do() {
     let mut t = T::new("folder");
     t.select("Projects");
