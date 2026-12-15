@@ -36,9 +36,12 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
     let rest = (at + 2).min(args.len());
     let mut out = args[..rest].to_vec();
     let mut state = "std";
+    let mut size: (Option<String>, Option<String>) = (None, None); // a stage given by the caller (the installer's previews) wins
     for a in &args[rest..] {
         match a.split_once('=') {
             Some(("state", v)) => state = v,
+            Some(("w", _)) => size.0 = Some(a.clone()),
+            Some(("h", _)) => size.1 = Some(a.clone()),
             Some(("scale" | "lang" | "hover" | "focus" | "click", _)) => out.push(a.clone()),
             None if a == "light" => out.push(a.clone()),
             None => state = a,
@@ -49,13 +52,17 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
         return Err(format!("unknown state `{state}`; the states are: {}", STATES.join(" ")));
     }
     let (w, h) = view::stage(mode_of(state));
-    out.extend([format!("state={state}"), format!("w={w}"), format!("h={h}")]);
+    out.extend([format!("state={state}"), size.0.unwrap_or(format!("w={w}")), size.1.unwrap_or(format!("h={h}"))]);
     Ok(out)
 }
 
 fn main() {
     winrust_common::crash::install("rs-calc"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--version") {
+        println!("rs-calc {}", env!("CARGO_PKG_VERSION")); // the installer's smoke start: prints and ends, no window
+        quit(0);
+    }
     if args.iter().any(|a| matches!(a.as_str(), "--render" | "--render-all" | "--bench" | "--selftest")) {
         // the renders are English unless told otherwise, whatever the machine says: the design is
         winrust_common::use_lang(args.iter().find_map(|a| a.strip_prefix("lang=")).map_or(winrust_common::Lang::En, winrust_common::Lang::parse));

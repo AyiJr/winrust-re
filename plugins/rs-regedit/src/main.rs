@@ -43,9 +43,12 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
     let rest = (at + 2).min(args.len());
     let mut out = args[..rest].to_vec();
     let mut state = "key";
+    let mut size: (Option<String>, Option<String>) = (None, None); // a stage given by the caller (the installer's previews) wins
     for a in &args[rest..] {
         match a.split_once('=') {
             Some(("state", v)) => state = v,
+            Some(("w", _)) => size.0 = Some(a.clone()),
+            Some(("h", _)) => size.1 = Some(a.clone()),
             Some(("scale" | "lang" | "hover" | "focus" | "click", _)) => out.push(a.clone()),
             None if a == "light" => out.push(a.clone()),
             None => state = a,
@@ -57,7 +60,7 @@ fn prepare(args: &[String]) -> Result<Vec<String>, String> {
     }
     let (w, h, max) = window_of(state);
     let (w, h) = if max { (w, h) } else { (w + 80.0, h + 80.0) };
-    out.extend([format!("state={state}"), format!("w={w}"), format!("h={h}")]);
+    out.extend([format!("state={state}"), size.0.unwrap_or(format!("w={w}")), size.1.unwrap_or(format!("h={h}"))]);
     if max {
         out.push("max".into());
     }
@@ -113,6 +116,10 @@ fn export(file: &Path, key: Option<&str>) -> u32 {
 fn main() {
     winrust_common::crash::install("rs-regedit"); // a panic leaves its message in %LOCALAPPDATA%\WinRust\crash.log before the abort
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--version") {
+        println!("rs-regedit {}", env!("CARGO_PKG_VERSION")); // the installer's smoke start: prints and ends, no window
+        quit(0);
+    }
     if let Some(code) = service(&args) {
         quit(code as u32);
     }

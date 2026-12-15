@@ -1,0 +1,11 @@
+[package]
+rust-version.workspace = true
+name = "rs-mmc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# mmc.exe's stand-in (IFEO Debugger): no window, no UI crate. It only decides who opens a console.
+[dependencies]
+winrust-common = { path = "../../common" }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Environment", "Win32_System_Threading"] }

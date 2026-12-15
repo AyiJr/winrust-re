@@ -134,6 +134,49 @@ const PLUGINS: &[Plugin] = &[
         actions: (files_install, files_uninstall),
         bulk: true, // an app like the others (it is updated with them), but only ever its own choice: `selected_by_default`
     },
+    // The Windows tools (install/standin.rs): each opens in place of Windows' own program, never by default (`selected_by_default`).
+    Plugin {
+        name: "rs-notepad",
+        warn: Tr("Блокнот Windows будет ЗАМЕНЁН: любой запуск notepad.exe откроет rs-notepad. Удаление плагина возвращает Блокнот Windows.", "Windows Notepad will be REPLACED: any launch of notepad.exe opens rs-notepad. Uninstalling the plugin brings Windows Notepad back.", "Windows のメモ帳が置き換えられます: notepad.exe を起動すると rs-notepad が開きます。プラグインをアンインストールすると Windows のメモ帳に戻ります。", "O Bloco de Notas do Windows será SUBSTITUÍDO: qualquer execução do notepad.exe abre o rs-notepad. Desinstalar o plugin traz o Bloco de Notas do Windows de volta.", "Windows 记事本将被替换：任何启动 notepad.exe 的操作都会打开 rs-notepad。卸载插件即恢复 Windows 记事本。"),
+        installed: || standin_installed("rs-notepad"),
+        actions: (|| standin_install("rs-notepad"), || standin_uninstall("rs-notepad")),
+        bulk: true,
+    },
+    Plugin {
+        name: "rs-calc",
+        warn: Tr("Калькулятор Windows будет ЗАМЕНЁН: любой запуск calc.exe откроет rs-calc. Удаление плагина возвращает калькулятор Windows.", "Windows Calculator will be REPLACED: any launch of calc.exe opens rs-calc. Uninstalling the plugin brings Windows Calculator back.", "Windows の電卓が置き換えられます: calc.exe を起動すると rs-calc が開きます。プラグインをアンインストールすると Windows の電卓に戻ります。", "A Calculadora do Windows será SUBSTITUÍDA: qualquer execução do calc.exe abre o rs-calc. Desinstalar o plugin traz a Calculadora do Windows de volta.", "Windows 计算器将被替换：任何启动 calc.exe 的操作都会打开 rs-calc。卸载插件即恢复 Windows 计算器。"),
+        installed: || standin_installed("rs-calc"),
+        actions: (|| standin_install("rs-calc"), || standin_uninstall("rs-calc")),
+        bulk: true,
+    },
+    Plugin {
+        name: "rs-regedit",
+        warn: Tr("Редактор реестра Windows будет ЗАМЕНЁН: любой запуск regedit.exe откроет rs-regedit. Удаление плагина возвращает редактор Windows.", "Windows Registry Editor will be REPLACED: any launch of regedit.exe opens rs-regedit. Uninstalling the plugin brings Windows' editor back.", "Windows のレジストリ エディターが置き換えられます: regedit.exe を起動すると rs-regedit が開きます。プラグインをアンインストールすると Windows のエディターに戻ります。", "O Editor do Registro do Windows será SUBSTITUÍDO: qualquer execução do regedit.exe abre o rs-regedit. Desinstalar o plugin traz o editor do Windows de volta.", "Windows 注册表编辑器将被替换：任何启动 regedit.exe 的操作都会打开 rs-regedit。卸载插件即恢复 Windows 自带的编辑器。"),
+        installed: || standin_installed("rs-regedit"),
+        actions: (|| standin_install("rs-regedit"), || standin_uninstall("rs-regedit")),
+        bulk: true,
+    },
+    Plugin {
+        name: "rs-events",
+        warn: Tr("Просмотр событий Windows будет ЗАМЕНЁН: eventvwr.exe и eventvwr.msc откроют rs-events. eventvwr.msc идёт через mmc.exe, поэтому вместо mmc.exe запускается маленький rs-mmc: остальные консоли он сразу передаёт настоящему mmc. Удаление плагина всё возвращает.", "Windows Event Viewer will be REPLACED: eventvwr.exe and eventvwr.msc open rs-events. eventvwr.msc goes through mmc.exe, so the small rs-mmc starts in place of mmc.exe: every other console it hands straight to the real mmc. Uninstalling the plugin brings it all back.", "Windows のイベント ビューアーが置き換えられます: eventvwr.exe と eventvwr.msc で rs-events が開きます。eventvwr.msc は mmc.exe を経由するため、mmc.exe の代わりに小さな rs-mmc が起動し、ほかのコンソールはそのまま本物の mmc に渡します。プラグインをアンインストールするとすべて元に戻ります。", "O Visualizador de Eventos do Windows será SUBSTITUÍDO: eventvwr.exe e eventvwr.msc abrem o rs-events. O eventvwr.msc passa pelo mmc.exe, então o pequeno rs-mmc inicia no lugar do mmc.exe: todo outro console ele entrega direto ao mmc real. Desinstalar o plugin traz tudo de volta.", "Windows 事件查看器将被替换：eventvwr.exe 和 eventvwr.msc 会打开 rs-events。eventvwr.msc 经由 mmc.exe 启动，因此会由小巧的 rs-mmc 代替 mmc.exe 启动：其他控制台它会直接交给真正的 mmc。卸载插件即全部恢复。"),
+        installed: || standin_installed("rs-events"),
+        actions: (|| standin_install("rs-events"), || standin_uninstall("rs-events")),
+        bulk: true,
+    },
+    Plugin {
+        name: "rs-devices",
+        warn: Tr("Диспетчер устройств Windows будет ЗАМЕНЁН: devmgmt.msc откроет rs-devices. Консоль идёт через mmc.exe, поэтому вместо mmc.exe запускается маленький rs-mmc: остальные консоли он сразу передаёт настоящему mmc. Удаление плагина всё возвращает.", "Windows Device Manager will be REPLACED: devmgmt.msc opens rs-devices. The console goes through mmc.exe, so the small rs-mmc starts in place of mmc.exe: every other console it hands straight to the real mmc. Uninstalling the plugin brings it all back.", "Windows のデバイス マネージャーが置き換えられます: devmgmt.msc で rs-devices が開きます。コンソールは mmc.exe を経由するため、mmc.exe の代わりに小さな rs-mmc が起動し、ほかのコンソールはそのまま本物の mmc に渡します。プラグインをアンインストールするとすべて元に戻ります。", "O Gerenciador de Dispositivos do Windows será SUBSTITUÍDO: devmgmt.msc abre o rs-devices. O console passa pelo mmc.exe, então o pequeno rs-mmc inicia no lugar do mmc.exe: todo outro console ele entrega direto ao mmc real. Desinstalar o plugin traz tudo de volta.", "Windows 设备管理器将被替换：devmgmt.msc 会打开 rs-devices。该控制台经由 mmc.exe 启动，因此会由小巧的 rs-mmc 代替 mmc.exe 启动：其他控制台它会直接交给真正的 mmc。卸载插件即全部恢复。"),
+        installed: || standin_installed("rs-devices"),
+        actions: (|| standin_install("rs-devices"), || standin_uninstall("rs-devices")),
+        bulk: true,
+    },
+    Plugin {
+        name: "rs-diskmgmt",
+        warn: Tr("Управление дисками Windows будет ЗАМЕНЕНО: diskmgmt.msc откроет rs-diskmgmt. Консоль идёт через mmc.exe, поэтому вместо mmc.exe запускается маленький rs-mmc: остальные консоли он сразу передаёт настоящему mmc. Удаление плагина всё возвращает.", "Windows Disk Management will be REPLACED: diskmgmt.msc opens rs-diskmgmt. The console goes through mmc.exe, so the small rs-mmc starts in place of mmc.exe: every other console it hands straight to the real mmc. Uninstalling the plugin brings it all back.", "Windows のディスクの管理が置き換えられます: diskmgmt.msc で rs-diskmgmt が開きます。コンソールは mmc.exe を経由するため、mmc.exe の代わりに小さな rs-mmc が起動し、ほかのコンソールはそのまま本物の mmc に渡します。プラグインをアンインストールするとすべて元に戻ります。", "O Gerenciamento de Disco do Windows será SUBSTITUÍDO: diskmgmt.msc abre o rs-diskmgmt. O console passa pelo mmc.exe, então o pequeno rs-mmc inicia no lugar do mmc.exe: todo outro console ele entrega direto ao mmc real. Desinstalar o plugin traz tudo de volta.", "Windows 磁盘管理将被替换：diskmgmt.msc 会打开 rs-diskmgmt。该控制台经由 mmc.exe 启动，因此会由小巧的 rs-mmc 代替 mmc.exe 启动：其他控制台它会直接交给真正的 mmc。卸载插件即全部恢复。"),
+        installed: || standin_installed("rs-diskmgmt"),
+        actions: (|| standin_install("rs-diskmgmt"), || standin_uninstall("rs-diskmgmt")),
+        bulk: true,
+    },
     Plugin {
         name: "debloat",
         warn: Tr("Будут ОТКЛЮЧЕНЫ несколько служб (телеметрия, карты, отчёты об ошибках, диагностика и средства устранения неполадок, AI Fabric) и выставлены политики реестра (Copilot, Recall, реклама, фон Edge; Edge покажет «управляется организацией»). Старые значения сохраняются, uninstall debloat возвращает всё. Приложения не удаляются.", "Several services will be DISABLED (telemetry, maps, error reporting, diagnostics and troubleshooters, AI Fabric) and registry policies set (Copilot, Recall, ads, Edge background; Edge will show 'managed by your organization'). Old values are saved, uninstall debloat restores everything. No apps are removed.", "いくつかのサービス (テレメトリ、マップ、エラー報告、診断とトラブルシューティング ツール、AI Fabric) が無効になり、レジストリ ポリシー (Copilot、Recall、広告、Edge のバックグラウンド動作) が設定されます (Edge には「組織によって管理されています」と表示されます)。元の値は保存され、debloat をアンインストールするとすべて元に戻ります。アプリは削除されません。", "Vários serviços serão DESATIVADOS (telemetria, mapas, relatório de erros, diagnósticos e solucionadores de problemas, AI Fabric) e políticas de registro serão definidas (Copilot, Recall, anúncios, segundo plano do Edge; o Edge mostrará 'gerenciado pela sua organização'). Os valores antigos são salvos; desinstalar o debloat restaura tudo. Nenhum app é removido.", "将停用若干服务（遥测、地图、错误报告、诊断与疑难解答、AI Fabric），并设置注册表策略（Copilot、Recall、广告、后台 Edge；Edge 会显示「由你的组织管理」）。旧值会被保存，卸载 debloat 会全部还原。不会删除任何应用。"),

@@ -16,8 +16,11 @@ pub(crate) fn canonical_name(n: &str) -> &str {
     } else { n }
 }
 
+/// The programs that open in place of Windows' own (install/standin.rs): never chosen for the user, and never in the safe set.
+pub(crate) const WINDOWS_TOOLS: [&str; 6] = ["rs-notepad", "rs-calc", "rs-regedit", "rs-events", "rs-devices", "rs-diskmgmt"];
+
 pub(crate) fn selected_by_default(name: &str, installed: bool) -> bool {
-    (name != RUST_EXPLORER && name != EXPLORER_APP) || installed
+    (name != RUST_EXPLORER && name != EXPLORER_APP && !WINDOWS_TOOLS.contains(&name)) || installed
 }
 
 /// Explicit names and `all` as table indices, in install order whatever the order of the arguments (topbar before rust-explorer); `Err` is the first unknown name.
@@ -135,6 +138,14 @@ mod tests {
         assert!(express_pick(EXPLORER_APP, true, true));
         assert!(!express_pick("purge", false, false) && !express_pick("debloat", false, false), "extras never by default");
         assert!(express_pick("debloat", false, true));
+    }
+
+    #[test]
+    fn the_windows_tools_are_never_chosen_for_the_user_and_never_safe() {
+        for t in WINDOWS_TOOLS {
+            assert!(!selected_by_default(t, false) && !express_pick(t, true, false) && !replaces_nothing(t) && !safe_pick(t, false), "{t}");
+            assert!(selected_by_default(t, true) && safe_pick(t, true), "{t}: an installed one stays");
+        }
     }
 
     #[test]

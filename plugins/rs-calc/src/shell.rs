@@ -5,8 +5,7 @@
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-use windows_sys::Win32::System::Diagnostics::Debug::{DebugActiveProcessStop, DebugSetProcessKillOnExit};
-use windows_sys::Win32::System::Threading::{CreateMutexW, CreateProcessW, DEBUG_ONLY_THIS_PROCESS, PROCESS_INFORMATION, STARTUPINFOW};
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
 use winrust_common::wide;
 
@@ -52,26 +51,11 @@ pub fn calc_args(args: &[String]) -> &[String] {
     }
 }
 
-/// Starts `exe` past the redirect that starts us in its place (Image File Execution Options): a process begun under a debugger is not
-/// looked up there. It is let go at once. True when it runs.
-///
-/// The same few lines as `spawn_past_ifeo` of plugins/rtaskmgr-win32/src/sys.rs: they belong in `common/`, for every program that stands in for one of
-/// Windows'.
+/// Starts `exe` with `args` past the redirect that starts us in its place (`winrust_common::ifeo`) and lets it go. True when it runs.
 fn spawn_past_ifeo(exe: &str, args: &[String]) -> bool {
     let line = std::iter::once(exe).chain(args.iter().map(String::as_str)).map(|a| if a.is_empty() || a.contains([' ', '\t']) { format!("\"{a}\"") } else { a.to_string() }).collect::<Vec<_>>().join(" ");
-    // SAFETY: the strings live through the call, the command line is a buffer of ours that may be written to, both handles are closed once.
-    unsafe {
-        let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..std::mem::zeroed() };
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        if CreateProcessW(wide(exe).as_ptr(), wide(&line).as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, DEBUG_ONLY_THIS_PROCESS, std::ptr::null(), std::ptr::null(), &si, &mut pi) == 0 {
-            return false;
-        }
-        DebugSetProcessKillOnExit(0); // our end must not take it down
-        DebugActiveProcessStop(pi.dwProcessId);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    true
+    // SAFETY: the process handle `spawn_past` handed us, closed once.
+    winrust_common::ifeo::spawn_past(exe, &line).map(|h| unsafe { CloseHandle(h) }).is_ok()
 }
 
 /// Windows' own calculator, with the arguments it was asked for.

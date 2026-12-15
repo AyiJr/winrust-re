@@ -91,7 +91,7 @@ pub struct Installer {
     pub fin: Option<Finished>,
     hwnd: Arc<AtomicIsize>,
     pub newer: Arc<Mutex<Option<String>>>,
-    pub(super) scroll: Scroll,
+    pub scroll: Scroll,
     pub(super) pics: HashMap<Shot, Option<Picture>>,
     /// The preview (and the text under it) comes in: a new one starts its animation.
     pub shots: u32,
@@ -172,11 +172,11 @@ impl Installer {
 
     /// Where row `r` is in the content of the list (DIPs from its top), and the content's height.
     #[must_use]
-    pub fn layout() -> (Vec<(usize, f32)>, [f32; 3], f32) {
+    pub fn layout() -> (Vec<(usize, f32)>, [f32; 4], f32) {
         let mut y = 8.0;
         let mut rows = Vec::new();
-        let mut heads = [0.0; 3];
-        for g in 0..3u8 {
+        let mut heads = [0.0; 4];
+        for g in 0..4u8 {
             heads[g as usize] = y;
             y += 36.0;
             for (r, row) in ROWS.iter().enumerate() {
@@ -430,7 +430,7 @@ impl App for Installer {
                     self.model.toggle(r);
                 }
             }
-            i if (ID_GROUP..ID_GROUP + 3).contains(&i) && self.phase == Phase::Idle => self.model.toggle_group((i - ID_GROUP) as u8),
+            i if (ID_GROUP..ID_GROUP + 4).contains(&i) && self.phase == Phase::Idle => self.model.toggle_group((i - ID_GROUP) as u8),
             ID_SAFE if self.phase == Phase::Idle => self.model.safe_set(),
             i if (ID_LANG..ID_LANG + LANGS.len() as Id).contains(&i) => self.set_language(LANGS[(i - ID_LANG) as usize], cx),
             ID_REMOVE_ALL if self.phase == Phase::Idle && self.elevated => {

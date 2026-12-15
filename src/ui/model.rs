@@ -309,7 +309,7 @@ mod tests {
     use super::*;
 
     fn mods(installed: &[&str]) -> Vec<ModInfo> {
-        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("videoview", true), ("rust-settings", true), ("rs-term", true), ("rust-explorer-app", true), ("debloat", false), ("purge", false)]
+        [("rust-search", true), ("rtaskmgr-win32", true), ("topbar", true), ("rust-explorer", true), ("winrust-disk", true), ("photoview", true), ("videoview", true), ("rust-settings", true), ("rs-term", true), ("rust-explorer-app", true), ("rs-notepad", true), ("rs-calc", true), ("rs-regedit", true), ("rs-events", true), ("rs-devices", true), ("rs-diskmgmt", true), ("debloat", false), ("purge", false)]
             .iter()
             .map(|&(name, bulk)| ModInfo { name, installed: installed.contains(&name), bulk })
             .collect()
@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn all_in_a_group_leaves_the_extras_alone() {
         let mut m = Model::new(mods(&[]));
-        assert_eq!(m.group_rows(2), Vec::<usize>::new(), "the system group has no All: nothing in it is part of install everything");
+        assert_eq!(m.group_rows(3), Vec::<usize>::new(), "the system group has no All: nothing in it is part of install everything");
         let apps = m.group_rows(1);
         assert!(apps.iter().all(|&r| m.sel[r]), "they start on");
         m.toggle_group(1);

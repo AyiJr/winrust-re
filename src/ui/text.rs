@@ -77,6 +77,7 @@ strings! {
     new_tag: ["NEW", "NEW", "NEW", "NEW", "NEW"],
     g_shell: ["Shell", "Оболочка", "シェル", "Shell", "外壳"],
     g_apps: ["Apps", "Приложения", "アプリ", "Apps", "应用"],
+    g_tools: ["Windows tools", "Инструменты Windows", "Windows ツール", "Ferramentas do Windows", "Windows 工具"],
     g_sys: ["System", "Система", "システム", "Sistema", "系统"],
     all: ["All", "Все", "すべて", "Todos", "全选"],
     none: ["None", "Снять", "解除", "Nenhum", "清除"],
