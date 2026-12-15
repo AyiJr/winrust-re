@@ -54,6 +54,8 @@ pub struct Switcher {
     lay: SwLayout,
     sw: Switch,
     holes: Vec<Hole>,
+    /// The window card the pointer was on when the last frame was drawn (on its cross too): its cross is shown, so it takes a click.
+    hovered: Option<usize>,
 }
 
 #[derive(Default)]
@@ -99,7 +101,7 @@ impl Switcher {
     /// monitor's windows only.
     #[must_use]
     pub fn new(scale: f32, screen: (i32, i32, i32, i32), cards: Vec<WinCard>, per_monitor: bool, sw: Switch) -> Self {
-        Self { scale, mon: screen, per_monitor, cards, desk: None, desk_pic: None, lay: SwLayout::default(), sw, holes: Vec::new() }
+        Self { scale, mon: screen, per_monitor, cards, desk: None, desk_pic: None, lay: SwLayout::default(), sw, holes: Vec::new(), hovered: None }
     }
 
     /// Adds the desktop's card after the windows: choosing it sends [`Pick::ShowDesktop`].
@@ -236,9 +238,11 @@ impl Content for Switcher {
         let accent = Rgba::colorref(pal().accent);
         let sel = (self.sw.selected)();
         self.holes.clear();
-        if let Some(h) = f.hover.filter(|h| *h < CLOSE_BASE || (CLOSE_BASE..DESK_BASE).contains(h)) {
+        let on_card = f.hover.filter(|h| *h < CLOSE_BASE || (CLOSE_BASE..DESK_BASE).contains(h));
+        if let Some(h) = on_card {
             (self.sw.point)((h % CLOSE_BASE) as usize);
         }
+        self.hovered = on_card.map(|h| (h % CLOSE_BASE) as usize).filter(|&k| k < self.cards.len());
         for i in 0..self.cards.len() {
             let (card, cell) = (&self.cards[i], self.lay.cells[i]);
             let on = f.tween(i as i32, 1, f32::from(i == sel), 160, EASE);
@@ -250,7 +254,7 @@ impl Content for Switcher {
             let cross = self.close_at(i);
             let name = Rect::new(cell.x + 36.0, cell.y + 8.0, cross.x - 8.0 - (cell.x + 36.0), 24.0);
             c.text_fit(&card.title, name, Font::new(12.5, 500), SUB.mix(Rgba::strong(1.0), on), Align::Start);
-            let shown = on.max(f.hover(i as i32, 140, EASE));
+            let shown = on.max(f.tween(i as i32, 2, f32::from(self.hovered == Some(i)), 140, EASE)); // also while the pointer is on the cross
             if shown > 0.01 {
                 let hot = f.hover(CLOSE_BASE + i as i32, 140, EASE);
                 c.faded(shown, |c| {
@@ -310,9 +314,9 @@ impl Content for Switcher {
 
     fn hit(&self, x: f32, y: f32) -> Option<i32> {
         let sel = (self.sw.selected)();
-        // the desktop's card has no cross: it cannot be closed
-        if self.cards.get(sel).is_some() && self.close_at(sel).contains(x, y) {
-            return Some(CLOSE_BASE + sel as i32);
+        // the cross is drawn on the selected card and on the one the pointer is on, and it closes either; the desktop's card has no cross
+        if let Some(k) = std::iter::once(sel).chain(self.hovered).find(|&k| self.cards.get(k).is_some() && self.close_at(k).contains(x, y)) {
+            return Some(CLOSE_BASE + k as i32);
         }
         if self.lay.scope.contains(x, y) {
             return Some(SCOPE);
@@ -339,5 +343,36 @@ impl Content for Switcher {
         } else {
             cx.run(move || pick(Pick::Window(w)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PICKED: RefCell<Vec<Pick>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn card(hwnd: isize) -> WinCard {
+        WinCard { hwnd, title: String::new(), icon: Rc::new(OwnedIcon(HICON::default())), frame: (0, 0, 100, 100), minimized: false }
+    }
+
+    #[test]
+    fn the_cross_of_the_card_the_pointer_is_on_closes_it_while_another_card_stays_selected() {
+        let sw = Switch { selected: || 1, point: |_| {}, pick: |p| PICKED.with_borrow_mut(|v| v.push(p)), focus: || false };
+        let mut s = Switcher::new(1.0, (0, 0, 1920, 1080), vec![card(10), card(20)], false, sw);
+        s.lay.cells = vec![Rect::new(0.0, 0.0, 228.0, 160.0), Rect::new(234.0, 0.0, 228.0, 160.0)];
+        let cross = s.close_at(0);
+        assert_eq!(s.hit(cross.cx(), cross.cy()), Some(0), "not hovered, so no cross is shown there: the click picks the card");
+        s.hovered = Some(0);
+        assert_eq!(s.hit(cross.cx(), cross.cy()), Some(CLOSE_BASE), "the hovered card's cross");
+        let selected = s.close_at(1);
+        assert_eq!(s.hit(selected.cx(), selected.cy()), Some(CLOSE_BASE + 1), "the selected card keeps its cross");
+        let mut cx = Cx::default();
+        s.click(CLOSE_BASE, Button::Left, &mut cx);
+        cx.run_for_test();
+        assert_eq!(PICKED.with_borrow(Clone::clone), vec![Pick::Close(10)]);
     }
 }
