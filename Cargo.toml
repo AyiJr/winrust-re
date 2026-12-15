@@ -66,6 +66,7 @@ members = [
     "plugins/winrust-disk",
     "plugins/photoview",
     "plugins/videoview",
+    "plugins/rs-events",
     "plugins/debloat",
     "plugins/purge",
     "plugins/rust-settings",
