@@ -118,6 +118,7 @@ pub(crate) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], key: bool) {
             jobs::zip(h as isize, paths.to_vec(), dest);
         }
         Some(MENU_EXTRACT) => _ = jobs::extract(h as isize, paths.to_vec(), dir.to_path_buf()),
+        None => {} // closed without a choice: the list and its selection stay as they are
         _ => reload(h),
     }
 }
@@ -370,6 +371,77 @@ pub(crate) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
     })
 }
 
+/// What a context menu was asked on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hit {
+    /// The Menu key or Shift+F10: on the selection, if there is one.
+    Key,
+    /// A click on a row (and whether it is selected already).
+    Row { i: usize, selected: bool },
+    /// A click on empty space, or on a desktop that shows no icons.
+    Blank,
+}
+
+/// What the menu is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuFor {
+    Background,
+    /// The selected rows: a click on one of them keeps all of them, the Menu key opens it at the row.
+    Selection,
+    /// A click on a row that is not selected: it becomes the selection first.
+    Row(usize),
+}
+
+/// The click decides, not what was left selected before: empty space is the folder's menu, a row is the menu of that row.
+pub(crate) fn menu_for(hit: Hit, any_selected: bool) -> MenuFor {
+    match hit {
+        Hit::Key if any_selected => MenuFor::Selection,
+        Hit::Row { selected: true, .. } if any_selected => MenuFor::Selection,
+        Hit::Row { i, .. } => MenuFor::Row(i),
+        Hit::Key | Hit::Blank => MenuFor::Background,
+    }
+}
+
+/// What is at `pt` (client coordinates of the list): a row only over its icon or its name, not the empty part of its cell.
+pub(crate) fn hit_at(list: HWND, pt: POINT) -> Hit {
+    // SAFETY: plain queries to the desktop's own list view; `ht` outlives the call.
+    unsafe {
+        if icons_hidden() || IsWindowVisible(list) == 0 { return Hit::Blank; }
+        let mut ht: LVHITTESTINFO = std::mem::zeroed();
+        ht.pt = pt;
+        let i = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        let on_row = ht.flags & (LVHT_ONITEMICON | LVHT_ONITEMLABEL | LVHT_ONITEMSTATEICON) != 0;
+        match usize::try_from(i) {
+            Ok(i) if on_row && ST.with_borrow(|st| st.rows.get(i).is_some_and(|r| !r.hdr)) => {
+                Hit::Row { i, selected: put(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) & LVIS_SELECTED as isize != 0 }
+            }
+            _ => Hit::Blank,
+        }
+    }
+}
+
+/// A right click or the Menu key: the menu of what is under the pointer (see `menu_for`). A menu that is closed again leaves the
+/// selection as it was.
+pub(crate) fn context_menu(h: HWND, hit: Hit) {
+    let (list, dir, paths) = selected();
+    // SAFETY: the desktop's own window and list view; `it` outlives the messages.
+    unsafe {
+        match menu_for(hit, !paths.is_empty()) {
+            MenuFor::Background => bg_menu(h),
+            MenuFor::Selection => item_menu(h, &dir, &paths, hit == Hit::Key),
+            MenuFor::Row(i) => {
+                let mut it: LVITEMW = std::mem::zeroed();
+                it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+                put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize); // all rows: not selected
+                it.state = LVIS_SELECTED | LVIS_FOCUSED;
+                put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
+                let (_, dir, paths) = selected();
+                if paths.is_empty() { bg_menu(h) } else { item_menu(h, &dir, &paths, false) }
+            }
+        }
+    }
+}
+
 /// Ctrl+Backspace in an edit box (it arrives as WM_CHAR 0x7F): deletes back to the start of the previous word.
 pub(crate) unsafe fn delete_word(h: HWND) {
     unsafe {
@@ -518,7 +590,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                             if r.hdr { if it.mask & LVIF_IMAGE != 0 { it.iImage = I_IMAGENONE; } return; }
                             if it.mask & LVIF_IMAGE != 0 {
                                 if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                                it.iImage = r.icon;
+                                it.iImage = icons::desk_icon(r.icon);
                             }
                         });
                     }
@@ -528,8 +600,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         if let Some((p, is_dir)) = hit { activate(h, p, is_dir); }
                     }
                     NM_RCLICK if nm.hwndFrom == list => {
-                        let (_, dir, paths) = selected();
-                        if !paths.is_empty() { item_menu(h, &dir, &paths, false); } else { bg_menu(h); }
+                        context_menu(h, hit_at(list, (*(lp as *const NMITEMACTIVATE)).ptAction));
                         return 1; // handled: else the list sends WM_CONTEXTMENU as well and the menu comes up twice (#262)
                     }
                     LVN_BEGINDRAG => {
@@ -542,7 +613,19 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                         if !paths.is_empty() {
                             let p = (*(lp as *const NMLISTVIEW)).ptAction;
                             desk::drag_start((p.x, p.y));
-                            let _ = sh::drag(h, &paths);
+                            // the icon of the row that was grabbed, translucent next to the pointer, with the number of items
+                            let ghost = {
+                                let i = (*(lp as *const NMLISTVIEW)).iItem;
+                                let sys = ST.with_borrow_mut(|st| {
+                                    let dir = st.dir.clone();
+                                    let r = st.rows.get_mut(usize::try_from(i).ok()?)?;
+                                    if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+                                    Some(r.icon)
+                                });
+                                sys.filter(|&s| s >= 0).map(|s| icons::drag_picture(s, paths.len())).filter(|g| !g.0.is_null())
+                                    .map(|(b, gw, gh)| sh::Ghost { bitmap: windows::Win32::Graphics::Gdi::HBITMAP(b), w: gw, h: gh })
+                            };
+                            let _ = sh::drag_with(h, &paths, ghost);
                             // dropped on the desktop itself: the icons were moved (or went into a folder icon), no reload needed
                             let handled = desk::drag_end(h, list);
                             if !handled { reload(h); }
@@ -620,10 +703,17 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 0
             }
             // NM_RCLICK returns 1, so this only sees what it missed: the Menu key and Shift+F10 on the list (at the selected row,
-            // lp is -1), the desktop itself, hidden icons, another monitor (#125, #359)
+            // lp is -1), the desktop itself, hidden icons, another monitor (#125, #359). A click is hit-tested like NM_RCLICK's.
             WM_CONTEXTMENU => {
-                let (list, dir, paths) = selected();
-                if wp as HWND == list && !icons_hidden() && !paths.is_empty() { item_menu(h, &dir, &paths, lp as u32 == u32::MAX); } else { bg_menu(h); }
+                let list = ST.with_borrow(|st| st.list);
+                let hit = if wp as HWND != list || icons_hidden() { Hit::Blank }
+                    else if lp as u32 == u32::MAX { Hit::Key }
+                    else {
+                        let mut at = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+                        windows_sys::Win32::Graphics::Gdi::ScreenToClient(list, &mut at);
+                        hit_at(list, at)
+                    };
+                context_menu(h, hit);
                 0
             }
             desk::SPAWN_WORKERW => { desk::spawn_workerw(h); 0 }
@@ -720,7 +810,24 @@ mod tests {
     }
 
     #[test]
+    fn a_right_click_opens_the_menu_of_what_is_under_the_pointer_not_of_a_leftover_selection() {
+        let row = |i, selected| Hit::Row { i, selected };
+        // empty space with something still selected: the folder's menu
+        assert_eq!(menu_for(Hit::Blank, true), MenuFor::Background);
+        assert_eq!(menu_for(Hit::Blank, false), MenuFor::Background);
+        // a selected row keeps the selection (several rows stay several), an unselected one becomes the selection first
+        assert_eq!(menu_for(row(2, true), true), MenuFor::Selection);
+        assert_eq!(menu_for(row(5, false), true), MenuFor::Row(5));
+        assert_eq!(menu_for(row(5, false), false), MenuFor::Row(5));
+        assert_eq!(menu_for(row(2, true), false), MenuFor::Row(2), "a selected row that gives no path (a heading) is picked again");
+        // the Menu key and Shift+F10: the selection, and the folder's menu when there is none
+        assert_eq!(menu_for(Hit::Key, true), MenuFor::Selection);
+        assert_eq!(menu_for(Hit::Key, false), MenuFor::Background);
+    }
+
+    #[test]
     fn the_bin_has_one_icon_empty_and_another_full() {
+        let _turn = icons::SHELL_ICONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (empty, full) = (bin_icon(false), bin_icon(true));
         assert!(empty >= 0 && full >= 0, "the system has both stock icons: {empty} {full}");
         assert_ne!(empty, full, "the icon turns when the bin fills");

@@ -12,7 +12,7 @@ use winrust_ui::{
 use super::{
     backend::{Do, Flag},
     bin::{F_BIN_EMPTY, F_BIN_RESTORE_ALL, I_BIN_RESTORE},
-    model::{Fm, ID_LIST, Ren, TAG_FOLDER, TAG_ITEM, TAG_PLACE, View, bin_dir, pc_dir},
+    model::{Fm, ID_LIST, Ren, TAG_FOLDER, TAG_ITEM, TAG_PLACE, View, bin_dir, is_pc_address, pc_dir},
 };
 
 // the choices of the folder's menu
@@ -587,7 +587,7 @@ impl Fm {
             }
         }
         let p = PathBuf::from(text.trim_matches('"'));
-        if text.eq_ignore_ascii_case(&self.label_of(&pc_dir())) {
+        if text.eq_ignore_ascii_case(&self.label_of(&pc_dir())) || is_pc_address(&text) {
             self.addr_edit = false;
             self.go(pc_dir(), cx);
             cx.focus(ID_LIST);

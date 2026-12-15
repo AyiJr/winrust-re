@@ -144,13 +144,48 @@ pub fn revoke() {
     for r in REG.take() { unsafe { let _ = r.sw.Revoke(r.cookie); } }
 }
 
-#[implement(IWebBrowser2)]
+/// What the shell calls "the browser" of a window. Apps that find the window by `IShellWindows` ask it for `Document` (the folder view) or,
+/// as `SHOpenFolderAndSelectItems` does in some callers, for the `IShellBrowser` service and its active view.
+#[implement(IWebBrowser2, IServiceProvider)]
 struct Browser { hwnd: isize, dir: String, resident: bool }
+impl IServiceProvider_Impl for Browser_Impl {
+    fn QueryService(&self, _svc: *const GUID, riid: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        if unsafe { *riid == IShellBrowser::IID } {
+            let sb: IShellBrowser = ShellBrowser { hwnd: self.hwnd, dir: self.dir.clone(), resident: self.resident }.into();
+            return unsafe { sb.query(&*riid, out).ok() };
+        }
+        let v: IShellView = View { hwnd: self.hwnd, dir: self.dir.clone(), resident: self.resident }.into();
+        unsafe { v.query(&*riid, out).ok() }
+    }
+}
 impl IDispatch_Impl for Browser_Impl {
     fn GetTypeInfoCount(&self) -> Result<u32> { Ok(0) }
     fn GetTypeInfo(&self, _: u32, _: u32) -> Result<ITypeInfo> { nope() }
     fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Result<()> { nope() }
     fn Invoke(&self, _: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> { nope() }
+}
+
+/// The browser interface of the shell, with the one thing a caller wants of it: the view that selects.
+#[implement(IShellBrowser)]
+struct ShellBrowser { hwnd: isize, dir: String, resident: bool }
+impl IOleWindow_Impl for ShellBrowser_Impl {
+    fn GetWindow(&self) -> Result<HWND> { Ok(HWND(self.hwnd as *mut c_void)) }
+    fn ContextSensitiveHelp(&self, _: BOOL) -> Result<()> { Ok(()) }
+}
+impl IShellBrowser_Impl for ShellBrowser_Impl {
+    fn InsertMenusSB(&self, _: HMENU, _: *mut OLEMENUGROUPWIDTHS) -> Result<()> { nope() }
+    fn SetMenuSB(&self, _: HMENU, _: isize, _: HWND) -> Result<()> { Ok(()) }
+    fn RemoveMenusSB(&self, _: HMENU) -> Result<()> { Ok(()) }
+    fn SetStatusTextSB(&self, _: &PCWSTR) -> Result<()> { Ok(()) }
+    fn EnableModelessSB(&self, _: BOOL) -> Result<()> { Ok(()) }
+    fn TranslateAcceleratorSB(&self, _: *const MSG, _: u16) -> Result<()> { nope() }
+    fn BrowseObject(&self, _: *const ITEMIDLIST, _: u32) -> Result<()> { nope() }
+    fn GetViewStateStream(&self, _: u32) -> Result<IStream> { nope() }
+    fn GetControlWindow(&self, _: u32) -> Result<HWND> { nope() }
+    fn SendControlMsg(&self, _: u32, _: u32, _: WPARAM, _: LPARAM, _: *mut LRESULT) -> Result<()> { nope() }
+    fn QueryActiveShellView(&self) -> Result<IShellView> { Ok(View { hwnd: self.hwnd, dir: self.dir.clone(), resident: self.resident }.into()) }
+    fn OnViewWindowActive(&self, _: Ref<'_, IShellView>) -> Result<()> { Ok(()) }
+    fn SetToolbarItems(&self, _: *const TBBUTTON, _: u32, _: u32) -> Result<()> { Ok(()) }
 }
 
 /// What `Document` returns: only the folder-view service is answered.
@@ -212,16 +247,35 @@ fn item_path(pidl: *const ITEMIDLIST, dir: &str) -> Option<PathBuf> {
         CoTaskMemFree(Some(s.0 as *const c_void));
         r.map(PathBuf::from)
     };
+    // a full ID list that already stands in our folder (`C:\Users\x\` and `c:/users/x` are one folder)
+    let dir_key = norm_dir_key(dir);
+    let in_dir = |p: &PathBuf| p.parent().is_some_and(|d| norm_dir_key(&d.to_string_lossy()) == dir_key);
+    if let Some(abs) = name(pidl).filter(in_dir) {
+        return Some(abs);
+    }
     // the item comes relative to whichever form of the folder the caller found us by
     let forms = pidl_forms(Path::new(dir));
     let joined = forms.iter().find_map(|base| unsafe {
         let abs = ILCombine(Some(*base), Some(pidl));
         let p = name(abs);
         ILFree(Some(abs));
-        p.filter(|p| p.parent().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(dir)))
+        p.filter(in_dir)
     });
     free_forms(forms);
     joined.or_else(|| name(pidl))
+}
+
+/// A folder's name as the shell's lists compare it: lower case, `\` for `/`, no closing slash except on a drive's root (`c:\`).
+pub(crate) fn norm_dir_key(s: &str) -> String {
+    let low = s.replace('/', "\\").to_ascii_lowercase();
+    let trimmed = low.trim_end_matches('\\');
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        format!("{trimmed}\\")
+    } else if trimmed.is_empty() && !low.is_empty() {
+        "\\".into()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 // the rest of the browser interface: nothing to offer
@@ -298,6 +352,18 @@ impl IWebBrowser2_Impl for Browser_Impl {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dir_keys_ignore_trailing_slashes_except_on_a_drive_root() {
+        use super::norm_dir_key;
+        assert_eq!(norm_dir_key(r"C:\"), r"c:\");
+        assert_eq!(norm_dir_key(r"c:/"), r"c:\");
+        assert_eq!(norm_dir_key("C:"), r"c:\");
+        assert_eq!(norm_dir_key(r"D:\Games\"), r"d:\games");
+        assert_eq!(norm_dir_key(r"d:/games"), r"d:\games");
+        assert_eq!(norm_dir_key(r"\\srv\Share\"), r"\\srv\share");
+        assert_eq!(norm_dir_key(""), "");
+    }
+
     /// Brave's "Show in folder" for a download found no window: the known folder was registered only in its known-folder form.
     #[test]
     fn a_known_folder_is_registered_in_both_forms_an_ordinary_one_once() {

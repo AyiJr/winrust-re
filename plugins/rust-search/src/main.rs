@@ -331,12 +331,21 @@ fn tail(drive: char, sh: &Mutex<Shared>) {
     }
 }
 
+/// How long to wait before looking at a volume again after the follow of its journal ended: it doubles (to 2 minutes) while the follow
+/// keeps failing at once, as a disk does that resets its bus over and over, and starts again at 15 s after one that ran for a minute.
+fn next_backoff(cur_secs: u64, ran: Duration) -> u64 {
+    if ran >= Duration::from_secs(60) { 15 } else { (cur_secs * 2).min(120) }
+}
+
 /// Keeps the index current for as long as the process lives: follow the journal, and when that is no
 /// longer possible (journal wrapped past us, recreated, volume remounted) index from scratch and go on.
 fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
+    let mut backoff = 15u64;
     loop {
+        let began = Instant::now();
         tail(drive, &sh);
-        thread::sleep(Duration::from_secs(10)); // never spin if the failure is persistent
+        backoff = next_backoff(backoff, began.elapsed());
+        thread::sleep(Duration::from_secs(backoff)); // never spin, or hammer a disk that keeps resetting
         loop {
             match open_volume(drive).and_then(|h| {
                 // cursor first, then scan: nothing is missed
@@ -350,8 +359,9 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
                     break;
                 }
                 Err(e) => {
-                    eprintln!("rebuild failed: {e}; retrying in 30s");
-                    thread::sleep(Duration::from_secs(30));
+                    backoff = (backoff * 2).min(120);
+                    eprintln!("rebuild failed: {e}; retrying in {backoff}s");
+                    thread::sleep(Duration::from_secs(backoff));
                 }
             }
         }
@@ -844,5 +854,14 @@ mod tests {
         assert_eq!(p[1], "C:\\Users\\Docs\\Report Final.TXT");
         assert_eq!(query(&idx, 'C', &["report".into(), "txt".into()]).1, 1);
         assert_eq!(query(&idx, 'C', &["nope".into()]).1, 0);
+    }
+
+    #[test]
+    fn the_wait_after_a_journal_that_keeps_failing_doubles_up_to_two_minutes_and_starts_over_after_a_long_run() {
+        let short = Duration::from_secs(2);
+        let waits: Vec<u64> = std::iter::successors(Some(next_backoff(15, short)), |&b| Some(next_backoff(b, short))).take(5).collect();
+        assert_eq!(waits, [30, 60, 120, 120, 120]);
+        assert_eq!(next_backoff(120, Duration::from_secs(60)), 15, "it followed the journal for a minute: the disk is fine again");
+        assert_eq!(next_backoff(120, Duration::from_secs(59)), 120);
     }
 }

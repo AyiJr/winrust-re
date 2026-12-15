@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed},
     },
     time::Instant,
 };
@@ -198,10 +198,36 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
 
 // ---------- copying ----------
 
-/// Whether the volume of `p` is a spinning disk (seeking costs time: copy one file at a time there).
+/// What was found out about each drive letter: 0 not asked yet, 1 solid state, 2 spinning disk. Asking opens the volume, which is not
+/// free on a disk that is asleep or resetting, so it is asked once for each letter (until `clear_seek_cache`).
+static SEEK_CACHE: [AtomicU8; 26] = [const { AtomicU8::new(0) }; 26];
+
+/// The slot of `p`'s drive letter in `SEEK_CACHE` (`C:\...` and `\\?\C:\...`); none for a network path or a relative one.
+fn drive_slot(p: &Path) -> Option<usize> {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(pre)) = p.components().next() else { return None };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = pre.kind() else { return None };
+    let upper = letter.to_ascii_uppercase();
+    upper.is_ascii_uppercase().then(|| (upper - b'A') as usize)
+}
+
+/// Forgets what was found about the drives: one came or went, and a letter may be another disk now.
+pub(crate) fn clear_seek_cache() {
+    for c in &SEEK_CACHE {
+        c.store(0, Relaxed);
+    }
+}
+
+/// Whether the volume of `p` is a spinning disk (seeking costs time: copy and pack one file at a time there, no walks of whole trees).
 pub fn seek_penalty(p: &Path) -> bool {
     use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
-    let Some(letter) = p.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic()) else { return false };
+    let Some(slot) = drive_slot(p) else { return false };
+    match SEEK_CACHE[slot].load(Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let letter = (b'A' + slot as u8) as char;
     let dev: Vec<u16> = format!(r"\\.\{letter}:").encode_utf16().chain([0]).collect();
     unsafe {
         let h = CreateFileW(dev.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
@@ -213,6 +239,8 @@ pub fn seek_penalty(p: &Path) -> bool {
         let mut n = 0u32;
         let ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q as *const _ as _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, &mut d as *mut _ as _, size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, &mut n, std::ptr::null_mut()) != 0;
         CloseHandle(h);
+        // an answer is kept, a failure (the volume would not open) is asked again next time
+        if ok { SEEK_CACHE[slot].store(if d.IncursSeekPenalty { 2 } else { 1 }, Relaxed); }
         ok && d.IncursSeekPenalty
     }
 }
@@ -362,7 +390,9 @@ fn zip_into(from: &[PathBuf], dest: &Path, file: fs::File, p: &Progress) -> Resu
         }
     }
     let small: Vec<&Entry> = entries.iter().filter(|e| e.2.is_some_and(|s| s <= PAR_MAX)).collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // one file at a time when a spinning disk is read from or written to: the threads would only make the heads travel
+    let hdd = from.iter().any(|p| seek_penalty(p)) || seek_penalty(dest);
+    let threads = if hdd { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
     let next = AtomicU64::new(0);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Prepared, String>>(threads * 2); // bounded: memory stays small
     let written: Result<(), String> = std::thread::scope(|s| {
@@ -812,5 +842,23 @@ mod tests {
         assert!(!same_volume(Path::new(r"C:\a"), Path::new(r"D:\a")));
         assert_eq!(zip_name(Path::new(r"a\b\c.txt")), "a/b/c.txt");
         assert!(is_archive(Path::new("x.ZIP")) && is_archive(Path::new("y.7z")) && !is_archive(Path::new("z.rar")));
+    }
+
+    #[test]
+    fn a_drive_is_asked_about_once_for_its_letter_in_any_form_of_its_path_until_the_cache_is_cleared() {
+        assert_eq!(drive_slot(Path::new(r"C:\Windows")), Some(2));
+        assert_eq!(drive_slot(Path::new(r"d:\Games")), Some(3));
+        assert_eq!(drive_slot(Path::new(r"\\?\E:\data")), Some(4), "the long form names a drive too");
+        assert_eq!(drive_slot(Path::new("F:")), Some(5));
+        assert_eq!(drive_slot(Path::new(r"\\server\share\file")), None);
+        assert_eq!(drive_slot(Path::new(r"relative\path")), None);
+        assert_eq!(drive_slot(Path::new("")), None);
+        // Z: is a letter nothing else here asks about: a kept answer is given back without opening the volume
+        SEEK_CACHE[25].store(2, Relaxed);
+        assert!(seek_penalty(Path::new(r"Z:\Games")) && seek_penalty(Path::new(r"\\?\z:\x")));
+        SEEK_CACHE[25].store(1, Relaxed);
+        assert!(!seek_penalty(Path::new(r"Z:\Games")));
+        clear_seek_cache();
+        assert_eq!(SEEK_CACHE[25].load(Relaxed), 0);
     }
 }

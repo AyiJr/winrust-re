@@ -54,21 +54,66 @@ fn desk() -> bool { DESKTOP.load(Relaxed) }
 
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other
 /// apps pass for "show in folder"), a plain folder, or a plain file path (its folder, file selected).
-fn start_target() -> (PathBuf, Option<String>) {
-    let mut a = env::args().skip(1);
-    let mut p = a.next().unwrap_or_default();
-    if p.to_lowercase().starts_with("/select,") || p.to_lowercase().starts_with("--select") {
-        p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
-        if p.is_empty() { p = a.next().unwrap_or_default(); }
+fn start_target() -> (PathBuf, Option<String>) { launch_target(env::args().skip(1).collect()) }
+
+/// `start_target` of the given arguments: the addresses of This PC open its page, the rest is a folder or a file.
+fn launch_target(args: Vec<String>) -> (PathBuf, Option<String>) {
+    if namespace_of(args.iter().cloned()).is_some_and(|t| fm::model::is_pc_address(&t)) { return (fm::model::pc_dir(), None); }
+    parse_start_target(args.into_iter())
+}
+
+/// What `start_target` makes of the arguments, in every form Explorer takes: `/n,` `/e,` `/separate,` `/reuse,` (ignored), `/root,path`,
+/// `/select,path`, `/select path`, `--select,path`, `--select=path`; a path with spaces that was not quoted arrives split over several
+/// arguments and is put together again; `D:` is `D:\`. A selected path opens its folder with the item picked, also when it is a folder.
+fn parse_start_target(args: impl Iterator<Item = String>) -> (PathBuf, Option<String>) {
+    let (mut select, mut parts) = (false, Vec::<String>::new());
+    for raw in args {
+        let mut s = raw.trim();
+        // the switches only stand before the path: what follows its first word is the rest of it
+        if parts.is_empty() { let (sel, rest) = explorer_switches(s); select |= sel; s = rest; }
+        let s = s.trim_matches('"');
+        if !s.is_empty() { parts.push(s.to_string()); }
     }
-    let p = PathBuf::from(p.trim_matches('"'));
+    let p = launch_path(&parts.join(" "));
     if p.as_os_str().is_empty() { return (PathBuf::from("C:\\"), None); }
-    match (p.is_file(), p.parent()) {
-        (true, Some(d)) => (d.to_path_buf(), p.file_name().map(|n| n.to_string_lossy().into_owned())),
+    match (p.is_file() || select, p.parent(), p.file_name()) {
+        (true, Some(d), Some(n)) => (d.to_path_buf(), Some(n.to_string_lossy().into_owned())),
         _ => (p, None),
     }
 }
 
+/// One argument without the switches of Explorer in front of its path: (whether it was a `select`, what is left).
+fn explorer_switches(mut s: &str) -> (bool, &str) {
+    let mut select = false;
+    loop {
+        let low = s.to_ascii_lowercase(); // the same byte offsets as `s`
+        if let Some(sw) = ["/n,", "/e,", "/separate,", "/reuse,"].iter().find(|sw| low.starts_with(**sw)) {
+            s = s[sw.len()..].trim_start();
+        } else if ["/n", "/e", "/separate", "/reuse"].contains(&low.as_str()) {
+            return (select, "");
+        } else if ["/select", "--select"].contains(&low.as_str()) {
+            return (true, ""); // the path is the next argument
+        } else if let Some(sw) = ["/select,", "--select,", "--select="].iter().find(|sw| low.starts_with(**sw)) {
+            select = true;
+            return (select, s[sw.len()..].trim_start());
+        } else if low.starts_with("/root,") {
+            return (select, s[6..].trim_start());
+        } else {
+            return (select, s);
+        }
+    }
+}
+
+/// The path of a command line: no quotes, no closing slash, and a bare drive (`D:`) is the drive's root.
+fn launch_path(raw: &str) -> PathBuf {
+    let s = raw.trim().trim_matches('"');
+    let bare = s.trim_end_matches(['\\', '/']);
+    match bare.as_bytes() {
+        [_, b':'] => PathBuf::from(format!("{bare}\\")),
+        [] => PathBuf::from(s),
+        _ => PathBuf::from(bare),
+    }
+}
 use winrust_common::wide as w;
 
 fn put(h: HWND, msg: u32, wp: usize, lp: isize) -> isize { unsafe { SendMessageW(h, msg, wp, lp) } }
@@ -79,14 +124,18 @@ fn wstr(p: *const u16) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
 }
 
-/// Control Panel, Recycle Bin, "This PC" arrive as shell addresses (`::{GUID}`, `shell:...`), not folders: not ours to show (#85, #80, #70).
-fn namespace_target() -> Option<String> {
-    env::args().skip(1).find_map(|a| {
+/// Control Panel and the like arrive as shell addresses (`::{GUID}`, `shell:...`), not folders: not ours to show (#85, #80, #70).
+/// This PC and the Recycle Bin are the exceptions, they are places of our window.
+fn namespace_of(mut args: impl Iterator<Item = String>) -> Option<String> {
+    args.find_map(|a| {
         let t = a.trim_matches('"').rsplit(',').next().unwrap_or("").to_string(); // `/e,::{...}`
         let l = t.to_lowercase();
         (l.starts_with("::{") || l.starts_with("shell:")).then_some(t)
     })
 }
+
+/// The shell address among the arguments that is not ours to show (the bin is told apart by the caller).
+fn foreign_namespace(args: &[String]) -> Option<String> { namespace_of(args.iter().cloned()).filter(|t| !fm::model::is_pc_address(t)) }
 
 /// The Recycle Bin on the command line: `--bin`, or its own address (`::{645FF040-...}`, `shell:RecycleBinFolder`, `/e,::{...}`) from
 /// Start, a shortcut or another program.
@@ -116,7 +165,7 @@ fn main() {
         winrust_ui::window::quit(code as u32);
     }
     let bin = bin_wanted();
-    if let Some(t) = namespace_target().filter(|_| !bin) {
+    if let Some(t) = foreign_namespace(&args).filter(|_| !bin) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
         // Only the "open" verb of folders is ours: control.exe and explorer.exe <address> both come back here through it
         // (an endless control.exe <-> rust-explorer loop, flickering cursor). The "explore" verb still has Explorer's own
@@ -161,5 +210,48 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> { a.iter().map(ToString::to_string).collect() }
+
+    #[test]
+    fn show_in_folder_selects_the_item_in_every_form_explorer_takes() {
+        let parse = |a: &[&str]| parse_start_target(a.iter().map(ToString::to_string));
+        let sel = |d: &str, n: &str| (PathBuf::from(d), Some(n.to_string()));
+        assert_eq!(parse(&[r"/select,C:\Users\Alice\file.txt"]), sel(r"C:\Users\Alice", "file.txt"));
+        assert_eq!(parse(&["/select", r"C:\Users\Alice\My Folder"]), sel(r"C:\Users\Alice", "My Folder"));
+        assert_eq!(parse(&["/n", r#"/select,"D:\Media\clip.mp4""#]), sel(r"D:\Media", "clip.mp4"));
+        assert_eq!(parse(&["/n,", "/e,", r"/SELECT,D:\Media\clip.mp4"]), sel(r"D:\Media", "clip.mp4"));
+        assert_eq!(parse(&[r"/e,/select,D:\Projects\WinRust\"]), sel(r"D:\Projects", "WinRust"));
+        assert_eq!(parse(&["--select,C:\\x\\a.txt"]), sel(r"C:\x", "a.txt"));
+        assert_eq!(parse(&["--select", r"C:\x\a.txt"]), sel(r"C:\x", "a.txt"));
+        assert_eq!(parse(&[r"--select=C:\Program", r"Files\App\app.exe"]), sel(r"C:\Program Files\App", "app.exe"));
+        assert_eq!(parse(&["/separate,/select,", r"C:\x\a.txt"]), sel(r"C:\x", "a.txt"));
+        // the switches that only open a folder, and the shapes of the folder itself
+        assert_eq!(parse(&[r"/root,C:\Windows"]), (PathBuf::from(r"C:\Windows"), None));
+        assert_eq!(parse(&["/e,", r"D:\Folder\"]), (PathBuf::from(r"D:\Folder"), None));
+        assert_eq!(parse(&["/reuse,D:"]), (PathBuf::from(r"D:\"), None));
+        assert_eq!(parse(&[r"C:\"]), (PathBuf::from(r"C:\"), None));
+        assert_eq!(parse(&[r"\\server\share\"]), (PathBuf::from(r"\\server\share"), None));
+        assert_eq!(parse(&[]), (PathBuf::from(r"C:\"), None));
+        assert_eq!(parse(&["/n"]), (PathBuf::from(r"C:\"), None));
+    }
+
+    #[test]
+    fn the_addresses_of_this_pc_open_our_page_and_every_other_shell_address_still_goes_to_explorer() {
+        for a in [&["shell:MyComputerFolder"][..], &["SHELL:mycomputerfolder"], &["/e,::{20d04fe0-3aea-1069-a2d8-08002b30309d}"], &["\"shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\""], &["/n,", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"]] {
+            assert_eq!(launch_target(args(a)), (fm::model::pc_dir(), None), "{a:?}");
+            assert_eq!(foreign_namespace(&args(a)), None, "{a:?}: not handed on, or Explorer would open it");
+        }
+        // the loop guard and control.exe's protection work on what is left
+        for a in ["shell:ControlPanelFolder", "::{26EE0668-A00A-44D7-9371-BEB064C98683}", "shell:MyComputerFolder\\", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}x"] {
+            assert_eq!(foreign_namespace(&args(&[a])).as_deref(), Some(a), "{a}");
+        }
+        assert_eq!(foreign_namespace(&args(&[r"C:\Users"])), None);
     }
 }

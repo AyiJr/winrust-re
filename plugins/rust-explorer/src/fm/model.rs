@@ -96,6 +96,14 @@ pub fn pc_dir() -> PathBuf {
     PathBuf::from("::pc")
 }
 
+/// Whether `s` (an argument of the command line, or what was typed in the address box) is the address of This PC that Windows uses:
+/// `shell:MyComputerFolder` or the class id of My Computer, with or without `shell:`.
+#[must_use]
+pub fn is_pc_address(s: &str) -> bool {
+    let s = s.trim().trim_matches('"');
+    ["shell:MyComputerFolder", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"].iter().any(|a| s.eq_ignore_ascii_case(a))
+}
+
 /// The Recycle Bin: a place of the window like This PC, no folder on disk. Its rows are the deleted items.
 #[must_use]
 pub fn bin_dir() -> PathBuf {

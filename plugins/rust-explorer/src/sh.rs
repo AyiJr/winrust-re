@@ -209,10 +209,23 @@ pub fn own_menu(h: *mut c_void, extra: &[(u32, &str)]) -> Option<u32> {
 
 /// Starts an OLE drag of `paths` (blocks until dropped). True when it ended in a drop on something the drag source may drop on: always
 /// false for ordinary files (nobody asks); for items out of the Recycle Bin, whether the drop went to a window of ours (see [`BinSource`]).
-pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<bool> {
+pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<bool> { drag_with(h, paths, None) }
+
+/// The picture the shell shows next to the pointer during a drag: a 32-bit bitmap with alpha (the shell owns it from the call on) and its size.
+pub struct Ghost { pub bitmap: windows::Win32::Graphics::Gdi::HBITMAP, pub w: i32, pub h: i32 }
+
+/// [`drag`] with a picture of its own to show, translucent (through `IDragSourceHelper`), in place of the shell's plain cursor.
+pub fn drag_with(h: *mut c_void, paths: &[PathBuf], ghost: Option<Ghost>) -> Result<bool> {
     unsafe {
         let hwnd = HWND(h);
         let data: IDataObject = ui(hwnd, paths)?;
+        // the helper stays alive until the drag is over
+        let helper = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
+        if let Some(g) = ghost.filter(|g| !g.bitmap.is_invalid() && g.w > 0 && g.h > 0) {
+            let shdi = SHDRAGIMAGE { sizeDragImage: SIZE { cx: g.w, cy: g.h }, ptOffset: POINT { x: g.w / 2, y: g.h / 2 }, hbmpDragImage: g.bitmap, crColorKey: COLORREF(0x00FF_00FF) };
+            // not taken: the bitmap is still ours
+            if helper.as_ref().is_none_or(|hp| hp.InitializeFromBitmap(&shdi, &data).is_err()) { let _ = windows::Win32::Graphics::Gdi::DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(g.bitmap.0)); }
+        }
         if !paths.is_empty() && paths.iter().all(|p| crate::recycle::is_bin_data(p)) {
             let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
             let src: IDropSource = BinSource { dropped: dropped.clone() }.into();

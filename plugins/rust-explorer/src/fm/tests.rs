@@ -1353,6 +1353,26 @@ fn the_recycle_bin_is_a_place_of_the_window_opened_from_the_sidebar_and_by_its_a
 }
 
 #[test]
+fn this_pc_opens_from_its_shell_addresses_in_the_address_box_and_up_from_a_drive_root_leads_to_it() {
+    let mut t = T::new("folder");
+    assert_eq!(t.dir(), r"C:\");
+    t.press(VK_BACK);
+    assert_eq!(t.dir(), "::pc");
+    t.press(VK_BACK);
+    assert_eq!(t.dir(), "::pc", "there is nothing above This PC");
+    for typed in ["shell:MyComputerFolder", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}", "\"SHELL:mycomputerfolder\""] {
+        t.alt(VK_LEFT);
+        assert_eq!(t.dir(), r"C:\");
+        t.ctrl(L);
+        t.fm.addr.set_text(typed);
+        t.press(VK_RETURN);
+        assert_eq!(t.dir(), "::pc", "{typed}");
+        assert!(!t.fm.addr_bad, "{typed}");
+        t.alt(VK_LEFT);
+    }
+}
+
+#[test]
 fn the_bin_lists_what_was_deleted_with_where_from_and_when_and_sorts_by_every_column() {
     let mut t = T::new("recycle-bin");
     let total: u64 = t.fm.bin.iter().map(|i| i.size).sum();
