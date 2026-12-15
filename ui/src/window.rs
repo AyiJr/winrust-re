@@ -321,6 +321,11 @@ impl Host {
                 HostReq::Stand(s) => later.push(Deferred::Stand(s)),
             }
         }
+        if let Some((w, h)) = self.fixed_px()
+            && client_px(self.hwnd) != (w, h)
+        {
+            later.push(Deferred::Size(w, h));
+        }
         if self.core.take_redraw() || self.lost || self.core.wants_frames(anim::now_ms()) {
             self.lost = false;
             self.frame();
@@ -347,6 +352,14 @@ impl Host {
                 SetCursor(cursor_handle(want));
             }
         }
+    }
+
+    /// The client area of a window that has one size only (`App::fixed_size`), device pixels; None while it is minimized.
+    fn fixed_px(&self) -> Option<(i32, i32)> {
+        let (w, h) = self.core.app.fixed_size()?;
+        let s = self.core.scale;
+        // SAFETY: a plain query on our own window.
+        (unsafe { IsIconic(self.hwnd) } == 0).then(|| ((w * s).round() as i32, (h * s).round() as i32))
     }
 
     fn set_dpi(&mut self, dpi: u32) {
@@ -509,6 +522,27 @@ pub(crate) enum Deferred {
     Close,
     Act(Act),
     Stand(Stand),
+    /// The client area of a window of one size only, device pixels.
+    Size(i32, i32),
+}
+
+/// Gives the window the client area `w` x `h`: the top left corner stays, unless the window would reach past the right or the lower edge of
+/// the work area.
+fn apply_size(hwnd: HWND, w: i32, h: i32) {
+    let Some(fr) = with(hwnd, |x| if x.composed { frame_px(x.dpi) } else { 0 }) else { return };
+    // SAFETY: calls on our own window and the monitor it is on, made with no borrow of the host held (the last one sends WM_SIZE).
+    unsafe {
+        let (mut r, mut mi): (RECT, MONITORINFO) = std::mem::zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        GetWindowRect(hwnd, &mut r);
+        let grows = w + 2 * fr > r.right - r.left || h + fr > r.bottom - r.top;
+        if grows && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+            let inside = |at: i32, end: i32, low: i32, high: i32| if end > high { (at + high - end).max(low.min(at)) } else { at };
+            r.left = inside(r.left, r.left + w + fr, mi.rcWork.left - fr, mi.rcWork.right);
+            r.top = inside(r.top, r.top + h, mi.rcWork.top, mi.rcWork.bottom);
+        }
+        SetWindowPos(hwnd, null_mut(), r.left, r.top, w + 2 * fr, h + fr, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 fn run_deferred(hwnd: HWND, later: Vec<Deferred>) {
@@ -517,6 +551,7 @@ fn run_deferred(hwnd: HWND, later: Vec<Deferred>) {
         unsafe {
             match d {
                 Deferred::Stand(s) => apply_stand(hwnd, s),
+                Deferred::Size(w, h) => apply_size(hwnd, w, h),
                 Deferred::Close | Deferred::Act(Act::Close) => {
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
@@ -647,7 +682,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // SAFETY: the system's own answer for the frame's invisible borders first.
             let def = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             if def != HT_CLIENT {
-                return def;
+                // the borders of a window of one size take hold of nothing
+                let fixed = (HTLEFT..=HTBOTTOMRIGHT).contains(&(def as u32)) && with(hwnd, |h| h.core.app.fixed_size().is_some()) == Some(true);
+                return if fixed { HTBORDER as LRESULT } else { def };
             }
             let (sx, sy) = xy(lp);
             let mut p = POINT { x: sx, y: sy };
@@ -680,9 +717,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return 0;
         }
         WM_GETMINMAXINFO => {
-            if let Some((mw, mh, fr, composed, full)) = with(hwnd, |h| {
-                let (mw, mh) = h.core.app.min_size();
-                (mw * h.core.scale, mh * h.core.scale, frame_px(h.dpi), h.composed, (h.stand == Stand::Full).then_some(h.full_size))
+            if let Some((mw, mh, fr, composed, full, fixed)) = with(hwnd, |h| {
+                let fixed = h.core.app.fixed_size();
+                let (mw, mh) = fixed.unwrap_or_else(|| h.core.app.min_size());
+                (mw * h.core.scale, mh * h.core.scale, frame_px(h.dpi), h.composed, (h.stand == Stand::Full).then_some(h.full_size), fixed.is_some())
             }) {
                 // SAFETY: lParam points to this message's MINMAXINFO.
                 unsafe {
@@ -692,6 +730,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Some((w, h)) = full {
                         // Windows would not let the window be larger than the primary monitor
                         (*mm).ptMaxTrackSize = POINT { x: w, y: h };
+                    } else if fixed {
+                        (*mm).ptMaxTrackSize = (*mm).ptMinTrackSize;
                     }
                 }
                 return 0;
@@ -1152,13 +1192,18 @@ pub(crate) fn create(app: Box<dyn App>, o: &Options, composed: bool, at: Option<
         let mut maxed = false;
         if let Some((r, m)) = o.place_file.as_ref().and_then(read_place) {
             (x, y, w, h, maxed) = (r.left, r.top, r.right - r.left, r.bottom - r.top, m);
+            if app.fixed_size().is_some() {
+                (w, h, maxed) = (cw + 2 * fr, ch + fr, false);
+            }
         }
+        // a window of one size has no maximizing: no double click on its caption, no Win+Up, no snapping
+        let style = if app.fixed_size().is_some() { WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX } else { WS_OVERLAPPEDWINDOW };
         if let Some((ax, ay)) = at {
             (x, y) = (ax, ay);
         }
         let title = app.title();
         MAKING.set(composed);
-        let hwnd = CreateWindowExW(ex, class.as_ptr(), wide(&title).as_ptr(), WS_OVERLAPPEDWINDOW, x, y, w, h, null_mut(), null_mut(), hi, null());
+        let hwnd = CreateWindowExW(ex, class.as_ptr(), wide(&title).as_ptr(), style, x, y, w, h, null_mut(), null_mut(), hi, null());
         if hwnd.is_null() {
             return None;
         }
