@@ -106,7 +106,15 @@ pub enum Act {
     CopyCmd,
     RuleLower,
     RuleNotify,
+    /// "Always use priority": this class for the program of the picked row (the process menu), or for the rule's own program (the rule's menu).
+    RulePrio(u32),
+    /// "Don't set": the program's priority rule goes.
+    RuleNone,
+    /// The picked rule on or off.
+    RuleToggle,
     RuleDelete,
+    /// A row of a menu that is greyed: it is numbered like the others, and it does nothing.
+    Nothing,
     SvcStart,
     SvcStop,
     StartEnable,
@@ -401,6 +409,14 @@ impl Tm {
         self.sel.as_ref().and_then(|k| self.rows.iter().find(|r| &r.key == k))
     }
 
+    /// The rule the picked row of the Rules page is.
+    pub fn selected_rule(&self) -> Option<&store::Rule> {
+        if self.page != Page::Rules {
+            return None;
+        }
+        self.selected_row().and_then(|r| r.key.parse::<usize>().ok()).and_then(|i| self.d.rules.get(i))
+    }
+
     fn toggle_expand(&mut self, key: &str) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.to_string());
@@ -623,7 +639,7 @@ impl Tm {
             Page::Startup | Page::Users => vec![more],
             Page::Insights => vec![(HeadAct::Do(Act::CheckSlow), if self.slow_chk.is_some() { t!("Проверяем…", "Checking\u{2026}", ja: "確認中…", pt: "Verificando…", zh: "检查中…") } else { t!("Проверить снова", "Check again", ja: "もう一度確認", pt: "Verificar de novo", zh: "重新检查") }, crate::look::I_TW_UPD, self.slow_chk.is_none())],
             Page::History => vec![(HeadAct::Do(Act::ClearHistory), t!("Удалить историю использования", "Delete usage history", ja: "使用履歴を削除", pt: "Excluir histórico de uso", zh: "删除使用历史记录"), crate::look::I_TRASH, !self.d.hist.is_empty()), more],
-            Page::Rules => vec![(HeadAct::Do(Act::RuleDelete), t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则"), crate::look::I_TRASH, has), more],
+            Page::Rules => vec![(HeadAct::Do(Act::RuleToggle), if self.selected_rule().is_some_and(|r| !r.enabled) { t!("Включить", "Turn on", ja: "オンにする", pt: "Ligar", zh: "开启") } else { t!("Выключить", "Turn off", ja: "オフにする", pt: "Desligar", zh: "关闭") }, crate::look::I_POWER, has), (HeadAct::Do(Act::RuleDelete), t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则"), crate::look::I_TRASH, has), more],
             _ => vec![],
         }
     }

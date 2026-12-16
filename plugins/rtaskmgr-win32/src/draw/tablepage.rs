@@ -53,6 +53,9 @@ impl Tm {
     fn draw_table_row(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, i: usize, row: &Row, rr: Rect, lay: &[(f32, f32)]) {
         let spec = table_spec(self.page);
         let cy = rr.cy();
+        // a rule that is off is dimmed whole; its Action pill says "Off"
+        let rule = if self.page == Page::Rules { row.key.parse::<usize>().ok().and_then(|i| self.d.rules.get(i)) } else { None };
+        let off = rule.is_some_and(|r| !r.enabled);
         for (k, ((x, w), &(mi, _, _))) in lay.iter().zip(spec.iter()).enumerate() {
             let cell = Rect::new(rr.x + 12.0 + x, rr.y, *w, rr.h);
             let inner = Rect::new(cell.x + 8.0, cell.y, (cell.w - 16.0).max(0.0), cell.h);
@@ -112,14 +115,16 @@ impl Tm {
                     }
                 }
                 (Page::Rules, 2) => {
-                    let lower = text == t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级");
-                    pill(c, inner.x, cy, text, if lower { look::green_soft() } else { ink(0.06) }, if lower { look::GREEN } else { T3 }, None, true);
+                    // green: a rule that is on and changes a priority; grey: one that only tells, and any that is off
+                    let green = rule.is_some_and(|r| r.enabled && r.act != crate::store::RuleAct::Notify);
+                    pill(c, inner.x, cy, text, if green { look::green_soft() } else { ink(0.06) }, if green { look::GREEN } else { T3 }, None, true);
                 }
                 (Page::Rules, 0) | (Page::Services, 0) => {
-                    c.text_fit(text, inner, F12.tabular(), T1, Align::Start);
+                    c.text_fit(text, inner, F12.tabular(), if off { T3 } else { T1 }, Align::Start);
                 }
+                (Page::Rules, 1) => c.text_fit(text, inner, F13, if off { T3 } else { T2 }, Align::Start),
                 (Page::Rules, 3) => {
-                    c.text_fit(text, inner, num(), if text == "0" { T3 } else { T1 }, Align::End);
+                    c.text_fit(text, inner, num(), if text == "0" || off { T3 } else { T1 }, Align::End);
                 }
                 (Page::Details, _) => {
                     let dim = text.starts_with("0 ") || text == "0%" || text == "0,0%";

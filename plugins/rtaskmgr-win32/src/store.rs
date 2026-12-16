@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
 pub enum RuleAct {
     Lower,  // понизить приоритет
     Notify, // только уведомить
+    Priority(u32), // keep this CPU priority class whenever the process runs ("Always use priority")
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -14,6 +15,34 @@ pub struct Rule {
     pub secs: u32,    // сколько секунд подряд выше порога
     pub act: RuleAct,
     pub hits: u32,
+    pub enabled: bool, // a rule that is off stays on the page and does nothing
+}
+
+impl Rule {
+    /// Whether this rule is on and is about the program called `name` (any case).
+    pub fn matches(&self, name: &str) -> bool {
+        self.enabled && (self.proc == "*" || self.proc == name.to_lowercase())
+    }
+}
+
+/// `priority:<class>` of the settings file, when the class is one of the five the program offers (no real-time).
+fn priority_action(text: &str) -> Option<RuleAct> {
+    let class: u32 = text.strip_prefix("priority:")?.parse().ok()?;
+    crate::sys::PRIORITIES.iter().any(|p| p.1 == class).then_some(RuleAct::Priority(class))
+}
+
+/// One "always use priority" rule per program: choosing another priority for it edits the rule it has (and turns it on again).
+pub fn set_priority_rule(rules: &mut Vec<Rule>, name: &str, class: u32) {
+    let name = name.trim().to_lowercase();
+    let Some(act) = priority_action(&format!("priority:{class}")) else { return };
+    if name.is_empty() || name.contains(['|', '\n', '\r', '*']) {
+        return;
+    }
+    if let Some(r) = rules.iter_mut().find(|r| r.proc == name && matches!(r.act, RuleAct::Priority(_))) {
+        (r.act, r.enabled, r.hits) = (act, true, 0);
+    } else {
+        rules.push(Rule { proc: name, cpu: 0.0, secs: 0, act, hits: 0, enabled: true });
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +98,15 @@ pub fn render(s: &Settings) -> String {
         t += &format!("colw={p}:{}\n", ws.iter().map(f32::to_string).collect::<Vec<_>>().join(","));
     }
     for r in &s.rules {
-        t += &format!("rule={}|{}|{}|{}|{}\n", r.proc, r.cpu, r.secs, if r.act == RuleAct::Lower { "lower" } else { "notify" }, r.hits);
+        let act = match r.act {
+            RuleAct::Lower => "lower".to_string(),
+            RuleAct::Notify => "notify".to_string(),
+            RuleAct::Priority(class) => format!("priority:{class}"),
+        };
+        // an enabled CPU-threshold rule keeps the record it always had (an older version reads it); a priority rule or a rule
+        // that is off says so in a sixth field, which an older version does not understand and skips whole
+        let state = if r.enabled && !matches!(r.act, RuleAct::Priority(_)) { String::new() } else { format!("|{}", u8::from(r.enabled)) };
+        t += &format!("rule={}|{}|{}|{act}|{}{state}\n", r.proc, r.cpu, r.secs, r.hits);
     }
     for l in &s.run {
         t += &format!("run={l}\n");
@@ -105,15 +142,27 @@ pub fn parse(text: &str) -> Settings {
             }
             "rule" => {
                 let p: Vec<&str> = v.split('|').collect();
-                if let [name, cpu, secs, act, hits] = p[..]
+                if let [name, cpu, secs, act, hits, ref rest @ ..] = p[..]
+                    && rest.len() <= 1
+                    && rest.iter().all(|v| matches!(*v, "0" | "1"))
+                    && !name.trim().is_empty()
                     && let (Ok(cpu), Ok(secs)) = (cpu.parse(), secs.parse()) {
-                        s.rules.push(Rule {
-                            proc: name.to_string(),
-                            cpu,
-                            secs,
-                            act: if act == "lower" { RuleAct::Lower } else { RuleAct::Notify },
-                            hits: hits.parse().unwrap_or(0),
-                        });
+                        // a priority this version does not know is dropped, not turned into a notification
+                        let act = match act {
+                            "lower" => Some(RuleAct::Lower),
+                            "notify" => Some(RuleAct::Notify),
+                            other => priority_action(other),
+                        };
+                        if let Some(act) = act {
+                            s.rules.push(Rule {
+                                proc: name.to_lowercase(),
+                                cpu,
+                                secs,
+                                act,
+                                hits: hits.parse().unwrap_or(0),
+                                enabled: rest.first().is_none_or(|v| *v == "1"),
+                            });
+                        }
                     }
             }
             "run" if !v.trim().is_empty() && s.run.len() < RUN_MAX => s.run.push(v.trim().to_string()),
@@ -174,11 +223,45 @@ mod tests {
     #[test]
     fn settings_roundtrip() {
         let mut s = Settings { view: 3, sort: 5, theme: 1, etw: true, gpu_temp_always: true, desc: false, to_tray: true, tray_asked: true, ..Default::default() };
-        s.rules.push(Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: RuleAct::Lower, hits: 2 });
+        s.rules.push(Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: RuleAct::Lower, hits: 2, enabled: true });
         s.colw.insert(0, vec![0.0, 164.5, 88.0]);
         s.colw.insert(5, vec![200.0]);
         assert_eq!(parse(&render(&s)), s);
         assert!(parse("colw=0:120,wide\ncolw=x:1\ncolw=1:NaN\ncolw=7").colw.is_empty(), "a width line that is not numbers is not read");
+    }
+
+    #[test]
+    fn a_priority_rule_is_one_per_program_and_survives_the_file_on_or_off() {
+        use winapi::um::winbase::{BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS};
+        let mut s = Settings { rules: parse("rule=Chrome.EXE|25|60|lower|3").rules, ..Default::default() };
+        assert_eq!(s.rules[0].proc, "chrome.exe", "names are kept in lower case");
+        assert_eq!(render(&s), render(&parse(&render(&s))), "the old record stays as it was");
+        assert!(render(&s).contains("rule=chrome.exe|25|60|lower|3\n"));
+        let old = s.rules[0].clone();
+        set_priority_rule(&mut s.rules, "Chrome.EXE", HIGH_PRIORITY_CLASS);
+        set_priority_rule(&mut s.rules, "chrome.exe", BELOW_NORMAL_PRIORITY_CLASS);
+        assert_eq!(s.rules.len(), 2, "the second priority edits the first one, next to the CPU rule");
+        assert_eq!((s.rules[0].clone(), s.rules[1].act), (old, RuleAct::Priority(BELOW_NORMAL_PRIORITY_CLASS)));
+        s.rules[1].enabled = false;
+        assert!(!s.rules[1].matches("chrome.exe") && s.rules[0].matches("CHROME.exe"));
+        assert_eq!(parse(&render(&s)), s, "off stays off");
+        set_priority_rule(&mut s.rules, "CHROME.EXE", HIGH_PRIORITY_CLASS);
+        assert!(s.rules[1].enabled, "choosing a priority turns the rule on");
+        for (_, class) in crate::sys::PRIORITIES.iter() {
+            set_priority_rule(&mut s.rules, &format!("p{class}.exe"), *class);
+        }
+        assert_eq!(parse(&render(&s)), s, "all five priorities come back from the file");
+    }
+
+    #[test]
+    fn a_priority_that_cannot_be_kept_is_not_a_rule() {
+        let s = parse("rule=a.exe|0|0|priority:256|0|1\nrule=a.exe|0|0|priority:x|0\nrule=a.exe|0|0|other|0\nrule=a.exe|0|0|priority:32|0|2\nrule=|0|0|priority:32|0");
+        assert!(s.rules.is_empty(), "real-time, a word, an unknown action, a state that is not 0 or 1, no name: none is read");
+        let mut rules = vec![];
+        for (name, class) in [("a.exe", 256), ("*", 32), ("b|c.exe", 32), (" ", 32)] {
+            set_priority_rule(&mut rules, name, class);
+        }
+        assert!(rules.is_empty());
     }
 
     #[test]
