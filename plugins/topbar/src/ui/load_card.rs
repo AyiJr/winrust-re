@@ -13,6 +13,8 @@ use super::panel::{Along, Button, Content, Cx, Entry, Frame, Id, Look, Origin, P
 const W: f32 = 264.0;
 const H: f32 = 268.0;
 const PAD: f32 = 14.0;
+/// The network's card has no three rows (24 each) and loses their room.
+const NO_ROWS: f32 = 72.0;
 const T1: Rgba = Rgba::css(236, 238, 244, 1.0);
 const T2: Rgba = Rgba::css(163, 169, 184, 1.0);
 const T3: Rgba = Rgba::css(138, 144, 162, 1.0);
@@ -33,6 +35,8 @@ pub struct Row {
 pub struct Data {
     /// The processor's card, not the memory's.
     pub cpu: bool,
+    /// The network's card: its pill says the connection ("Wi-Fi", "Ethernet", "Offline"); it has no rows of programs.
+    pub net: Option<String>,
     pub pct: i32,
     /// The value in large type, its unit beside it and the smaller figure at the right edge (`23`, `%`, `2.85 GHz`; `7.7`,
     /// `of 16 GB`, `48%`).
@@ -86,7 +90,7 @@ impl Content for LoadCard {
     }
 
     fn size(&mut self, _g: &mut Gfx) -> (f32, f32) {
-        (W, H)
+        (W, if self.data.net.is_some() { H - NO_ROWS } else { H })
     }
 
     fn activates(&self) -> bool {
@@ -101,13 +105,17 @@ impl Content for LoadCard {
         let inner = W - 2.0 * PAD;
 
         // the name, and how it is doing
-        let title = if d.cpu {
+        let title = if d.net.is_some() {
+            t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络")
+        } else if d.cpu {
             t!("Процессор", "Processor", ja: "プロセッサ", pt: "Processador", zh: "处理器")
         } else {
             t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存")
         };
         c.text(&title.to_uppercase(), Rect::new(PAD, PAD, inner, 20.0), Font::new(11.0, 600).tracking(0.07), T3, Align::Start);
-        let status = if hot {
+        let status = if let Some(s) = &d.net {
+            s.as_str()
+        } else if hot {
             t!("Высокая нагрузка", "High load", ja: "高負荷", pt: "Carga alta", zh: "负载高")
         } else {
             t!("Норма", "Normal", ja: "正常", pt: "Normal", zh: "正常")
@@ -149,9 +157,16 @@ impl Content for LoadCard {
             c.text(&r.value, Rect::new(W - PAD - 52.0, y, 52.0, 24.0), row_font.tabular(), T1, Align::End);
         }
 
-        c.fill(Rect::new(PAD, 233.0, inner, 1.0), 0.0, Rgba::white(0.08));
-        let foot = t!("Нажмите — Диспетчер задач", "Click to open Task Manager", ja: "クリックでタスク マネージャー", pt: "Clique para abrir o Gerenciador", zh: "单击打开任务管理器");
-        c.text(foot, Rect::new(PAD, 243.0, inner, 14.0), Font::new(11.5, 400), T3, Align::Start);
+        let dy = if d.net.is_some() { NO_ROWS } else { 0.0 };
+        if d.net.is_none() {
+            c.fill(Rect::new(PAD, 233.0, inner, 1.0), 0.0, Rgba::white(0.08));
+        }
+        let foot = if d.net.is_some() {
+            t!("Нажмите — параметры сети", "Click for network settings", ja: "クリックでネットワーク設定", pt: "Clique para configurações de rede", zh: "单击打开网络设置")
+        } else {
+            t!("Нажмите — Диспетчер задач", "Click to open Task Manager", ja: "クリックでタスク マネージャー", pt: "Clique para abrir o Gerenciador", zh: "单击打开任务管理器")
+        };
+        c.text(foot, Rect::new(PAD, 243.0 - dy, inner, 14.0), Font::new(11.5, 400), T3, Align::Start);
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<i32> {
@@ -172,7 +187,7 @@ mod tests {
     use super::*;
 
     fn data(cpu: bool) -> Data {
-        Data { cpu, pct: if cpu { 92 } else { 48 }, big: "92".into(), unit: "%".into(), sub: String::new(), hist: [0.5; 24], rows: Vec::new() }
+        Data { cpu, net: None, pct: if cpu { 92 } else { 48 }, big: "92".into(), unit: "%".into(), sub: String::new(), hist: [0.5; 24], rows: Vec::new() }
     }
 
     #[test]

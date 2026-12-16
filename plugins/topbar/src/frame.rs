@@ -124,7 +124,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         alarm: if full { alarms_live::pill() } else { None },
         desk_on: desk_on_for(bar),
         // the load capsule is the main bar's alone
-        mon: if bar.main { load::segs(i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get()) } else { Vec::new() },
+        mon: if bar.main { load::segs(i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get(), i18n::style::NET_WIDGET.get()) } else { Vec::new() },
         mon_graph: i18n::style::LOAD_GRAPH.get(),
         tray2,
         chevron: full && !over_idx().is_empty(),

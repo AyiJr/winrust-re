@@ -149,6 +149,18 @@ fn mon(c: &mut Canvas<'_>, it: &Item, seg: &MonSeg, v: &View, m: &Motion, now: u
         let line = if vert { Rect::new(r.x + r.w * 0.22, r.y - 3.0, r.w * 0.56, 1.0) } else { Rect::new(r.x - 3.0, r.y + r.h * 0.22, 1.0, r.h * 0.56) };
         c.fill(line, 0.0, Rgba::white(0.1));
     }
+    if let Some((dn, up)) = &seg.net {
+        // `.nsp`: two lines of 12.5, the arrows 600 in their colours (down #5bc8af, up #62a0ea), the speeds 500 tabular
+        let (arrow, digits) = (Font::new(10.5, 600), Font::new(10.5, 500).tabular());
+        let (x, top) = if vert { (r.cx() - NET_TEXT / 2.0 + 6.0, r.y + 7.0) } else { (r.x + d.gap, r.cy() - 12.5) };
+        for (i, (sign, val, col)) in [("↓", dn, 0x5bc8af), ("↑", up, 0x62a0ea)].into_iter().enumerate() {
+            let line = Rect::new(x, top + 12.5 * i as f32, NET_TEXT, 12.5);
+            c.text(sign, line, arrow, Rgba::hex(col), Align::Start);
+            let sw = c.measure(sign, arrow);
+            c.text(val, Rect::new(line.x + sw + 3.0, line.y, NET_TEXT, 12.5), digits, pal.text, Align::Start);
+        }
+        return;
+    }
     let ink = if hot { HOT } else { pal.accent.accent_text() };
     let pulse = if hot { breathe(now, 1600, 0.35) } else { 1.0 };
     let graph = v.mon_graph && !vert;

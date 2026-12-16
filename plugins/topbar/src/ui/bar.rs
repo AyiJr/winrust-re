@@ -43,6 +43,8 @@ pub mod keys {
     /// The two segments of the load capsule: the processor's and the memory's.
     pub const MON_CPU: i32 = -20;
     pub const MON_RAM: i32 = -21;
+    /// The network's segment after them: the download and upload speed.
+    pub const MON_NET: i32 = -22;
     /// A lighter bar's own arrow and the tray icons chosen for it: `TAPP2 + slot`, like `TAPP`.
     pub const TAPP2: i32 = -2000;
 }
@@ -130,6 +132,8 @@ pub struct MonSeg {
     pub pct: i32,
     /// The last minute as twelve bars, oldest first, each 0..1 of the graph's height.
     pub bars: [f32; 12],
+    /// The network's segment: the download and upload speed as text ("1.2M", "34K"; "—" without a connection).
+    pub net: Option<(String, String)>,
 }
 
 /// The sizes of the load capsule for a bar size (the mockup's `.monwrap`, `.mz0`, `.mz2`): the capsule's height, the ring, the
@@ -167,12 +171,27 @@ impl MonDim {
         3.0 * self.gap + 1.0 + if graph { self.graph.0 } else { self.ring } + self.text
     }
 
+    /// The network's segment along a horizontal bar: the same padding around its two lines, 50 wide (`.nsp`).
+    #[must_use]
+    pub fn net_w(&self) -> f32 {
+        2.0 * self.gap + 1.0 + NET_TEXT
+    }
+
+    /// The network's segment along a vertical bar: its two lines of 12.5 between the same paddings.
+    #[must_use]
+    pub fn net_h(&self) -> f32 {
+        7.0 + 25.0 + 6.0
+    }
+
     /// A segment along a vertical bar: `padding: 7px 0 6px`, the ring, 3 px, the text column.
     #[must_use]
     pub fn seg_h(&self) -> f32 {
         7.0 + self.ring + 3.0 + self.text_h() + 6.0
     }
 }
+
+/// The width of the network's two lines (`.nsp`: 50 px of 10.5 px monospace digits).
+pub const NET_TEXT: f32 = 50.0;
 
 /// From 85 % a segment is under high load: it turns amber.
 pub const MON_HOT: i32 = 85;
@@ -450,7 +469,12 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         // `.monwrap`: 2 px of padding around the segments, 5 px between them (the group's own gap is part of both)
         let (d, gap) = (mon_dim(v.size), if dock { 0.0 } else { 2.0 });
         for (i, seg) in v.mon.iter().enumerate() {
-            let mut cell = if vert { Cell::btn(Kind::Mon, seg.key, i, d.seg_h(), bw - 4.0) } else { Cell::btn(Kind::Mon, seg.key, i, d.seg_w(v.mon_graph), d.h - 4.0) };
+            let mut cell = match (vert, seg.net.is_some()) {
+                (true, false) => Cell::btn(Kind::Mon, seg.key, i, d.seg_h(), bw - 4.0),
+                (true, true) => Cell::btn(Kind::Mon, seg.key, i, d.net_h(), bw - 4.0),
+                (false, false) => Cell::btn(Kind::Mon, seg.key, i, d.seg_w(v.mon_graph), d.h - 4.0),
+                (false, true) => Cell::btn(Kind::Mon, seg.key, i, d.net_w(), d.h - 4.0),
+            };
             cell.mb = if i == 0 { 2.0 } else { 5.0 - gap };
             cell.ma = if i + 1 == v.mon.len() { 2.0 } else { 0.0 };
             right.push(cell);

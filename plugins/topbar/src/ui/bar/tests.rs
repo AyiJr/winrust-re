@@ -423,7 +423,7 @@ fn the_recording_button_stands_before_the_clock_and_takes_room_only_while_record
 }
 
 fn segs(cpu: i32, ram: i32) -> Vec<MonSeg> {
-    vec![MonSeg { key: MON_CPU, pct: cpu, bars: [0.5; 12] }, MonSeg { key: MON_RAM, pct: ram, bars: [0.5; 12] }]
+    vec![MonSeg { key: MON_CPU, pct: cpu, bars: [0.5; 12], net: None }, MonSeg { key: MON_RAM, pct: ram, bars: [0.5; 12], net: None }]
 }
 
 #[test]

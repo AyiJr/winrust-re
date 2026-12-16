@@ -31,6 +31,40 @@ struct Load {
     procs: Option<Procs>,
     /// The card's rows: the heaviest on the processor, the heaviest in memory.
     top: [Vec<Row>; 2],
+    /// The network: bytes a second received over the last minute and sent at the last reading, the interface of the default
+    /// route with its byte counters at the last reading, and whether there is a route at all.
+    dn: VecDeque<u64>,
+    up: u64,
+    octets: Option<(u32, u64, u64)>,
+    online: bool,
+}
+
+/// The interface that carries the default route, and the bytes it has received and sent; `None` without a route.
+fn net_now() -> Option<(u32, u64, u64)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry2, MIB_IF_ROW2};
+    let mut idx = 0u32;
+    // SAFETY: plain out-parameters.
+    unsafe {
+        if GetBestInterface(0, &mut idx) != 0 {
+            return None;
+        }
+        let mut row: MIB_IF_ROW2 = zeroed();
+        row.InterfaceIndex = idx;
+        (GetIfEntry2(&mut row) == 0).then_some((idx, row.InOctets, row.OutOctets))
+    }
+}
+
+/// A speed in no more than four characters (`.nsp`): `0`, `512B`, `34K`, `1.2M`, `999M`, `1.1G`.
+pub(crate) fn speed(bps: u64) -> String {
+    let m = bps as f64 / f64::from(1u32 << 20);
+    match bps {
+        0 => "0".into(),
+        1..1024 => format!("{bps}B"),
+        _ if bps < 1000 * 1024 => format!("{}K", bps / 1024),
+        _ if m < 9.95 => format!("{}M", dec(m, 1)),
+        _ if m < 999.5 => format!("{m:.0}M"),
+        _ => format!("{}G", dec(m / 1024.0, 1)),
+    }
 }
 
 thread_local! {
@@ -193,7 +227,7 @@ unsafe fn nice_name(image: &str, pid: u32) -> String {
 
 /// The card is on the screen, or the pointer rests on a segment and it is about to be.
 unsafe fn watched() -> bool {
-    let is_seg = |k: i32| matches!(k, MON_CPU | MON_RAM);
+    let is_seg = |k: i32| matches!(k, MON_CPU | MON_RAM | MON_NET);
     (ui::panel::is_open(ui::panel::Id::Preview) && is_seg(hover_btn())) || bars::main_bar().is_some_and(|b| is_seg(b.hot.get()))
 }
 
@@ -217,7 +251,7 @@ unsafe fn look_at_processes() {
 
 /// The main bar's tick, once a second. With both widgets off it reads nothing and forgets what it had.
 pub(crate) unsafe fn tick() {
-    if !i18n::style::CPU_WIDGET.get() && !i18n::style::RAM_WIDGET.get() {
+    if !i18n::style::CPU_WIDGET.get() && !i18n::style::RAM_WIDGET.get() && !i18n::style::NET_WIDGET.get() {
         LOAD.with_borrow_mut(|l| {
             if l.times.is_some() {
                 *l = Load::default();
@@ -226,6 +260,7 @@ pub(crate) unsafe fn tick() {
         return;
     }
     let (times, mem) = (sys_times(), memory());
+    let net = i18n::style::NET_WIDGET.get().then(net_now);
     LOAD.with_borrow_mut(|l| {
         let push = |h: &mut VecDeque<u8>, v: u8| {
             if h.len() == MINUTE {
@@ -238,6 +273,19 @@ pub(crate) unsafe fn tick() {
         }
         push(&mut l.ram, if mem.0 == 0 { 0 } else { (100.0 * mem.1 as f64 / mem.0 as f64).round() as u8 });
         l.mem = mem;
+        if let Some(cur) = net {
+            // a new interface (the cable came in) starts its counting over
+            let last = std::mem::replace(&mut l.octets, cur);
+            let (dn, up) = match (last, cur) {
+                (Some(p), Some(c)) if p.0 == c.0 => (c.1.saturating_sub(p.1), c.2.saturating_sub(p.2)),
+                _ => (0, 0),
+            };
+            if l.dn.len() == MINUTE {
+                l.dn.pop_front();
+            }
+            l.dn.push_back(dn);
+            (l.up, l.online) = (up, cur.is_some());
+        }
     });
     if watched() {
         look_at_processes();
@@ -259,15 +307,58 @@ pub(crate) unsafe fn hovered() {
     }
 }
 
-/// The segments of the capsule for the widgets that are on (`cpu`, `ram`).
-pub(crate) fn segs(cpu: bool, ram: bool) -> Vec<barui::MonSeg> {
+/// The segments of the capsule for the widgets that are on (`cpu`, `ram`, `net`).
+pub(crate) fn segs(cpu: bool, ram: bool, net: bool) -> Vec<barui::MonSeg> {
     LOAD.with_borrow(|l| {
-        [(cpu, MON_CPU, &l.cpu), (ram, MON_RAM, &l.ram)]
+        let mut segs: Vec<_> = [(cpu, MON_CPU, &l.cpu), (ram, MON_RAM, &l.ram)]
             .into_iter()
             .filter(|s| s.0)
-            .map(|(_, key, h)| barui::MonSeg { key, pct: h.back().copied().map_or(0, i32::from), bars: bars(h, key == MON_CPU, 2.4 / 18.0) })
-            .collect()
+            .map(|(_, key, h)| barui::MonSeg { key, pct: h.back().copied().map_or(0, i32::from), bars: bars(h, key == MON_CPU, 2.4 / 18.0), net: None })
+            .collect();
+        if net {
+            let text = |v: u64| if l.online { speed(v) } else { "—".into() };
+            segs.push(barui::MonSeg { key: MON_NET, pct: 0, bars: [0.0; 12], net: Some((text(l.dn.back().copied().unwrap_or(0)), text(l.up))) });
+        }
+        segs
     })
+}
+
+/// What the network's card shows now: the download in large type, the upload beside it, the minute of downloads.
+pub(crate) fn net_card(_: bool) -> Data {
+    LOAD.with_borrow(|l| {
+        let (dn, up) = (l.dn.back().copied().unwrap_or(0), l.up);
+        let status = if !l.online {
+            t!("Нет подключения", "Offline", ja: "オフライン", pt: "Sem conexão", zh: "离线").to_string()
+        } else if matches!(status::net(), status::Link::Cable) {
+            "Ethernet".to_string()
+        } else {
+            "Wi-Fi".to_string()
+        };
+        let (big, unit) = match (l.online, dn >= 1000 * 1024) {
+            (false, _) => ("—".to_string(), String::new()),
+            (true, false) => ((dn / 1024).to_string(), t!("КБ/с загрузка", "KB/s down", ja: "KB/s 下り", pt: "KB/s download", zh: "KB/s 下载").to_string()),
+            (true, true) => (dec(dn as f64 / f64::from(1u32 << 20), 1), t!("МБ/с загрузка", "MB/s down", ja: "MB/s 下り", pt: "MB/s download", zh: "MB/s 下载").to_string()),
+        };
+        let sub = if l.online { format!("{}{}", up / 1024, t!(" КБ/с отдача", " KB/s up", ja: " KB/s 上り", pt: " KB/s upload", zh: " KB/s 上传")) } else { String::new() };
+        // the minute scaled to its busiest second, a flat line without a connection
+        let top = l.dn.iter().copied().max().unwrap_or(0).max(1) as f64;
+        let pct: VecDeque<u8> = l.dn.iter().map(|&v| if l.online { (100.0 * v as f64 / top).round() as u8 } else { 0 }).collect();
+        Data { cpu: false, net: Some(status), pct: 0, big, unit, sub, hist: bars(&pct, false, 0.06), rows: Vec::new() }
+    })
+}
+
+/// Opens Windows' network settings (a click on the network's segment or its card).
+pub(crate) unsafe fn open_net() {
+    open(&wide("ms-settings:network"));
+}
+
+/// The mockup's network for the pictures: a minute of downloads that ends at 1.2 MB/s and 34 KB/s up, or no connection.
+pub(crate) fn demo_net(online: bool) {
+    LOAD.with_borrow_mut(|l| {
+        l.dn = (0..MINUTE).map(|i| ((380.0 + 420.0 * ((i as f32 * 0.4).sin() + 1.0)) * 1024.0) as u64).collect();
+        *l.dn.back_mut().expect("a minute") = 1229 * 1024;
+        (l.up, l.online) = (34 * 1024, online);
+    });
 }
 
 /// What the card shows now.
@@ -283,13 +374,18 @@ pub(crate) fn card(cpu: bool) -> Data {
             let all = gb(l.mem.0).round() as u64;
             (dec(gb(l.mem.1), 1), tf!("из {all} ГБ", "of {all} GB", ja: "/ {all} GB", pt: "de {all} GB", zh: "/ {all} GB"), format!("{pct}%"))
         };
-        Data { cpu, pct, big, unit, sub, hist: bars(h, cpu, 0.06), rows: l.top[usize::from(!cpu)].clone() }
+        Data { cpu, net: None, pct, big, unit, sub, hist: bars(h, cpu, 0.06), rows: l.top[usize::from(!cpu)].clone() }
     })
 }
 
 /// Shows the card over segment `key` of the bar being served.
 pub(crate) unsafe fn card_open(key: i32) {
     let Some(a) = anchor(key) else { return };
+    let gap = barui::mon_tip_gap(&shape(), i18n::style::bar_size());
+    if key == MON_NET {
+        hover_panel(key, Box::new(LoadCard::new(false, net_card, a.side, gap, || unsafe { open_net() })), a);
+        return;
+    }
     look_at_processes();
     let gap = barui::mon_tip_gap(&shape(), i18n::style::bar_size());
     hover_panel(key, Box::new(LoadCard::new(key == MON_CPU, card, a.side, gap, || unsafe { open_perf() })), a);
@@ -332,12 +428,20 @@ pub(crate) fn demo(cpu: u8, ram: u8) {
         mhz: 2100 + 23 * u32::from(cpu),
         procs: None,
         top: rows(top, f32::from(cpu), |n, _| n.to_string()),
+        ..Load::default()
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_speed_takes_four_characters_at_most() {
+        let k = 1024;
+        assert_eq!([0, 512, 34 * k, 1229 * k, 999 * k * k, 1150 * k * k].map(|v| speed(v).replace(',', ".")), ["0", "512B", "34K", "1.2M", "999M", "1.1G"]);
+        assert_eq!(speed(1000 * k).replace(',', "."), "1.0M", "1000K would be five");
+    }
 
     #[test]
     fn the_load_is_the_share_of_the_time_the_processors_were_not_idle() {
@@ -412,15 +516,15 @@ mod tests {
     #[test]
     fn the_capsule_shows_the_widgets_that_are_on_and_the_card_reads_the_same_minute() {
         demo(23, 48);
-        assert_eq!(segs(true, true).iter().map(|s| (s.key, s.pct)).collect::<Vec<_>>(), [(MON_CPU, 23), (MON_RAM, 48)]);
-        assert_eq!(segs(false, true).iter().map(|s| s.key).collect::<Vec<_>>(), [MON_RAM]);
-        assert!(segs(false, false).is_empty());
+        assert_eq!(segs(true, true, false).iter().map(|s| (s.key, s.pct)).collect::<Vec<_>>(), [(MON_CPU, 23), (MON_RAM, 48)]);
+        assert_eq!(segs(false, true, false).iter().map(|s| s.key).collect::<Vec<_>>(), [MON_RAM]);
+        assert!(segs(false, false, false).is_empty());
         let (cpu, ram) = (card(true), card(false));
         assert_eq!((cpu.big.as_str(), cpu.unit.as_str(), cpu.sub.as_str()), ("23", "%", "2,63 ГГц"));
         assert_eq!((ram.big.as_str(), ram.unit.as_str(), ram.sub.as_str()), ("7,7", "из 16 ГБ", "48%"));
         assert_eq!((cpu.rows.len(), ram.rows[0].name.as_str()), (3, "Microsoft Edge"));
         demo(92, 88);
-        assert!(segs(true, true).iter().all(|s| s.pct >= barui::MON_HOT));
+        assert!(segs(true, true, false).iter().all(|s| s.pct >= barui::MON_HOT));
         LOAD.set(Load::default());
     }
 }

@@ -297,6 +297,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     if cpu.is_some() || ram.is_some() {
         load::demo(cpu.unwrap_or(14), ram.unwrap_or(48));
     }
+    load::demo_net(!args.iter().any(|a| a == "netoff"));
     let screen = if second { (1920.0, 1080.0) } else { (1440.0, 900.0) };
     let (sw, sh) = ((screen.0 * scale).round() as i32, (screen.1 * scale).round() as i32);
     let mut view = barui::View {
@@ -313,7 +314,7 @@ pub(crate) unsafe fn render(args: &[String]) {
         apps,
         blink: (0..tray2_icons.len()).map(|i| blink == Some(i)).collect(),
         tray: if second && !same { tray2_icons } else { tray_icons },
-        mon: if second { Vec::new() } else { load::segs(cpu.is_some(), ram.is_some()) },
+        mon: if second { Vec::new() } else { load::segs(cpu.is_some(), ram.is_some(), i18n::style::NET_WIDGET.get()) },
         mon_graph: graph,
         tray2: tray2.is_some(),
         chevron: true,
@@ -588,9 +589,10 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         })
         .collect();
     // the load capsule's card: the mockup's made-up minute, under high load with `state=hot`
-    let load_key = if kind == "ram" { MON_RAM } else { MON_CPU };
+    let load_key = match kind { "ram" => MON_RAM, "net" => MON_NET, _ => MON_CPU };
     if what == "load" {
         if fm_state == "hot" { load::demo(92, 88) } else { load::demo(23, 48) }
+        load::demo_net(fm_state != "off");
     }
     // a lighter bar's menu of tray icons: the mockup's eight programs in one of its states
     if what == "tray2" {
@@ -611,7 +613,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         op: 0.85,
         apps,
         tray: tray2_shown,
-        mon: if what == "load" { load::segs(true, true) } else { Vec::new() },
+        mon: if what == "load" { load::segs(true, true, load_key == MON_NET) } else { Vec::new() },
         mon_graph: args.iter().any(|a| a == "graph"),
         tray2: what == "tray2",
         chevron: true,
@@ -868,7 +870,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             Box::new(panel)
         } else if what == "load" {
             let gap = barui::mon_tip_gap(&barui::shape(style, side, bar_size), bar_size);
-            Box::new(ui::load_card::LoadCard::new(load_key == MON_CPU, load::card, side, gap, || {}))
+            Box::new(ui::load_card::LoadCard::new(load_key == MON_CPU, if load_key == MON_NET { load::net_card } else { load::card }, side, gap, || {}))
         } else if what == "tray2" {
             let room = if side == Side::Bottom { p.rest.1 as f32 / scale } else { screen_h } - 24.0;
             Box::new(ui::tray_pick::TrayPick::new(demo_pick_rows, |_| {}, || {}, room))
