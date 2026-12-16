@@ -38,7 +38,7 @@ pub(crate) unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let ours = matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "topbar" | "topbar_extra");
     let skipped = SKIP.with_borrow(|s| s.contains(&h));
     // a Store app's frame parked (minimized) on another of the bar's own desktops is still in Windows' lists: not here
-    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && app_style(ex) && !skipped && !desks_win::elsewhere(h) {
+    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && winrust_common::desktop::listed(GetWindowTextLengthW(h) > 0, ex) && app_style(ex) && !skipped && !desks_win::elsewhere(h) {
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
@@ -89,6 +89,21 @@ pub(crate) fn pin_of_window_or_game(p: &[Pin], exes: &[&str], id: &str, game: Op
     pin_of_window(p, exes, id)
 }
 
+/// Whether a window with app id `id` may join pin `pin`. A pin with no id of its own cannot tell a browser's web apps apart: it stands
+/// for the first one only, and another gets a button of its own (#612). `claimed` holds which id took which such pin in this pass.
+fn claim(claimed: &mut Vec<(usize, String)>, pin: usize, pin_has_id: bool, id: &str) -> bool {
+    if pin_has_id || id.is_empty() {
+        return true;
+    }
+    match claimed.iter().find(|c| c.0 == pin) {
+        Some(c) => c.1 == id,
+        None => {
+            claimed.push((pin, id.to_string()));
+            true
+        }
+    }
+}
+
 pub(crate) fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
@@ -102,6 +117,7 @@ pub(crate) fn refresh_buttons() {
     let active = file_manager::replacement().is_some();
     let manager = PINS.with_borrow(|p| p.iter().position(|p| p.file_manager));
     let explorer_pinned = !active && PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
+    let mut claimed: Vec<(usize, String)> = Vec::new();
     for w in wins {
         let exe = unsafe { exe_of(w) };
         if active && unsafe { file_manager::window(w, &exe) } {
@@ -121,7 +137,7 @@ pub(crate) fn refresh_buttons() {
             _ => id,
         };
         let game = if let appid::Launch::Steam(n) = &app.launch { Some(*n) } else { None };
-        let pin = PINS.with_borrow(|p| pin_of_window_or_game(p, &[&app_exe, &exe], &id, game));
+        let pin = PINS.with_borrow(|p| pin_of_window_or_game(p, &[&app_exe, &exe], &id, game).filter(|&i| claim(&mut claimed, i, !p[i].aumid.is_empty(), &id)));
         match pin {
             Some(i) => btns[1 + i].wins.push(w),
             None => loose.push(w),
@@ -138,8 +154,9 @@ pub(crate) fn refresh_buttons() {
             let exe = unsafe { exe_of(w) };
             let app = unsafe { appid::of(w, &win_meta(w).0) };
             let key = app.group();
-            // a host's windows stay apart unless they were traced to the app they belong to (a java app of its own shortcut)
-            let found = matches!(app.via, appid::Via::Shortcut | appid::Via::Ancestor | appid::Via::Relaunch);
+            // a host's windows stay apart unless they were traced to the app they belong to (a java app of its own shortcut) or carry
+            // the app's id (two windows of one Store app, #576)
+            let found = matches!(app.via, appid::Via::Shortcut | appid::Via::Ancestor | appid::Via::Relaunch) || !app.aumid.is_empty();
             let same = (!exe.is_empty() && (!is_host(&exe) || found)).then(|| keys.iter().position(|k| *k == key)).flatten();
             match same {
                 Some(i) => btns[i].wins.push(w),
@@ -277,7 +294,9 @@ pub(crate) fn refresh_status() {
         }
         // no icons yet (apps started before us, or explorer restarted): ask them to register again. Every 4 s for the first
         // minute, then once a minute: a PC with no tray apps at all should not wake every window in the session forever (#482)
-        if announce_due(n) && TAPPS.with_borrow(|t| t.is_empty()) {
+        // In the first minute some icons are not a full tray: the system's arrive at once while apps started before the bar kept
+        // theirs in Explorer's hidden tray (#585); after it only an empty tray is worth waking every window
+        if announce_due(n) && (n < 60 || TAPPS.with_borrow(|t| t.is_empty())) {
             announce();
         }
         if n.is_multiple_of(3) {
@@ -351,6 +370,14 @@ pub(crate) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pin_without_an_id_stands_for_one_web_app_only() {
+        let mut c = Vec::new();
+        assert!(super::claim(&mut c, 0, false, "brave.a") && super::claim(&mut c, 0, false, "brave.a"), "two windows of one web app");
+        assert!(!super::claim(&mut c, 0, false, "brave.b"), "another web app gets its own button (#612)");
+        assert!(super::claim(&mut c, 0, false, "") && super::claim(&mut c, 1, true, "brave.b"), "a window with no id; a pin with its own id");
+    }
+
     #[test]
     fn an_overlay_of_a_tray_app_gets_no_button() {
         use super::app_style;

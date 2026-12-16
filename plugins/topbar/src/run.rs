@@ -101,7 +101,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
-            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 {
+            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 && winrust_common::style::CAPTURE_KEYS.get() {
                 if down0 {
                     PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 1, 0);
                 }
@@ -144,7 +144,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if k.vkCode == VK_ESCAPE as u32 && down0 && snip::COUNTING.load(Relaxed) {
                 snip::cancel();
             }
-            if snip_key || win_shift_s {
+            // (the switch is read last: a file read, at most once a second, only for these two keys)
+            if (snip_key || win_shift_s) && winrust_common::style::CAPTURE_KEYS.get() {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
                     if win_shift_s {

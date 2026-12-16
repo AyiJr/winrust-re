@@ -363,9 +363,17 @@ pub struct Media {
 pub static MEDIA: std::sync::Mutex<Option<Media>> = std::sync::Mutex::new(None);
 
 fn session() -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+    // one manager kept for the process: every new one leaves about 5 KB behind (#630); a dead one is replaced
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as M;
-    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-    M::RequestAsync().ok()?.join().ok()?.GetCurrentSession().ok()
+    static KEPT: std::sync::Mutex<Option<M>> = std::sync::Mutex::new(None);
+    static MTA: std::sync::Once = std::sync::Once::new();
+    // SAFETY: keeps the MTA alive for the process; the threads that use the manager come and go
+    MTA.call_once(|| unsafe { let _ = windows::Win32::System::Com::CoIncrementMTAUsage(); });
+    let mut kept = KEPT.lock().unwrap();
+    if kept.as_ref().is_none_or(|m| m.GetSessions().is_err()) {
+        *kept = M::RequestAsync().and_then(|a| a.join()).ok();
+    }
+    crate::now_playing::preferred(kept.as_ref()?, None) // the one that plays first (#532)
 }
 
 fn read_media() {
@@ -378,7 +386,7 @@ fn read_media() {
     *MEDIA.lock().unwrap() = m;
 }
 
-/// 0 previous, 1 play / pause, 2 next.
+/// 0 previous, 1 play / pause, 2 next, 3 stop, 4 play, 5 pause.
 pub fn media(cmd: u8) {
     if let Some(m) = MEDIA.lock().unwrap().as_mut().filter(|_| cmd == 1) {
         m.playing = !m.playing; // the button follows the click at once
@@ -388,6 +396,9 @@ pub fn media(cmd: u8) {
             let _ = match cmd {
                 0 => s.TrySkipPreviousAsync().and_then(|a| a.join()),
                 2 => s.TrySkipNextAsync().and_then(|a| a.join()),
+                3 => s.TryStopAsync().and_then(|a| a.join()),
+                4 => s.TryPlayAsync().and_then(|a| a.join()),
+                5 => s.TryPauseAsync().and_then(|a| a.join()),
                 _ => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
             };
             std::thread::sleep(std::time::Duration::from_millis(300)); // the player needs a moment to report the new track

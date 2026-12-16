@@ -186,6 +186,24 @@ pub(crate) unsafe fn read_wifi() {
         let lvl = hint.ConnectivityLevel;
         lvl == NetworkConnectivityLevelHintInternetAccess || lvl == NetworkConnectivityLevelHintConstrainedInternetAccess
     });
+    WIRED.set(wired_in_use());
+}
+
+/// The interface that carries the default route is not Wi-Fi: a plugged-in cable outranks a Wi-Fi adapter that is still connected,
+/// as in Windows' own tray icon (#628). No route at all: the Wi-Fi reading stands.
+fn wired_in_use() -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry, MIB_IFROW};
+    const IF_TYPE_IEEE80211: u32 = 71;
+    let mut idx = 0u32;
+    // SAFETY: plain out-parameters.
+    unsafe {
+        if GetBestInterface(0, &mut idx) != 0 {
+            return false;
+        }
+        let mut row: MIB_IFROW = zeroed();
+        row.dwIndex = idx;
+        GetIfEntry(&mut row) == 0 && row.dwType != IF_TYPE_IEEE80211
+    }
 }
 
 /// What the network icon shows.
@@ -198,6 +216,9 @@ pub(crate) enum Link {
 }
 
 pub(crate) fn net() -> Link {
+    if WIRED.get() {
+        return if INET.get() { Link::Cable } else { Link::Offline };
+    }
     match (WIFI.get(), INET.get()) {
         (q, true) if q >= 0 => Link::Wifi(q),
         (q, false) if q >= 0 => Link::NoInternet(q),
@@ -212,12 +233,16 @@ mod tests {
 
     #[test]
     fn network_icon_state() {
-        use super::{INET, Link, WIFI, net};
+        use super::{INET, Link, WIFI, WIRED, net};
         let at = |q: i32, inet: bool| {
             WIFI.set(q);
             INET.set(inet);
             net()
         };
+        WIRED.set(true);
+        assert!(at(80, true) == Link::Cable, "a cable in use outranks connected Wi-Fi (#628)");
+        assert!(at(80, false) == Link::Offline);
+        WIRED.set(false);
         assert!(at(80, true) == Link::Wifi(80));
         assert!(at(80, false) == Link::NoInternet(80)); // wifi without a way out: the warning icon
         assert!(at(-1, true) == Link::Cable);

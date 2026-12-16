@@ -251,6 +251,8 @@ pub struct View {
     pub mon_graph: bool,
     /// A lighter bar shows the tray icons chosen for the other monitors (`tray`) and an arrow before its clock.
     pub tray2: bool,
+    /// The tray's arrow is shown: some icon lives only in its panel (#596).
+    pub chevron: bool,
     /// Which of `tray` are blinking (a lighter bar's: the icon flickers on a glow); shorter than `tray` = the rest are not.
     pub blink: Vec<bool>,
 }
@@ -458,7 +460,9 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         right.push(rsep());
     }
     if v.full {
-        right.push(b(Kind::Chevron, TAPP, 0, 32.0, 40.0, 36.0));
+        if v.chevron {
+            right.push(b(Kind::Chevron, TAPP, 0, 32.0, 40.0, 36.0));
+        }
         for i in 0..v.tray.len() {
             right.push(b(Kind::Tray, TAPP + i as i32 + 1, i, 32.0, 40.0, 36.0));
         }

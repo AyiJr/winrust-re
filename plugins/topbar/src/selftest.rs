@@ -138,6 +138,7 @@ fn view(style: Style, side: Side, apps: Vec<barui::AppView>) -> View {
         mon: Vec::new(),
         mon_graph: false,
         tray2: false,
+        chevron: true,
         blink: Vec::new(),
     }
 }

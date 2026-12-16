@@ -30,7 +30,7 @@ unsafe fn view_sig() -> u64 {
     BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
     // what each bar shows of them: a window moving to the other monitor moves its button
     bars::all().iter().for_each(|b| b.btns.borrow().iter().for_each(|x| (x.idx, x.wins.iter().map(|&w| w as usize).collect::<Vec<_>>()).hash(&mut h)));
-    (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
+    (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), WIRED.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
     notify::with(|s| (s.badge(), s.dnd())).hash(&mut h);
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     // the widgets and the other monitors' tray: their switches, and the programs chosen for that tray
@@ -122,6 +122,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         mon: if bar.main { load::segs(i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get()) } else { Vec::new() },
         mon_graph: i18n::style::LOAD_GRAPH.get(),
         tray2,
+        chevron: full && !over_idx().is_empty(),
         blink,
     }
 }

@@ -168,6 +168,8 @@ impl Flag {
     }
 }
 
+/// The bar takes Win+Shift+S (and PrtSc without Explorer) for its own capture; off, the keys reach Windows and other capture tools (#611).
+pub static CAPTURE_KEYS: Flag = Flag::new("capture-keys.txt", true);
 /// PrtSc opens the region snip instead of saving the whole screen.
 pub static PRTSC_REGION: Flag = Flag::new("prtsc-region.txt", false);
 /// The Alt+Tab switcher selects the window under the pointer.

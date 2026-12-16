@@ -63,6 +63,11 @@ pub(crate) fn reorder_pins(from: usize, to: usize) -> bool {
 
 /// Target exe of a shortcut (lower-case), "" if it has none (e.g. Store apps).
 pub(crate) unsafe fn lnk_target(lnk: &[u16]) -> String {
+    lnk_path(lnk).to_lowercase()
+}
+
+/// Target exe of a shortcut as the link writes it, "" if it has none.
+pub(crate) unsafe fn lnk_path(lnk: &[u16]) -> String {
     (|| -> Option<String> {
         let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
@@ -70,15 +75,15 @@ pub(crate) unsafe fn lnk_target(lnk: &[u16]) -> String {
         sl.GetPath(&mut b, null_mut(), 0).ok()?;
         let path = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]);
         if !path.is_empty() {
-            return Some(path.to_lowercase());
+            return Some(path);
         }
         // shell links without a file target (the File Explorer pin) usually take their icon from the app's exe:
         // "%windir%\explorer.exe,0" -> match the app's windows by that exe
         let mut idx = 0;
         sl.GetIconLocation(&mut b, &mut idx).ok()?;
         let icon = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]);
-        let icon = expand_env(&icon).to_lowercase();
-        icon.ends_with(".exe").then_some(icon)
+        let icon = expand_env(&icon);
+        icon.to_lowercase().ends_with(".exe").then_some(icon)
     })()
     .unwrap_or_default()
 }

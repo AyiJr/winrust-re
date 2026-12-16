@@ -287,6 +287,7 @@ enum Do {
     Lock,
     SignOut,
     Sleep,
+    Hibernate,
     Restart,
     Shutdown,
     TaskManager,
@@ -312,6 +313,7 @@ unsafe fn act(what: Do) {
         Do::Lock => _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn(),
         Do::SignOut => _ = Command::new("shutdown.exe").arg("/l").creation_flags(NO_WINDOW).spawn(),
         Do::Sleep => apps::sleep(),
+        Do::Hibernate => _ = Command::new("shutdown.exe").arg("/h").creation_flags(NO_WINDOW).spawn(),
         Do::Restart => power_click(POW_R), // asks first, like the bar's own button
         Do::Shutdown => power_click(POW_S),
         // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
@@ -365,7 +367,7 @@ unsafe fn winx_lists() -> (Vec<(Tile, Do)>, Rows, Rows) {
         (Row::Item(ui::winx::Item::new(ui::icons::POWER, t!("Завершение работы или выход", "Shut down or sign out", ja: "シャットダウンまたはサインアウト", pt: "Desligar ou sair", zh: "关机或注销"), 'U').submenu()), Do::Nothing),
         line("M3 5h18v12H3zM8 21h8M12 17v4", t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面"), 'D', "Win+D", Do::Desktop),
     ];
-    let sub = vec![
+    let mut sub = vec![
         line("M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", t!("Блокировка", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁定"), 'L', "", Do::Lock),
         line("M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10", t!("Выход", "Sign out", ja: "サインアウト", pt: "Sair", zh: "注销"), 'I', "", Do::SignOut),
         rule(),
@@ -373,6 +375,10 @@ unsafe fn winx_lists() -> (Vec<(Tile, Do)>, Rows, Rows) {
         line("M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5", t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启"), 'R', "", Do::Restart),
         (Row::Item(ui::winx::Item::new(ui::icons::POWER, t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机"), 'U').danger()), Do::Shutdown),
     ];
+    // after Sleep, only where Windows has hibernation switched on (#509)
+    if windows_sys::Win32::System::Power::IsPwrHibernateAllowed() {
+        sub.insert(4, line("M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5zM14 4h4l-4 4h4", t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠"), 'H', "", Do::Hibernate));
+    }
     (tiles, rows, sub)
 }
 

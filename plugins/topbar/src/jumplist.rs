@@ -19,6 +19,20 @@ fn windows_ru(n: usize) -> String {
     format!("{n} {w}")
 }
 
+/// The full path of the exe behind window `h`, in the case the file system reports (`exe_of` lower-cases it).
+unsafe fn exe_path(h: HWND) -> String {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if p.is_null() {
+        return String::new();
+    }
+    let (mut b, mut n) = ([0u16; 520], 520u32);
+    let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n);
+    CloseHandle(p);
+    if ok == 0 { String::new() } else { String::from_utf16_lossy(&b[..n as usize]) }
+}
+
 /// Right click on an app button: its jump list (`ui::jump`). The app on top, its windows, its recent files when Windows keeps
 /// a list for it, then open / pin / move / Start, and below close and end process in red.
 pub(crate) unsafe fn jump_list(h: i32) {
@@ -26,6 +40,7 @@ pub(crate) unsafe fn jump_list(h: i32) {
     #[derive(Clone, Copy)]
     enum A {
         Open,
+        CopyPath,
         Pin,
         Left,
         Right,
@@ -70,6 +85,11 @@ pub(crate) unsafe fn jump_list(h: i32) {
     };
     if !launch.is_empty() {
         add(A::Open, "M4 5h16v14H4zM12 9v6M9 12h6", if wins.is_empty() { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开") } else { t!("Новое окно", "New window", ja: "新しいウィンドウ", pt: "Nova janela", zh: "新建窗口") });
+    }
+    // the path as the file system spells it: the pin's target, else the running exe (#589)
+    let copy = if lnk.is_empty() { wins.first().map(|&w| exe_path(w)).unwrap_or_default() } else { lnk_path(&wide(&lnk)) };
+    if !copy.is_empty() {
+        add(A::CopyPath, "M8 8h11v12H8zM5 16V4h11", t!("Копировать путь", "Copy path", ja: "パスをコピー", pt: "Copiar caminho", zh: "复制路径"));
     }
     if pin.is_some() {
         add(A::Pin, G_UNPIN_BAR, pin_bar_label(true));
@@ -136,6 +156,15 @@ pub(crate) unsafe fn jump_list(h: i32) {
                     Some(a) if lnk.is_empty() => a.start(),
                     _ => open(&wide(&launch)),
                 },
+                Some(A::CopyPath) => {
+                    // another app may hold the clipboard for a moment
+                    for _ in 0..5 {
+                        if hist::set_text(BAR.load(Relaxed) as HWND, &copy) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
                 Some(A::Pin) => {
                     // by path, not by the index seen when the menu opened: PINS may have changed meanwhile
                     match PINS.with_borrow(|p| p.iter().position(|x| !lnk.is_empty() && wstr_of(&x.lnk) == lnk)) {

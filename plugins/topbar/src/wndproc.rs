@@ -156,10 +156,54 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
     bars::serving(on, || bar_proc(hwnd, msg, wp, lp))
 }
 
+/// What a shell-level APPCOMMAND (HSHELL_APPCOMMAND's lParam) asks for, when Explorer is not there to answer it (#574).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AppCmd {
+    Volume(usize),
+    Media(u8),
+    Calculator,
+    ThisPc,
+    Mail,
+    Search,
+}
+
+fn app_command(lp: LPARAM) -> Option<AppCmd> {
+    // GET_APPCOMMAND_LPARAM: the high word without the device bits (FAPPCOMMAND_MASK 0xF000)
+    Some(match (lp as usize >> 16) & 0x0FFF {
+        10 => AppCmd::Volume(0),
+        9 => AppCmd::Volume(1),
+        8 => AppCmd::Volume(2),
+        12 => AppCmd::Media(0),
+        14 => AppCmd::Media(1),
+        11 => AppCmd::Media(2),
+        13 => AppCmd::Media(3),
+        46 => AppCmd::Media(4),
+        47 => AppCmd::Media(5),
+        18 => AppCmd::Calculator,
+        17 => AppCmd::ThisPc,
+        15 => AppCmd::Mail,
+        5 => AppCmd::Search,
+        _ => return None,
+    })
+}
+
 unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg != 0 && msg == SH_MSG.get() {
         if wp == 5 && lp != 0 {
             min_rect(lp as *mut ShellHookInfo, hwnd); // HSHELL_GETMINRECT
+            return 1;
+        }
+        // HSHELL_APPCOMMAND: media and launch keys nobody else answers without Explorer
+        if wp == 12 && !EXPLORER_UP.load(Relaxed) {
+            let Some(c) = app_command(lp) else { return 0 };
+            match c {
+                AppCmd::Volume(v) => _ = PostMessageW(hwnd, VOLKEY, v, 0),
+                AppCmd::Media(m) => crate::quick::media(m),
+                AppCmd::Calculator => open(&wide("calc.exe")),
+                AppCmd::ThisPc => open(&wide("shell:MyComputerFolder")),
+                AppCmd::Mail => open(&wide("mailto:")),
+                AppCmd::Search => search_toggle(),
+            }
             return 1;
         }
         let w = lp as HWND;
@@ -510,7 +554,10 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
         }
         // a monitor came, went or moved: the bars follow (the main bar's window hears of it first; the others' copies are ignored)
-        WM_DISPLAYCHANGE if hwnd == BAR.load(Relaxed) as HWND => bars::sync(),
+        WM_DISPLAYCHANGE if hwnd == BAR.load(Relaxed) as HWND => {
+            display_changed();
+            bars::sync();
+        }
         WM_DISPLAYCHANGE => {}
         // a bar's monitor changed its scale: said to the main bar by another message, so that no bar is taken down inside its own handler
         // (every monitor's scale comes as one of these when the displays start up at sign-in: one sync answers them all)
@@ -540,6 +587,8 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_POWERBROADCAST if hwnd == BAR.load(Relaxed) as HWND && matches!(wp, 7 | 0x12) => alarms_live::tick(),
         WM_TIMECHANGE if hwnd == BAR.load(Relaxed) as HWND => alarms_live::tick(),
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
+        // every bar hears it: the one whose monitor lost its strip takes it back (#528, #609)
+        WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => place_if_drifted(hwnd),
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {
                 follow_windows(); // the saved look chosen for this mode, if "Follow Windows" has a pair
@@ -571,4 +620,18 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppCmd, app_command};
+
+    #[test]
+    fn a_shell_appcommand_is_read_without_its_device_bits() {
+        assert_eq!(app_command(14 << 16), Some(AppCmd::Media(1)));
+        assert_eq!(app_command(((0x8000u32 | 11) << 16) as i32 as isize), Some(AppCmd::Media(2)), "a mouse's: bit 31 sign-extends");
+        assert_eq!(app_command((((0x1000u32 | 12) << 16) | 4) as i32 as isize), Some(AppCmd::Media(0)));
+        assert_eq!(app_command(18 << 16), Some(AppCmd::Calculator));
+        assert_eq!(app_command(1 << 16), None, "browser back is the app's");
+    }
 }

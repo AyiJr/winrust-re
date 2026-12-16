@@ -164,7 +164,7 @@ pub(crate) unsafe fn miniatures_on(desks: &[Desktop], cur: usize, origin: (i32, 
     struct Acc(Vec<HWND>);
     unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> i32 {
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        if IsWindowVisible(h) != 0 && IsIconic(h) == 0 && GetWindow(h, GW_OWNER).is_null() && GetWindowTextLengthW(h) > 0 && crate::refresh::app_style(ex) {
+        if IsWindowVisible(h) != 0 && IsIconic(h) == 0 && GetWindow(h, GW_OWNER).is_null() && winrust_common::desktop::listed(GetWindowTextLengthW(h) > 0, ex) && crate::refresh::app_style(ex) {
             (*(lp as *mut Acc)).0.push(h);
         }
         1

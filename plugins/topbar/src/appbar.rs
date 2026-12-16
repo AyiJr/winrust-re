@@ -212,7 +212,29 @@ unsafe fn query_strip(bar: &bars::BarCx) -> (APPBARDATA, bars::R4) {
     (ab, r)
 }
 
-/// Sets the work area of the monitor `mon` (a handle); `want` is inside it, which is how `SPI_SETWORKAREA` knows which one.
+thread_local! {
+    static DISPLAY_AT: Cell<u64> = const { Cell::new(0) }; // when the displays last changed (0: not since the start)
+}
+
+/// The displays changed: for a moment every maximized window is fitted to its monitor's work area again (#569).
+pub(crate) unsafe fn display_changed() {
+    DISPLAY_AT.set(now_ms());
+}
+
+/// A work-area change was announced (Explorer resetting a monitor after a fullscreen app or a display change, #528, #609): a
+/// bar whose monitor lost its strip places itself again, within place_if_moved's budget. One that kept it does nothing.
+pub(crate) unsafe fn place_if_drifted(hwnd: HWND) {
+    let Some(bar) = bars::of(hwnd) else { return };
+    let mon = bar.mon.get();
+    let want = bars::work_rect(mon.rect, i18n::style::side(), bar.strip.get());
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon.id as HMONITOR, &mut mi) != 0 && (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) != want {
+        place_if_moved(hwnd);
+    }
+}
+
+/// Sets the work area of the monitor mon (a handle); want is inside it, which is how SPI_SETWORKAREA knows which one.
 pub(crate) unsafe fn set_work_area(mut want: RECT, mon: isize) {
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
@@ -220,7 +242,8 @@ pub(crate) unsafe fn set_work_area(mut want: RECT, mon: isize) {
         return;
     }
     let cur = mi.rcWork;
-    if (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom) {
+    let changed = (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom);
+    if changed {
         // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and post the notice instead.
         // uiParam TRUE is what Explorer's taskbar passes: Windows then fits the monitor's maximized windows to the new area itself,
         // the way apps know from the taskbar, posted to each window's own thread (the call returned in about a millisecond, a
@@ -228,14 +251,18 @@ pub(crate) unsafe fn set_work_area(mut want: RECT, mon: isize) {
         // leaves; both arrive at the same rectangle, so a window is not moved twice to different places.
         SystemParametersInfoW(SPI_SETWORKAREA, 1, &mut want as *mut _ as *mut _, 0);
         PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
-        EnumWindows(Some(fit_maximized), &(want, cur, mon) as *const (RECT, RECT, isize) as isize);
+    }
+    // right after a display change a maximized window may still have the old resolution's size: every edge is fitted then (#569)
+    let refit = DISPLAY_AT.get() != 0 && now_ms().saturating_sub(DISPLAY_AT.get()) < 2500;
+    if changed || refit {
+        EnumWindows(Some(fit_maximized), &(want, cur, mon, refit) as *const (RECT, RECT, isize, bool) as isize);
     }
 }
 
 /// A window that was already maximized keeps its old size when the work area changes: trim it where the area shrank, and
 /// stretch the edges that sat on the old area's edge where it grew (size only, no restore).
 unsafe extern "system" fn fit_maximized(h: HWND, lp: isize) -> i32 {
-    let (want, old, mon) = *(lp as *const (RECT, RECT, isize));
+    let (want, old, mon, refit) = *(lp as *const (RECT, RECT, isize, bool));
     // the work area is that of one monitor: a window maximized on another one is not touched
     if IsWindowVisible(h) == 0 || IsZoomed(h) == 0 || MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) as isize != mon {
         return 1;
@@ -243,12 +270,23 @@ unsafe extern "system" fn fit_maximized(h: HWND, lp: isize) -> i32 {
     let mut r: RECT = zeroed();
     GetWindowRect(h, &mut r);
     let f = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER); // a maximized window overhangs by its border
-    let n = fit_edges(r, old, want, f);
+    if refit && (r.left, r.top, r.right, r.bottom) == (mi_rect(mon).left, mi_rect(mon).top, mi_rect(mon).right, mi_rect(mon).bottom) {
+        return 1; // a borderless fullscreen window flagged maximized: left alone
+    }
+    let n = if refit { RECT { left: want.left - f, top: want.top - f, right: want.right + f, bottom: want.bottom + f } } else { fit_edges(r, old, want, f) };
     if (n.left, n.top, n.right, n.bottom) != (r.left, r.top, r.right, r.bottom) && n.right > n.left && n.bottom > n.top {
         // async: a maximized app that is busy (or hung) must not hold the bar up while it takes its strip, at start too
         SetWindowPos(h, null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
     1
+}
+
+/// The whole rectangle of monitor `mon`.
+unsafe fn mi_rect(mon: isize) -> RECT {
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(mon as HMONITOR, &mut mi);
+    mi.rcMonitor
 }
 
 /// A maximized window's rectangle `r` (it overhangs the work area by `f`) once the work area went from `old` to `want`: an
