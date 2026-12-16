@@ -133,6 +133,13 @@ const CAPTURE_KEYS: i32 = 697; // the bar's own Win+Shift+S / PrtSc
 const CANCEL: i32 = 700;
 const YES: i32 = 701;
 const ANIM: i32 = 820;
+const MARK: i32 = 860; // + the place in `style::Mark::ALL`
+const DISCORD: i32 = 863; // Discord's unread count
+const ATT_DOT: i32 = 864; // the attention dot instead of the lit button
+const NET: i32 = 865; // the network's segment of the load capsule
+const ISLAND_KEEP: i32 = 866; // the island stays open while music plays
+const FIT: i32 = 867; // the bar as long as its contents
+const ISLAND_MAX: i32 = 870; // + the place in `style::IslandMax::ALL`
 const ALT_SPACE: i32 = 840;
 const OPEN_LOG: i32 = 830;
 const RESTART: i32 = 831;
@@ -855,7 +862,7 @@ impl SettingsPanel {
                         sw(
                             ISLAND,
                             t!("Показывать вверху экрана", "Show at the top of the screen", ja: "画面上部に表示", pt: "Mostrar no topo da tela", zh: "在屏幕顶部显示"),
-                            t!("Часы, музыка и батарея. Наведите, чтобы раскрыть; щелчок оставляет открытым, правый щелчок сворачивает", "Clock, music and battery. Hover to expand; click keeps it open, right-click folds it", ja: "時計・音楽・バッテリー。ホバーで展開、クリックで固定、右クリックで折りたたみ", pt: "Relógio, música e bateria. Passe o mouse para expandir; clique mantém aberto, botão direito recolhe", zh: "时钟、音乐和电池。悬停展开；单击保持打开，右键收起"),
+                            t!("Часы, музыка и батарея. Раскрывается, если задержать курсор; щелчок закрепляет, правый щелчок открывает меню", "Clock, music and battery. Rest the pointer to expand, click pins, right-click opens a menu", ja: "時計・音楽・バッテリー。カーソルを止めると展開、クリックで固定、右クリックでメニュー", pt: "Relógio, música e bateria. Parar o cursor expande, clique fixa, botão direito abre um menu", zh: "时钟、音乐和电池。停住指针展开，单击固定，右键打开菜单"),
                             style::ISLAND.get(),
                         ),
                         R::Seg {
@@ -865,6 +872,13 @@ impl SettingsPanel {
                             cur: usize::from(style::ISLAND_NOTCH.get()),
                         },
                         sw(ISLAND_FOLD, t!("Сворачивать в тонкую линию", "Fold to a thin line", ja: "細い線に折りたたむ", pt: "Recolher em linha fina", zh: "收起为细线"), t!("Когда ничего не происходит", "When nothing is happening", ja: "何も起きていないとき", pt: "Quando nada está acontecendo", zh: "空闲时"), style::ISLAND_THIN.get()),
+                        R::Seg {
+                            base: ISLAND_MAX,
+                            label: t!("Когда окно развёрнуто", "When a window is maximized", ja: "ウィンドウ最大化時", pt: "Com janela maximizada", zh: "窗口最大化时"),
+                            opts: vec![t!("Линия", "Line", ja: "線", pt: "Linha", zh: "细线"), t!("Место сверху", "Make room", ja: "上を空ける", pt: "Abrir espaço", zh: "留出空间"), t!("Поверх", "On top", ja: "前面", pt: "Por cima", zh: "置顶")],
+                            cur: style::island_max() as usize,
+                        },
+                        sw(ISLAND_KEEP,t!("Не сворачивать при воспроизведении", "Stay open while music plays", ja: "再生中は折りたたまない", pt: "Não recolher durante a reprodução", zh: "播放时不收起"), "", style::ISLAND_KEEP.get()),
                     ],
                 },
                 Grp {
@@ -872,6 +886,7 @@ impl SettingsPanel {
                     rows: vec![
                         sw(BEHAVIOR + 8, t!("Процессор на панели", "Processor on the bar", ja: "バーにプロセッサを表示", pt: "Processador na barra", zh: "在任务栏显示处理器"), t!("Обновляется раз в секунду", "Updates once a second", ja: "1 秒ごとに更新", pt: "Atualiza a cada segundo", zh: "每秒更新一次"), cpu),
                         sw(BEHAVIOR + 9, t!("Память на панели", "Memory on the bar", ja: "バーにメモリを表示", pt: "Memória na barra", zh: "在任务栏显示内存"), "", ram),
+                        sw(NET, t!("Сеть на панели", "Network on the bar", ja: "バーにネットワークを表示", pt: "Rede na barra", zh: "在任务栏显示网络"), t!("Загрузка и отдача, раз в секунду", "Download and upload, every second", ja: "ダウンロードとアップロード、毎秒", pt: "Download e upload, a cada segundo", zh: "下载和上传，每秒"), style::NET_WIDGET.get()),
                         sw(
                             if any { BEHAVIOR + 10 } else { 0 },
                             t!("График за последнюю минуту", "Graph of the last minute", ja: "直近 1 分のグラフ", pt: "Gráfico do último minuto", zh: "最近一分钟的图表"),
@@ -918,7 +933,16 @@ impl SettingsPanel {
                 },
                 Grp {
                     title: t!("Кнопки приложений", "App buttons", ja: "アプリ ボタン", pt: "Botões de apps", zh: "应用按钮"),
-                    rows: vec![sw(BEHAVIOR + 6, t!("Клик показывает превью, если окон несколько", "A click shows previews when an app has several windows", ja: "複数ウィンドウのときはクリックでプレビュー", pt: "Clique mostra prévias com várias janelas", zh: "有多个窗口时单击显示预览"), "", PREVIEW_ON_CLICK.get()), sw(BEHAVIOR + 18, t!("Никогда не объединять кнопки панели задач", "Never combine taskbar buttons", ja: "タスク バーのボタンを結合しない", pt: "Nunca combinar os botões da barra de tarefas", zh: "从不合并任务栏按钮"), t!("Своя кнопка у каждого окна", "Every window gets its own button", ja: "ウィンドウごとにボタンを表示", pt: "Um botão para cada janela", zh: "每个窗口都有自己的按钮"), style::NEVER_COMBINE.get()),
+                    rows: vec![
+                        R::Seg {
+                            base: MARK,
+                            label: t!("Метка запущенной программы", "Running app indicator", ja: "実行中インジケーター", pt: "Indicador de app aberto", zh: "运行指示"),
+                            opts: vec![t!("Полоска", "Line", ja: "ライン", pt: "Linha", zh: "线条"), t!("Точки", "Dots", ja: "ドット", pt: "Pontos", zh: "圆点"), t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无")],
+                            cur: style::mark() as usize,
+                        },
+                        sw(DISCORD, t!("Число непрочитанных у Discord", "Discord unread count", ja: "Discord の未読数", pt: "Não lidas do Discord", zh: "Discord 未读数"), t!("Красный значок в углу кнопки", "A red badge in the corner of the button", ja: "ボタンの角に赤いバッジ", pt: "Selo vermelho no canto do botão", zh: "按钮角上的红色徽标"), style::DISCORD_COUNT.get()),
+                        sw(ATT_DOT, t!("Точка, когда программа просит внимания", "Dot when an app needs attention", ja: "注意が必要なときにドット", pt: "Ponto quando um app pede atenção", zh: "应用需要注意时显示圆点"), t!("Вместо заливки всей кнопки", "Instead of filling the whole button", ja: "ボタン全体の塗りの代わりに", pt: "Em vez de preencher o botão", zh: "代替整个按钮高亮"), style::ATTENTION_DOT.get()),
+                        sw(BEHAVIOR + 6, t!("Клик показывает превью, если окон несколько", "A click shows previews when an app has several windows", ja: "複数ウィンドウのときはクリックでプレビュー", pt: "Clique mostra prévias com várias janelas", zh: "有多个窗口时单击显示预览"), "", PREVIEW_ON_CLICK.get()), sw(BEHAVIOR + 18, t!("Никогда не объединять кнопки панели задач", "Never combine taskbar buttons", ja: "タスク バーのボタンを結合しない", pt: "Nunca combinar os botões da barra de tarefas", zh: "从不合并任务栏按钮"), t!("Своя кнопка у каждого окна", "Every window gets its own button", ja: "ウィンドウごとにボタンを表示", pt: "Um botão para cada janela", zh: "每个窗口都有自己的按钮"), style::NEVER_COMBINE.get()),
                         sw(BEHAVIOR + 19, t!("«Завершить процесс» в меню приложения", "End process in the app's menu", ja: "アプリのメニューに「プロセスを終了」", pt: "Finalizar processo no menu do app", zh: "应用菜单中的“结束进程”"), "", style::SHOW_KILL.get()),
                     ],
                 },
@@ -1019,7 +1043,15 @@ impl SettingsPanel {
                 label: t!("Значки программ", "App icons", ja: "アプリのアイコン", pt: "Ícones dos aplicativos", zh: "应用图标"),
                 opts: vec![t!("Авто", "Auto", ja: "自動", pt: "Auto", zh: "自动"), "16 px", "20 px", "24 px", "28 px", "32 px"],
                 cur: style::APP_ICON_SIZES.iter().position(|&s| s == style::app_icon()).unwrap_or(0),
-            }] }],
+            },
+            // the length of the bar: here too, beside the icons' size, for the same reason
+            sw(
+                if dock || side != Side::Bottom { 0 } else { FIT },
+                t!("Длина по содержимому", "Fit width to content", ja: "コンテンツに合わせた幅", pt: "Largura pelo conteúdo", zh: "按内容调整宽度"),
+                t!("Для классической и плавающей панели. Не уже 240 px", "For classic and floating bars. At least 240 px", ja: "クラシックとフローティング。最小 240 px", pt: "Barras clássica e flutuante. Mínimo 240 px", zh: "经典和浮动任务栏。至少 240 px"),
+                style::FIT_CONTENT.get() && !dock && side == Side::Bottom,
+            ),
+            ] }],
         };
         vec![layout, widgets, windows, keys, system, help, buttons]
     }
@@ -1496,9 +1528,25 @@ impl Content for SettingsPanel {
                 style::CAPTURE_KEYS.set(!style::CAPTURE_KEYS.get());
                 self.relook(cx);
             }
-            ISLAND | ISLAND_FOLD => {
-                let f = if id == ISLAND { &style::ISLAND } else { &style::ISLAND_THIN };
+            ISLAND | ISLAND_FOLD | ISLAND_KEEP | DISCORD | ATT_DOT | NET | FIT => {
+                let f = match id {
+                    ISLAND => &style::ISLAND,
+                    ISLAND_FOLD => &style::ISLAND_THIN,
+                    ISLAND_KEEP => &style::ISLAND_KEEP,
+                    DISCORD => &style::DISCORD_COUNT,
+                    ATT_DOT => &style::ATTENTION_DOT,
+                    NET => &style::NET_WIDGET,
+                    _ => &style::FIT_CONTENT,
+                };
                 f.set(!f.get());
+                self.relook(cx);
+            }
+            i if (ISLAND_MAX..ISLAND_MAX + 3).contains(&i) => {
+                style::set_island_max(style::IslandMax::ALL[(i - ISLAND_MAX) as usize]);
+                self.relook(cx);
+            }
+            i if (MARK..MARK + 3).contains(&i) => {
+                style::set_mark(style::Mark::ALL[(i - MARK) as usize]);
                 self.relook(cx);
             }
             i if (ISLAND_SHAPE..ISLAND_SHAPE + 2).contains(&i) => {

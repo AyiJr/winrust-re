@@ -32,6 +32,11 @@ unsafe fn view_sig() -> u64 {
     bars::all().iter().for_each(|b| b.btns.borrow().iter().for_each(|x| (x.idx, x.wins.iter().map(|&w| w as usize).collect::<Vec<_>>()).hash(&mut h)));
     (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), WIRED.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
     notify::with(|s| (s.badge(), s.dnd())).hash(&mut h);
+    badges::sig(&mut h);
+    {
+        use i18n::style::{ATTENTION_DOT, DISCORD_COUNT, NET_WIDGET};
+        (i18n::style::mark() as u8, ATTENTION_DOT.get(), DISCORD_COUNT.get(), NET_WIDGET.get()).hash(&mut h);
+    }
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     // the widgets and the other monitors' tray: their switches, and the programs chosen for that tray
     {
@@ -69,7 +74,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
                     let ic = if ic.is_null() { wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
                     let active = wins.contains(&fg);
                     let flash = !active && FLASH.with_borrow(|f| wins.iter().any(|w| f.contains(w))); // lit until it is activated
-                    barui::AppView { icon: wicon(ic), wins: wins.len(), active, flash, color: icon_color(ic) }
+                    barui::AppView { icon: wicon(ic), wins: wins.len(), active, flash, color: icon_color(ic), mark: badges::color(wins).map(ui::gfx::Rgba::hex), overlay: wicon(badges::overlay(wins)), count: badges::discord(wins) }
                 })
                 .collect()
         })

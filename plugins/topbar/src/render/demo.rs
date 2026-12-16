@@ -337,6 +337,7 @@ pub(crate) fn demo_jump(side: Side, n_wins: usize, recent: bool, kill: bool, ico
         acts,
         close: running.then(|| if n_wins > 1 { "Close all windows".to_string() } else { "Close window".to_string() }),
         kill: (running && kill).then(|| "End process".to_string()),
+        mark: running.then(|| ui::jump::MarkColor { chosen: Some(0xf472b6), icon: ui::gfx::Rgba::hex(APPS[(at.max(1) as usize - 1) % 8].1) }),
     };
     Box::new(JumpPanel::new(d, side, |_| {}))
 }

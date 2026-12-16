@@ -20,6 +20,7 @@ extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Side, Style, pal, style, ui_face};
 mod snip;
+mod badges; // overlays, Discord's count and the mark's colour of app buttons
 mod hist;
 mod fly;
 mod apps;
@@ -856,6 +857,7 @@ fn run() {
         // HrInit failed (E_NOTIMPL) for every app while the bar ran. DeleteTab / AddTab then come here (tray_proc).
         SetPropW(HOST.get(), wide("TaskbandHWND").as_ptr(), HOST.get());
         ChangeWindowMessageFilterEx(HOST.get(), SH_MSG.get(), MSGFLT_ALLOW, null_mut());
+        ChangeWindowMessageFilterEx(HOST.get(), badges::SET_OVERLAY, MSGFLT_ALLOW, null_mut()); // ITaskbarList3::SetOverlayIcon
         ChangeWindowMessageFilterEx(hwnd, SH_MSG.get(), MSGFLT_ALLOW, null_mut()); // the shell's messages (HSHELL_APPCOMMAND from unelevated apps, #574)
         ui::panel::init(hi, SCALE.get(), hwnd, panel_notice);
         ui::tip::init(hi, SCALE.get(), (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)));

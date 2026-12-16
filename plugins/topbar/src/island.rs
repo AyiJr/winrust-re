@@ -22,6 +22,7 @@ const WTS_SESSION_UNLOCK: usize = 8;
 const FRAME: usize = 1;
 const LEAVE: usize = 2;
 const PEEK: usize = 3;
+const DWELL: usize = 4;
 
 /// Where it is: the primary monitor (left, top, width, height), how much of its top a bar takes there, and its scale.
 #[derive(Clone, Copy, PartialEq)]
@@ -57,6 +58,8 @@ struct Host {
     /// The pause of the FRAME timer, 0 while it does not run.
     every: u32,
     frames: u32,
+    /// Where the pointer was when its rest began (the window's pixels): more than 3 px from it starts the wait again.
+    rest: (i32, i32),
 }
 
 thread_local! {
@@ -94,7 +97,17 @@ unsafe fn facts() -> Facts {
         hidden: full_screen(),
         motion: if desks_slide::may_animate() { style::anim() } else { Anim::Off },
         opacity: style::bar_opacity(),
+        keep: style::ISLAND_KEEP.get(),
+        max_line: style::island_max() == style::IslandMax::Line && maximized_on_primary(),
     }
+}
+
+/// A window with an app button is maximized (and shown) on the primary monitor.
+unsafe fn maximized_on_primary() -> bool {
+    let Some(p) = bars::monitors().into_iter().find(|m| m.primary) else { return false };
+    BTNS.with_borrow(|b| {
+        b.iter().flat_map(|b| &b.wins).any(|&w| IsZoomed(w) != 0 && IsIconic(w) == 0 && IsWindowVisible(w) != 0 && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) as isize == p.id)
+    })
 }
 
 /// A full-screen program has the primary monitor (as its bar sees it).
@@ -113,9 +126,19 @@ unsafe fn spot() -> Option<Spot> {
 /// Once a second, and when a setting changed: the island comes and goes with its switch and shows what is new.
 pub(crate) unsafe fn tick() {
     if !style::ISLAND.get() {
+        thread_local!(static WAS: Cell<bool> = const { Cell::new(false) });
+        if WAS.replace(false) && style::island_max() == style::IslandMax::Room {
+            bars::all().iter().for_each(|b| place(b.hwnd)); // the room it took is given back
+        }
         return close();
     }
     let Some(at) = spot() else { return };
+    // "Make room" beside maximized windows is the bars' work area: they place themselves again when it comes or goes
+    thread_local!(static ROOM: Cell<bool> = const { Cell::new(false) });
+    let room = style::island_max() == style::IslandMax::Room;
+    if ROOM.replace(room) != room {
+        bars::all().iter().for_each(|b| place(b.hwnd));
+    }
     let f = facts();
     if with(|_| ()).is_none() {
         if !open(at, f) {
@@ -161,7 +184,7 @@ pub(crate) unsafe fn open(at: Spot, f: Facts) -> bool {
         SetLayeredWindowAttributes(catch, 0, 1, LWA_ALPHA);
     }
     windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(catch, 0);
-    let h = Host { ui: Island::new(f, now()), gfx, paint, catch, spot: at, inside: false, shown: false, locked: false, heard: false, every: 0, frames: 0 };
+    let h = Host { ui: Island::new(f, now()), gfx, paint, catch, spot: at, inside: false, shown: false, locked: false, heard: false, every: 0, frames: 0, rest: (0, 0) };
     HOST.set(Some(h));
     with(Host::frame);
     true
@@ -283,7 +306,9 @@ impl Host {
                 TrackMouseEvent(&mut e);
                 KillTimer(self.catch, LEAVE);
             }
-            self.ui.wants(t, |w| w.hover = true);
+            self.rest_from(x, y);
+        } else if (x - self.rest.0).abs() + (y - self.rest.1).abs() > 3 {
+            self.rest_from(x, y);
         }
         let b = self.ui.hit_box();
         let z = self.ui.zone(b.x + x as f32 / self.spot.scale, b.y + y as f32 / self.spot.scale);
@@ -293,9 +318,57 @@ impl Host {
         self.frame();
     }
 
+    /// The pointer came or moved: it opens the island once it has rested there for a moment (a click opens it at once).
+    fn rest_from(&mut self, x: i32, y: i32) {
+        self.rest = (x, y);
+        if self.ui.size() == Size::Open {
+            return;
+        }
+        let ms = if self.ui.facts().max_line { ui::island::DWELL_LINE_MS } else { ui::island::DWELL_MS };
+        // SAFETY: a timer of our own window.
+        unsafe { SetTimer(self.catch, DWELL, ms, None) };
+    }
+
+}
+
+/// The right click's menu under the island: its settings, "Stay open while playing", and "Fold to a line".
+unsafe fn menu(s: Spot) {
+        use ui::menu::Item;
+        let (mx, top) = (s.mon.0 + s.mon.2 / 2, s.mon.1 + s.inset + s.px(48.0));
+        // a menu stands above its "bar": that edge is put where the menu's lower edge and its gap of 8 come
+        let bottom = top + s.px(8.0 + 132.0);
+        let a = ui::panel::Anchor { side: Side::Bottom, button: (mx - 1, top, mx + 1, top + 1), bar: (s.mon.0, bottom, s.mon.0 + s.mon.2, bottom + 1), screen: (s.mon.2, s.mon.3), origin: (s.mon.0, s.mon.1) };
+        let items = vec![
+            Item::new("M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4", t!("Настройки острова", "Island settings", ja: "アイランドの設定", pt: "Configurações da ilha", zh: "灵动岛设置")),
+            Item::new("M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z", t!("Не сворачивать при музыке", "Stay open while playing", ja: "再生中は開いたまま", pt: "Manter aberta ao tocar", zh: "播放时保持展开")).check(style::ISLAND_KEEP.get()),
+            Item::new("M6 12h12", t!("Свернуть в линию", "Fold to a line", ja: "線に折りたたむ", pt: "Recolher em linha", zh: "收起为线")),
+        ];
+        menus::menu_at(items, 288.0, a, |i| unsafe {
+            match i {
+                0 => settings::island_settings(),
+                1 => {
+                    style::ISLAND_KEEP.set(!style::ISLAND_KEEP.get());
+                    tick();
+                }
+                _ => {
+                    with(|h| {
+                        KillTimer(h.catch, LEAVE);
+                        KillTimer(h.catch, PEEK);
+                        h.ui.wants(now(), |w| *w = ui::island::Want { folded: true, ..Default::default() });
+                        h.frame();
+                    });
+                }
+            }
+        });
+}
+
+impl Host {
     /// The name of what the pointer is over, under the island.
     fn hint(&self, z: Option<Zone>) {
         let text = match z {
+            // not open yet: how it opens
+            None if self.ui.size() != Size::Open && self.ui.facts().max_line => t!("Окно развёрнуто, остров свёрнут в линию · задержите курсор или щёлкните, чтобы раскрыть", "A window is maximized, so the island is a line · rest the pointer or click to open it", ja: "ウィンドウが最大化されているため、アイランドは線になっています · カーソルを止めるかクリックで開く", pt: "Uma janela está maximizada, então a ilha virou uma linha · pare o cursor ou clique para abrir", zh: "有窗口已最大化，灵动岛收起为线 · 停住指针或单击以展开"),
+            None if self.ui.size() != Size::Open => t!("Задержите курсор или щёлкните, чтобы раскрыть", "Rest the pointer or click to open", ja: "カーソルを止めるかクリックで開く", pt: "Pare o cursor ou clique para abrir", zh: "停住指针或单击以展开"),
             None => return ui::tip::hide(),
             Some(Zone::Prev) => t!("Предыдущий трек", "Previous track", ja: "前の曲", pt: "Faixa anterior", zh: "上一首"),
             Some(Zone::Next) => t!("Следующий трек", "Next track", ja: "次の曲", pt: "Próxima faixa", zh: "下一首"),
@@ -333,6 +406,10 @@ unsafe extern "system" fn catch_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             with(|h| {
                 match wp {
                     LEAVE => h.ui.wants(now(), |w| w.hover = false),
+                    DWELL => {
+                        ui::tip::hide();
+                        h.ui.wants(now(), |w| w.hover = true);
+                    }
                     PEEK => h.ui.wants(now(), |w| w.peek = false),
                     _ => {}
                 }
@@ -344,6 +421,7 @@ unsafe extern "system" fn catch_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_MOUSELEAVE => {
             with(|h| {
                 h.inside = false;
+                KillTimer(hwnd, DWELL);
                 h.ui.point(None, now());
                 h.ui.release(now());
                 h.frame();
@@ -377,12 +455,14 @@ unsafe extern "system" fn catch_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_RBUTTONUP => {
             ui::tip::hide();
             with(|h| {
-                KillTimer(hwnd, LEAVE);
-                KillTimer(hwnd, PEEK);
+                KillTimer(hwnd, DWELL);
                 h.ui.release(now());
-                h.ui.wants(now(), |w| *w = ui::island::Want { folded: true, ..Default::default() });
                 h.frame();
             });
+            // after the borrow: the menu's own window comes and goes on this thread
+            if let Some(s) = with(|h| h.spot) {
+                menu(s);
+            }
         }
         WM_WTSSESSION_CHANGE if wp == WTS_SESSION_LOCK || wp == WTS_SESSION_UNLOCK => {
             with(|h| {

@@ -140,7 +140,10 @@ pub(crate) unsafe fn jump_list(h: i32) {
         acts,
         close: running.then(|| if wins.len() > 1 { t!("Закрыть все окна", "Close all windows", ja: "すべてのウィンドウを閉じる", pt: "Fechar todas as janelas", zh: "关闭所有窗口") } else { t!("Закрыть окно", "Close window", ja: "ウィンドウを閉じる", pt: "Fechar janela", zh: "关闭窗口") }.to_string()),
         kill: (running && i18n::style::SHOW_KILL.get()).then(|| t!("Завершить процесс", "End process", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程").to_string()),
+        // the mark's own colour, kept per app (its `appid` group, not its exe: one exe may host many apps)
+        mark: (running && i18n::style::mark() != i18n::style::Mark::None).then(|| ui::jump::MarkColor { chosen: badges::color(&wins), icon: icon_color(icon) }),
     };
+    let mark_key = wins.first().map(|&w| badges::key_of(w)).unwrap_or_default();
     let app = app.map(|a| (*a).clone());
     let first_pid = wins.first().map_or(0, |&w| { let mut pid = 0; GetWindowThreadProcessId(w, &mut pid); pid });
     let pick = move |p: Pick| unsafe {
@@ -194,6 +197,11 @@ pub(crate) unsafe fn jump_list(h: i32) {
                 }),
                 None => {}
             },
+            Pick::Mark(c) => {
+                if !mark_key.is_empty() {
+                    badges::set_color(&mark_key, c);
+                }
+            }
             Pick::CloseAll => wins.iter().for_each(|&w| close_window(w)),
             Pick::Kill => {
                 let mut pids: Vec<u32> = wins

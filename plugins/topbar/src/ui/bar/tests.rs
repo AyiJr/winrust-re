@@ -12,7 +12,7 @@ fn view(apps: usize) -> View {
         screen: (1440.0, 900.0),
         full: true,
         op: 0.85,
-        apps: (0..apps).map(|_| AppView { icon: HICON(std::ptr::null_mut()), wins: 1, active: false, flash: false, color: Rgba::hex(0x62a0ea) }).collect(),
+        apps: (0..apps).map(|_| AppView { icon: HICON(std::ptr::null_mut()), wins: 1, active: false, flash: false, color: Rgba::hex(0x62a0ea), mark: None, overlay: HICON(std::ptr::null_mut()), count: 0 }).collect(),
         tray: vec![],
         battery: None,
         effects: true,

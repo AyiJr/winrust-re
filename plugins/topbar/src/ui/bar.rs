@@ -113,6 +113,12 @@ pub struct AppView {
     pub flash: bool,
     /// Colour of the window indicators.
     pub color: Rgba,
+    /// The colour chosen for this app's mark in its jump list, over `color`.
+    pub mark: Option<Rgba>,
+    /// The icon the app laid over its own (ITaskbarList3::SetOverlayIcon), drawn at the icon's lower right; null: none.
+    pub overlay: HICON,
+    /// Discord's unread count, a red badge at the upper right (0: none; over 99 reads "99+").
+    pub count: u32,
 }
 
 /// One segment of the load capsule (`.mon`): the processor's or the memory's.

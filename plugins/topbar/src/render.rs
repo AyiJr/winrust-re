@@ -190,9 +190,25 @@ pub(crate) unsafe fn render(args: &[String]) {
     let mut nocombine = false; // `nocombine`: every window has a button of its own
     let mut ime = 0u8; // `ime=native|alpha`: the language button of a Chinese layout whose input method is in that mode
     let mut icon_px = 0u8; // `icon=<16|20|24|28|32>`: the "App icons" row's size
+    // the app buttons' marks and badges (v0.8.4): `mark=pill|dot|none`, `markc=<app>` (that app's mark in pink), `discord=<n>`
+    // (the Discord button's unread count), `attn=<app>` (that app asks for attention), `nodot` (the old lit button for it), `net`
+    // (the network's segment, `netoff` with no connection)
+    let (mut markc, mut discord, mut attn) = (None::<usize>, 0u32, None::<usize>);
+    if args.iter().any(|a| a.starts_with("mark=") || a == "nodot" || a == "net" || a == "netoff") {
+        // these are settings: the scratch folder's, never the machine's
+        // SAFETY: single-threaded here, before any other thread exists that could read the environment.
+        unsafe { std::env::set_var("ProgramData", std::env::temp_dir().join("topbar-render")) };
+        i18n::style::ATTENTION_DOT.set(!args.iter().any(|a| a == "nodot"));
+        i18n::style::NET_WIDGET.set(args.iter().any(|a| a == "net" || a == "netoff"));
+        i18n::style::set_mark(args.iter().find_map(|a| a.strip_prefix("mark=")).map_or(i18n::style::Mark::Pill, i18n::style::Mark::parse));
+    }
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
+            Some(("mark", _)) => {}
+            Some(("markc", v)) => markc = v.parse().ok(),
+            Some(("discord", v)) => discord = v.parse().unwrap_or(0),
+            Some(("attn", v)) => attn = v.parse().ok(),
             Some(("icon", v)) => icon_px = v.parse().unwrap_or(0),
             Some(("desk", v)) => desk = v.parse::<usize>().ok().and_then(|n| n.checked_sub(1)),
             Some(("hover", v)) => hover = key_of(v),
@@ -240,6 +256,7 @@ pub(crate) unsafe fn render(args: &[String]) {
                 "0" | "1" | "2" => size = a.parse().unwrap_or(1),
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
+                "nodot" | "net" | "netoff" => {} // read above
                 s => style = Style::parse(s),
             },
         }
@@ -262,7 +279,17 @@ pub(crate) unsafe fn render(args: &[String]) {
         .map(|b| {
             let i = b.pin.unwrap_or(0);
             let (_, color, _, exe) = APPS[i % APPS.len()];
-            barui::AppView { icon: icon(exe), wins: b.wins.len(), active: b.wins.contains(&win(1, 0)), flash: false, color: ui::gfx::Rgba::hex(color) }
+            let active = b.wins.contains(&win(1, 0));
+            barui::AppView {
+                icon: icon(exe),
+                wins: b.wins.len(),
+                active,
+                flash: attn == Some(i) && !active,
+                color: ui::gfx::Rgba::hex(color),
+                mark: (markc == Some(i)).then(|| ui::gfx::Rgba::hex(0xf472b6)),
+                overlay: wicon(std::ptr::null_mut()),
+                count: if APPS[i % APPS.len()].0 == "Discord" { discord } else { 0 },
+            }
         })
         .collect();
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();
@@ -557,7 +584,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     let apps: Vec<barui::AppView> = (0..8)
         .map(|i| {
             let (_, color, wins, exe) = APPS[i % APPS.len()];
-            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color) }
+            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color), mark: None, overlay: wicon(std::ptr::null_mut()), count: 0 }
         })
         .collect();
     // the load capsule's card: the mockup's made-up minute, under high load with `state=hot`

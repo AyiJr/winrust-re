@@ -104,7 +104,7 @@ fn apps_of(icon: &dyn Fn(&str) -> windows::Win32::UI::WindowsAndMessaging::HICON
     (0..8)
         .map(|i| {
             let (_, color, wins, exe) = APPS[i % APPS.len()];
-            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color) }
+            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color), mark: None, overlay: wicon(std::ptr::null_mut()), count: 0 }
         })
         .collect()
 }

@@ -199,8 +199,90 @@ pub static SHOW_INPUT_LANGUAGE: Flag = Flag::new("show-input-language.txt", true
 pub static SHOW_RESTART: Flag = Flag::new("show-restart.txt", true);
 pub static SHOW_SHUTDOWN: Flag = Flag::new("show-shutdown.txt", true);
 pub static BAR_BUTTONS: [&Flag; 6] = [&SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN];
+/// Discord's unread count (read from its window title) as a red badge on its button.
+pub static DISCORD_COUNT: Flag = Flag::new("discord-count.txt", true);
+/// An app asking for attention gets a red dot on its icon instead of the accent over the whole button.
+pub static ATTENTION_DOT: Flag = Flag::new("attention-dot.txt", true);
+/// The network's download and upload speed as a segment of the load capsule.
+pub static NET_WIDGET: Flag = Flag::new("widget-net.txt", false);
+/// The Dynamic Island stays open while music plays.
+pub static ISLAND_KEEP: Flag = Flag::new("island-keep.txt", true);
+/// The classic and floating bars are as long as their contents (at least 240), centred, instead of the screen's width.
+pub static FIT_CONTENT: Flag = Flag::new("fit-content.txt", false);
 /// Every switch above, for a reset and for the renderer's scratch folder.
-pub static FLAGS: [&Flag; 18] = [&ISLAND, &ISLAND_NOTCH, &ISLAND_THIN, &PRTSC_REGION, &ALTTAB_HOVER, &PREVIEW_ON_CLICK, &NEVER_COMBINE, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH, &TRAY_OTHER_MONITORS, &SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN, &SHOW_KILL];
+pub static FLAGS: [&Flag; 23] = [&ISLAND, &ISLAND_NOTCH, &ISLAND_THIN, &PRTSC_REGION, &ALTTAB_HOVER, &PREVIEW_ON_CLICK, &NEVER_COMBINE, &CPU_WIDGET, &RAM_WIDGET, &LOAD_GRAPH, &TRAY_OTHER_MONITORS, &SHOW_GEAR, &SHOW_SEARCH, &SHOW_TASKVIEW, &SHOW_INPUT_LANGUAGE, &SHOW_RESTART, &SHOW_SHUTDOWN, &SHOW_KILL, &DISCORD_COUNT, &ATTENTION_DOT, &NET_WIDGET, &ISLAND_KEEP, &FIT_CONTENT];
+
+/// The running-app mark under an app button (%ProgramData%\WinRust\mark.txt: `pill` / `dot` / `none`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mark {
+    /// Pills, the first a dash while the app has the focus.
+    #[default]
+    Pill,
+    /// Round dots only.
+    Dot,
+    /// No mark.
+    None,
+}
+
+impl Mark {
+    pub const ALL: [Mark; 3] = [Mark::Pill, Mark::Dot, Mark::None];
+    pub fn name(self) -> &'static str {
+        match self {
+            Mark::Pill => "pill",
+            Mark::Dot => "dot",
+            Mark::None => "none",
+        }
+    }
+    pub fn parse(s: &str) -> Mark {
+        Mark::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim())).unwrap_or_default()
+    }
+}
+
+static MARK: Choice = Choice::new("mark.txt");
+
+/// What the Dynamic Island does while a window is maximized on its monitor (%ProgramData%\WinRust\island-max.txt).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum IslandMax {
+    /// It rests as the thin line, close to the edge, until the pointer rests on it.
+    #[default]
+    Line,
+    /// Maximized windows end under it: the work area gives up the island's height.
+    Room,
+    /// It stays over the window, as it always did.
+    Top,
+}
+
+impl IslandMax {
+    pub const ALL: [IslandMax; 3] = [IslandMax::Line, IslandMax::Room, IslandMax::Top];
+    pub fn name(self) -> &'static str {
+        match self {
+            IslandMax::Line => "line",
+            IslandMax::Room => "room",
+            IslandMax::Top => "top",
+        }
+    }
+    pub fn parse(s: &str) -> IslandMax {
+        IslandMax::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim())).unwrap_or_default()
+    }
+}
+
+static ISLAND_MAX: Choice = Choice::new("island-max.txt");
+
+pub fn island_max() -> IslandMax {
+    IslandMax::ALL[ISLAND_MAX.get(|s| IslandMax::parse(s) as usize)]
+}
+
+pub fn set_island_max(m: IslandMax) {
+    ISLAND_MAX.set(m as usize, m.name());
+}
+
+pub fn mark() -> Mark {
+    Mark::ALL[MARK.get(|s| Mark::parse(s) as usize)]
+}
+
+pub fn set_mark(m: Mark) {
+    MARK.set(m as usize, m.name());
+}
 
 /// Which windows get an app button on a bar, when there are several (%ProgramData%\WinRustpps-on.txt: `all` / `here`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1091,6 +1173,8 @@ pub fn reset_all() {
     set_bar_on_all_displays(true);
     set_apps_on(AppsOn::All);
     set_other_bars(OtherBars::Win11);
+    set_mark(Mark::Pill);
+    set_island_max(IslandMax::Line);
     Theme { name: String::new(), style: Style::Classic, colors: [u32::MAX; 7], opacity: 85, accent: Accent::Blue }.apply();
 }
 

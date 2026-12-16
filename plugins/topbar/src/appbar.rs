@@ -142,7 +142,7 @@ pub(crate) unsafe fn place(hwnd: HWND) {
     // No explorer (rs-shell / rust-explorer): nobody handles appbars, so set the work area ourselves. Without it maximized
     // windows slide under the bar and, covering the whole monitor, count as "fullscreen" and hide the bar.
     // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
-    let w = bars::work_rect(mon.rect, side, r);
+    let w = island_room(&bar, bars::work_rect(mon.rect, side, r));
     set_work_area(RECT { left: w.0, top: w.1, right: w.2, bottom: w.3 }, mon.id);
     // the window in front may have lost its maximized state while the strip was free (the bar restarting): it would run under it
     remaximize_lost(GetForegroundWindow());
@@ -161,7 +161,7 @@ pub(crate) unsafe fn place_if_moved(hwnd: HWND) {
     let Some(bar) = bars::of(hwnd) else { return };
     let mon = bar.mon.get();
     let held = bar.strip.get();
-    let want = bars::work_rect(mon.rect, i18n::style::side(), held);
+    let want = island_room(&bar, bars::work_rect(mon.rect, i18n::style::side(), held));
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let now = if GetMonitorInfoW(mon.id as HMONITOR, &mut mi) != 0 { (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) } else { want };
@@ -226,12 +226,19 @@ pub(crate) unsafe fn display_changed() {
 pub(crate) unsafe fn place_if_drifted(hwnd: HWND) {
     let Some(bar) = bars::of(hwnd) else { return };
     let mon = bar.mon.get();
-    let want = bars::work_rect(mon.rect, i18n::style::side(), bar.strip.get());
+    let want = island_room(&bar, bars::work_rect(mon.rect, i18n::style::side(), bar.strip.get()));
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     if GetMonitorInfoW(mon.id as HMONITOR, &mut mi) != 0 && (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom) != want {
         place_if_moved(hwnd);
     }
+}
+
+/// The work area "work" of a bar's monitor, less the island's room at its top when the island stands on that monitor and the
+/// settings ask for "Make room" beside maximized windows (40 DIPs: the compact island and its gap).
+unsafe fn island_room(bar: &bars::BarCx, work: bars::R4) -> bars::R4 {
+    let room = i18n::style::ISLAND.get() && i18n::style::island_max() == i18n::style::IslandMax::Room && bars::monitors().iter().any(|m| m.primary && m.rect == bar.mon.get().rect);
+    if room { (work.0, work.1 + bar.dp(40.0), work.2, work.3) } else { work }
 }
 
 /// Sets the work area of the monitor mon (a handle); want is inside it, which is how SPI_SETWORKAREA knows which one.

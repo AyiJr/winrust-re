@@ -43,6 +43,32 @@ pub enum Pick {
     Act(usize),
     CloseAll,
     Kill,
+    /// The running-app mark takes this colour (None: the icon's own again).
+    Mark(Option<u32>),
+}
+
+/// The colours the running-app mark may take besides the icon's own, in the order of the swatches, with their names.
+pub const SWATCHES: [u32; 8] = [0xf2555a, 0xff9f43, 0xf5c542, 0x4fd38a, 0x3cc4f2, 0x6aa8ff, 0xa78bfa, 0xf472b6];
+
+fn swatch_name(i: usize) -> &'static str {
+    use winrust_common::t;
+    match i {
+        1 => t!("Красный", "Red", ja: "赤", pt: "Vermelho", zh: "红色"),
+        2 => t!("Оранжевый", "Orange", ja: "オレンジ", pt: "Laranja", zh: "橙色"),
+        3 => t!("Жёлтый", "Yellow", ja: "黄", pt: "Amarelo", zh: "黄色"),
+        4 => t!("Зелёный", "Green", ja: "緑", pt: "Verde", zh: "绿色"),
+        5 => t!("Голубой", "Sky", ja: "空色", pt: "Céu", zh: "天蓝"),
+        6 => t!("Синий", "Blue", ja: "青", pt: "Azul", zh: "蓝色"),
+        7 => t!("Фиолетовый", "Violet", ja: "紫", pt: "Violeta", zh: "紫色"),
+        8 => t!("Розовый", "Pink", ja: "ピンク", pt: "Rosa", zh: "粉色"),
+        _ => t!("Из значка", "From icon", ja: "アイコンから", pt: "Do ícone", zh: "取自图标"),
+    }
+}
+
+/// The colour row of a running app: the colour chosen for its mark (None: the icon's), and the icon's colour.
+pub struct MarkColor {
+    pub chosen: Option<u32>,
+    pub icon: Rgba,
 }
 
 pub struct Win {
@@ -73,6 +99,8 @@ pub struct Data {
     /// "Close window" / "Close all windows", when the app is running.
     pub close: Option<String>,
     pub kill: Option<String>,
+    /// The mark's colour, for a running app while the bar draws marks.
+    pub mark: Option<MarkColor>,
 }
 
 pub struct JumpPanel {
@@ -82,8 +110,15 @@ pub struct JumpPanel {
     size: (f32, f32),
     /// Tops of the parts (header, windows, recent, acts, rule, close group) in DIPs.
     y: [f32; 6],
+    /// Top of the mark's colour block (its rule), between the acts and the close group.
+    ym: f32,
     caption: String,
 }
+
+/// The colour block: a rule, the caption row, the row of swatches.
+const MARK_H: f32 = 13.0 + 22.0 + 40.0;
+const SWATCH: f32 = 22.0;
+const MARK_BASE: i32 = 5000; // + 0 the icon's own, 1.. the swatches
 
 fn kbd_alt_f4() -> &'static [&'static str] {
     &["Alt", "F4"]
@@ -111,6 +146,10 @@ impl JumpPanel {
             let n = d.acts.len() as f32;
             at += n * ROW + (n - 1.0);
         }
+        let ym = at;
+        if d.mark.is_some() {
+            at += MARK_H;
+        }
         y[4] = at;
         let tail = usize::from(d.close.is_some()) + usize::from(d.kill.is_some());
         y[5] = at;
@@ -120,7 +159,45 @@ impl JumpPanel {
             at += tail as f32 * ROW + (tail as f32 - 1.0);
         }
         let caption = winrust_common::t!("Недавние", "Recent", ja: "最近使った項目", pt: "Recentes", zh: "最近").to_string();
-        Self { d, pick: Rc::new(pick), side, size: (W, at + PAD), y, caption }
+        Self { d, pick: Rc::new(pick), side, size: (W, at + PAD), y, ym, caption }
+    }
+
+    /// Swatch `i` (0: the icon's own): nine of them spread over the row, 12 in from its ends.
+    fn swatch(&self, i: usize) -> Rect {
+        let (x0, w) = (PAD + 12.0, W - 2.0 * PAD - 24.0);
+        Rect::new(x0 + i as f32 * (w - SWATCH) / 8.0, self.ym + 13.0 + 22.0 + 8.0, SWATCH, SWATCH)
+    }
+
+    /// The colour block (`jl.cT`, `jl.sw`): "Indicator colour" with the colour now and its name, then the swatches; the chosen
+    /// one ringed in the ink with a gap of the menu's colour.
+    fn mark_block(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>, m: &MarkColor) {
+        c.fill(Rect::new(PAD + 8.0, self.ym + 6.0, W - 2.0 * PAD - 16.0, 1.0), 0.0, Rgba::white(0.07));
+        let top = self.ym + 13.0;
+        let cur = m.chosen.and_then(|c| SWATCHES.iter().position(|&s| s == c)).map_or(0, |i| i + 1);
+        let small = Font::new(12.0, 400);
+        let name = swatch_name(cur);
+        let right = W - PAD - 10.0;
+        let nw = c.measure(name, small).ceil();
+        c.text(name, Rect::new(right - nw, top, nw + 1.0, 20.0), small, MUTED.mix(INK, 0.4), Align::Start);
+        let now = m.chosen.map_or(m.icon, Rgba::hex);
+        c.fill(Rect::new(right - nw - 8.0 - 16.0, top + 10.0 - 1.75, 16.0, 3.5), 1.75, now);
+        let caption = winrust_common::t!("Цвет метки", "Indicator colour", ja: "インジケーターの色", pt: "Cor do indicador", zh: "指示颜色");
+        c.text_fit(caption, Rect::new(PAD + 10.0, top, right - nw - 32.0 - PAD - 10.0, 20.0), small, MUTED, Align::Start);
+        for i in 0..9 {
+            let r = self.swatch(i);
+            let hot = f.hover(MARK_BASE + i as i32, 140, SPRING);
+            let s = Rect::new(r.cx() - 11.0 * (1.0 + 0.08 * hot), r.cy() - 11.0 * (1.0 + 0.08 * hot), 22.0 * (1.0 + 0.08 * hot), 22.0 * (1.0 + 0.08 * hot));
+            if i == 0 {
+                c.ring(s.inset(0.75), s.w / 2.0, 1.5, Rgba::white(0.3));
+                c.text("A", s, Font::new(9.0, 600), MUTED.mix(INK, 0.4), Align::Center);
+            } else {
+                c.fill(s, s.w / 2.0, Rgba::hex(SWATCHES[i - 1]));
+                c.ring(s.inset(0.5), s.w / 2.0, 1.0, Rgba::css(0, 0, 0, 0.18));
+            }
+            if i == cur {
+                c.ring(s.inset(-2.75), s.w / 2.0 + 2.75, 1.5, INK);
+            }
+        }
     }
 
     fn win_row(&self, i: usize) -> Rect {
@@ -254,6 +331,11 @@ impl Content for JumpPanel {
             });
         }
 
+        if let Some(m) = &self.d.mark {
+            let rise = next(f);
+            c.faded(out, |c| rise.draw(c, (mid, self.ym), |c| self.mark_block(c, f, m)));
+        }
+
         if self.d.close.is_some() || self.d.kill.is_some() {
             let (rule, group) = (next(f), next(f));
             c.faded(out, |c| {
@@ -289,6 +371,9 @@ impl Content for JumpPanel {
         if let Some(i) = (0..self.d.acts.len()).find(|&i| self.act_row(i).contains(x, y)) {
             return Some(ACT_BASE + i as i32);
         }
+        if self.d.mark.is_some() && let Some(i) = (0..9).find(|&i| self.swatch(i).inset(-3.0).contains(x, y)) {
+            return Some(MARK_BASE + i as i32);
+        }
         let mut slot = 0;
         if self.d.close.is_some() {
             if self.tail_row(slot).contains(x, y) {
@@ -314,6 +399,16 @@ impl Content for JumpPanel {
             ACT_BASE..CLOSE_ALL => Pick::Act((id - ACT_BASE) as usize),
             CLOSE_ALL => Pick::CloseAll,
             KILL => Pick::Kill,
+            MARK_BASE..=5008 => {
+                // the menu stays: the mark changes under it, and another colour may be tried
+                let c = (id > MARK_BASE).then(|| SWATCHES[(id - MARK_BASE - 1) as usize]);
+                if let Some(m) = &mut self.d.mark {
+                    m.chosen = c;
+                }
+                pick(Pick::Mark(c));
+                cx.invalidate();
+                return;
+            }
             _ => return,
         };
         cx.close_then(move || pick(what));
@@ -323,6 +418,9 @@ impl Content for JumpPanel {
         let mut order: Vec<i32> = (0..self.d.wins.len() as i32).collect();
         order.extend((0..self.d.recent.len() as i32).map(|i| RECENT_BASE + i));
         order.extend((0..self.d.acts.len() as i32).map(|i| ACT_BASE + i));
+        if self.d.mark.is_some() {
+            order.extend(MARK_BASE..MARK_BASE + 9);
+        }
         if self.d.close.is_some() {
             order.push(CLOSE_ALL);
         }
@@ -356,7 +454,22 @@ mod tests {
             acts: vec![Act { icon: "M0 0", label: "a".into() }, Act { icon: "M0 0", label: "b".into() }],
             close: (wins > 0).then(|| "Close".into()),
             kill: (wins > 0).then(|| "Kill".into()),
+            mark: None,
         }
+    }
+
+    #[test]
+    fn a_swatch_click_picks_its_colour_and_keeps_the_menu() {
+        let got = Rc::new(std::cell::Cell::new(None));
+        let g = Rc::clone(&got);
+        let mut p = JumpPanel::new(Data { mark: Some(MarkColor { chosen: None, icon: Rgba::hex(0x62a0ea) }), ..data(1, 0) }, Side::Bottom, move |k| g.set(Some(k)));
+        let plain = JumpPanel::new(data(1, 0), Side::Bottom, |_| {});
+        assert_eq!(p.size.1, plain.size.1 + MARK_H);
+        let s = p.swatch(2);
+        assert_eq!(p.hit(s.cx(), s.cy()), Some(MARK_BASE + 2));
+        let k = p.tail_row(0);
+        assert_eq!(p.hit(k.cx(), k.cy()), Some(CLOSE_ALL), "the close row moved down under the swatches");
+        assert_eq!(p.nav(Some(ACT_BASE + 1), Dir::Down), Some(MARK_BASE));
     }
 
     #[test]

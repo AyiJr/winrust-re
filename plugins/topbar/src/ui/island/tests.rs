@@ -2,7 +2,7 @@ use super::paint::shrink;
 use super::*;
 
 fn facts() -> Facts {
-    Facts { time: "03:57".into(), date: "Thu, 26 Nov".into(), battery: Some((98, false)), volume: Some((72, false)), reminder: None, notch: false, thin: false, hidden: false, motion: Anim::Full, opacity: 85 }
+    Facts { time: "03:57".into(), date: "Thu, 26 Nov".into(), battery: Some((98, false)), volume: Some((72, false)), reminder: None, notch: false, thin: false, hidden: false, motion: Anim::Full, opacity: 85, keep: false, max_line: false }
 }
 
 fn track(title: &str, playing: bool, stamp: u64) -> Option<Track> {
@@ -184,4 +184,22 @@ fn the_equalizer_stays_in_its_box() {
         assert!((0..4).all(|i| (0.25..=1.0).contains(&eq_bar(i, ms))));
     }
     assert_eq!((eq_bar(0, 0), eq_bar(0, 450), eq_bar(0, 900)), (0.25, 1.0, 0.25));
+}
+
+#[test]
+fn a_maximized_window_makes_it_the_line_near_the_edge_and_music_may_keep_it_open() {
+    let mut isl = Island::new(Facts { max_line: true, ..facts() }, 0);
+    isl.set_track(track("Bohemian Rhapsody", true, 0), 0);
+    assert_eq!(isl.size(), Size::Line);
+    assert_eq!(isl.hit_box().y, MAX_LINE_TOP, "3 px from the edge");
+    isl.wants(0, |w| w.hover = true); // the pointer rested on it
+    assert_eq!(isl.size(), Size::Open);
+    let mut isl = Island::new(Facts { keep: true, ..facts() }, 0);
+    isl.set_track(track("Bohemian Rhapsody", true, 0), 0);
+    assert_eq!(isl.size(), Size::Open, "it plays: it stays open");
+    isl.wants(0, |w| w.folded = true);
+    assert_eq!(isl.size(), Size::Line, "folded by hand, it folds");
+    isl.wants(0, |w| w.folded = false);
+    isl.flip(0);
+    assert_eq!(isl.size(), Size::Compact, "paused: it rests again");
 }
