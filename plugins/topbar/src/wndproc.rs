@@ -510,7 +510,10 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
         }
         // a monitor came, went or moved: the bars follow (the main bar's window hears of it first; the others' copies are ignored)
-        WM_DISPLAYCHANGE if hwnd == BAR.load(Relaxed) as HWND => bars::sync(),
+        WM_DISPLAYCHANGE if hwnd == BAR.load(Relaxed) as HWND => {
+            display_changed();
+            bars::sync();
+        }
         WM_DISPLAYCHANGE => {}
         // a bar's monitor changed its scale: said to the main bar by another message, so that no bar is taken down inside its own handler
         // (every monitor's scale comes as one of these when the displays start up at sign-in: one sync answers them all)
@@ -540,6 +543,8 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_POWERBROADCAST if hwnd == BAR.load(Relaxed) as HWND && matches!(wp, 7 | 0x12) => alarms_live::tick(),
         WM_TIMECHANGE if hwnd == BAR.load(Relaxed) as HWND => alarms_live::tick(),
         // Windows' own Settings (or our Dark style tile) switched the theme: read it again and paint everything in it
+        // every bar hears it: the one whose monitor lost its strip takes it back (#528, #609)
+        WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => place_if_drifted(hwnd),
         WM_SETTINGCHANGE if i18n::style::is_color_change(lp) => {
             if i18n::style::follow_system() {
                 follow_windows(); // the saved look chosen for this mode, if "Follow Windows" has a pair
