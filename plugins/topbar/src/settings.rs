@@ -54,19 +54,12 @@ fn auto_update() -> Option<bool> {
     }
 }
 
-/// Asks Task Scheduler whether the updater's task is enabled (its XML says so in every language).
+/// Reads the installer's own AutoUpdate flag (missing = on), the one place the choice is kept (`src/update`). Not the task:
+/// it runs as SYSTEM, and a user's `schtasks /query` of it is refused, which showed the switch off on every PC.
 fn auto_update_read() {
-    let out = Command::new("schtasks.exe").args(["/query", "/tn", UPDATE_TASK, "/xml"]).creation_flags(NO_WINDOW).output();
-    let state = match out {
-        Ok(o) if o.status.success() => {
-            let xml = String::from_utf8_lossy(&o.stdout).replace(['\0', ' '], "");
-            // the installer's own flag says off even where the task was made again enabled
-            let off = reg_dword(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust", "AutoUpdate") == Some(0);
-            if off || xml.contains("<Enabled>false</Enabled>") { 2 } else { 1 }
-        }
-        _ => 3,
-    };
-    AUTO.store(state, Relaxed);
+    let installed = std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(r"WinRust\WinRust.exe").is_file());
+    let off = reg_dword(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust", "AutoUpdate") == Some(0);
+    AUTO.store(if !installed { 3 } else if off { 2 } else { 1 }, Relaxed);
 }
 
 fn reg_dword(path: &str, name: &str) -> Option<u32> {
@@ -219,11 +212,18 @@ unsafe fn remove_plugins() {
     }
 }
 
-/// "Check now": runs the updater's scheduled task (it checks the signed manifest and swaps the files that changed).
+/// "Check now": runs the updater's scheduled task (it checks the signed manifest and swaps the files that changed). The task is
+/// SYSTEM's, so a user who is not an administrator is refused: then the installer's `autoupdate` runs through the UAC prompt.
 unsafe fn check_update() {
     let run = Command::new("schtasks.exe").args(["/run", "/tn", UPDATE_TASK]).creation_flags(NO_WINDOW).output();
-    if !run.is_ok_and(|o| o.status.success()) {
-        say(t!("Задача автообновления не установлена или нет прав", "The update task is not installed, or needs administrator rights", ja: "更新タスクがないか、管理者権限が必要です", pt: "A tarefa de atualização não está instalada ou exige administrador", zh: "未安装更新任务，或需要管理员权限"));
+    if run.is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    match winrust_common::installed(r"WinRust\WinRust.exe") {
+        Some(exe) => {
+            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide("autoupdate").as_ptr(), null(), SW_HIDE);
+        }
+        None => say(t!("Установщик WinRust не найден", "The WinRust installer was not found", ja: "WinRust インストーラーが見つかりません", pt: "O instalador do WinRust não foi encontrado", zh: "未找到 WinRust 安装程序")),
     }
 }
 
