@@ -125,16 +125,15 @@ unsafe fn spot() -> Option<Spot> {
 
 /// Once a second, and when a setting changed: the island comes and goes with its switch and shows what is new.
 pub(crate) unsafe fn tick() {
+    // "Make room" beside maximized windows is the bars' work area: they place themselves again when it comes or goes
+    thread_local!(static ROOM: Cell<bool> = const { Cell::new(false) });
     if !style::ISLAND.get() {
-        thread_local!(static WAS: Cell<bool> = const { Cell::new(false) });
-        if WAS.replace(false) && style::island_max() == style::IslandMax::Room {
+        if ROOM.replace(false) {
             bars::all().iter().for_each(|b| place(b.hwnd)); // the room it took is given back
         }
         return close();
     }
     let Some(at) = spot() else { return };
-    // "Make room" beside maximized windows is the bars' work area: they place themselves again when it comes or goes
-    thread_local!(static ROOM: Cell<bool> = const { Cell::new(false) });
     let room = style::island_max() == style::IslandMax::Room;
     if ROOM.replace(room) != room {
         bars::all().iter().for_each(|b| place(b.hwnd));
