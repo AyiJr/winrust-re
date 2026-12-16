@@ -133,7 +133,11 @@ impl Backend for Fake {
     }
 
     fn version(&self) -> String {
-        "v0.5.1".to_string()
+        "v0.8.4".to_string()
+    }
+
+    fn installed_version(&self) -> Option<String> {
+        Some("v0.8.3".to_string())
     }
 
     fn newer(&self) -> Option<String> {

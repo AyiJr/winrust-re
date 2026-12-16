@@ -39,6 +39,10 @@ pub trait Backend: Send + Sync + 'static {
     fn open_releases(&self);
     fn sign_out(&self);
     fn elevated(&self) -> bool;
+    /// The release the installed modules came from (`version.txt`), when it is known: "0.8.3 → 0.8.4" in the update choice.
+    fn installed_version(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What one step of a job does.
@@ -69,6 +73,56 @@ pub struct Job {
 }
 
 pub type Shared = Arc<Mutex<Job>>;
+
+/// "Update > Choose modules…": the installed modules that "Update" would put in again, each with a box, all ticked to begin with.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    pub steps: Vec<Step>,
+    pub on: Vec<bool>,
+}
+
+impl Pick {
+    #[must_use]
+    pub fn new(steps: Vec<Step>) -> Self {
+        Self { on: vec![true; steps.len()], steps }
+    }
+
+    /// How many boxes are ticked.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.on.iter().filter(|&&b| b).count()
+    }
+
+    pub fn toggle(&mut self, k: usize) {
+        if let Some(b) = self.on.get_mut(k) {
+            *b = !*b;
+        }
+    }
+
+    /// The box over the list: everything ticked turns everything off, anything else turns everything on.
+    pub fn toggle_all(&mut self) {
+        let on = self.count() < self.steps.len();
+        self.on.fill(on);
+    }
+
+    /// What the button does: the ticked steps, in install order (the order `update_steps` gave).
+    #[must_use]
+    pub fn chosen(&self) -> Vec<Step> {
+        self.steps.iter().zip(&self.on).filter(|&(_, &on)| on).map(|(s, _)| s.clone()).collect()
+    }
+}
+
+/// `0.8.3 → 0.8.4` for a module of release `from` that this installer would bring to `to`; just `0.8.4` when the first is not known
+/// or is the same.
+#[must_use]
+pub fn version_change(from: Option<&str>, to: &str) -> String {
+    let bare = |v: &str| v.trim().trim_start_matches('v').to_string();
+    let to = bare(to);
+    match from.map(bare).filter(|f| !f.is_empty() && *f != to) {
+        Some(f) => format!("{f} → {to}"),
+        None => to,
+    }
+}
 
 /// Does what the job says, step by step; `notify` is called when the step in hand changes and when it ends.
 /// A failed step does not stop the others (they are independent); a cancel stops after the step in hand.
@@ -473,6 +527,32 @@ mod tests {
         let m = Model::new(mods(&["topbar", "photoview", "purge"]));
         let ids: Vec<_> = m.update_steps().iter().map(|s| ROWS[s.row].id).collect();
         assert_eq!(ids, ["topbar", "photo"]);
+    }
+
+    #[test]
+    fn choosing_modules_to_update_starts_with_all_ticked_and_never_offers_an_extra_or_a_module_that_is_not_there() {
+        let m = Model::new(mods(&["topbar", "rust-explorer", "photoview", "purge"]));
+        let mut p = Pick::new(m.update_steps());
+        let ids = |p: &Pick| p.chosen().iter().map(|s| ROWS[s.row].id).collect::<Vec<_>>();
+        assert_eq!(ids(&p), ["topbar", "explorer", "photo"], "installed, in install order, not the extra");
+        assert_eq!(p.count(), 3);
+        p.toggle(1);
+        assert_eq!(ids(&p), ["topbar", "photo"], "one unticked stays as it is");
+        p.toggle_all();
+        assert_eq!(p.count(), 3, "some ticked: the all-box ticks the rest");
+        p.toggle_all();
+        assert!(p.chosen().is_empty(), "all ticked: it clears them, and the button has nothing to do");
+        p.toggle(9);
+        assert_eq!(p.count(), 0, "a row that is not there changes nothing");
+        assert!(Pick::new(Model::new(mods(&[])).update_steps()).chosen().is_empty());
+    }
+
+    #[test]
+    fn a_module_shows_where_it_comes_from_and_where_it_goes() {
+        assert_eq!(version_change(Some("v0.8.3"), "v0.8.4"), "0.8.3 → 0.8.4");
+        assert_eq!(version_change(Some("v0.8.4\r\n"), "v0.8.4"), "0.8.4", "the same release: just the number");
+        assert_eq!(version_change(None, "v0.8.4"), "0.8.4");
+        assert_eq!(version_change(Some(""), "0.8.4"), "0.8.4");
     }
 
     struct Fake {

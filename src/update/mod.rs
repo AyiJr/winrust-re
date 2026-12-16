@@ -216,6 +216,12 @@ pub(crate) fn current() -> &'static str {
     own_version()
 }
 
+/// The release the installed copy was last updated to (`version.txt` of the install folder), if it has one: the update choice shows
+/// it as the "from" of each module.
+pub(crate) fn installed() -> Option<String> {
+    fs::read_to_string(home().join("version.txt")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Asks GitHub for the latest signed manifest (only to compare versions, nothing is installed); remembers a newer one in `NEWER`.
 pub(crate) fn look_for_update() -> Option<String> {
     let work = env::temp_dir().join(format!("winrust-vercheck-{}", std::process::id()));

@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use winrust_common::Lang;
 use winrust_ui::core::App;
+use winrust_ui::frame::Cx;
 
 use crate::ui::Installer;
-use crate::ui::app::{ID_INSTALL, ID_REMOVE_ALL, Phase};
+use crate::ui::app::{ID_INSTALL, ID_REMOVE_ALL, ID_UPDATE_MENU, Phase};
 use crate::ui::catalog::{ROWS, index_of};
 use crate::ui::model::{Backend, Job, Step};
 
@@ -15,10 +16,11 @@ pub const RECOMMENDED: [&str; 9] = ["topbar", "shell", "explorer", "search", "ta
 
 /// What `--render-all` goes through: the three steps and the previews of the design's "Preview states", the three selections, the
 /// steps in every language, and a few more (what is installed, the confirmations, a failure, a newer version).
-pub const STATES: [&str; 38] = [
+pub const STATES: [&str; 47] = [
     "choose", "installing", "done", "p-explorer", "p-term", "p-keys", "p-tree", "p-purge", "sel-rec", "sel-all", "sel-none", "choose-ru", "installing-ru", "done-ru", "choose-ja",
     "installing-ja", "done-ja", "choose-pt", "installing-pt", "done-pt", "choose-zh", "installing-zh", "done-zh", "installed", "confirm", "remove-all", "failed", "newer", "failed-ru",
-    "confirm-zh", "remove-all-ja", "exapp", "exapp-included", "exapp-only", "sel-safe", "sel-safe-ru", "tools", "tools-ru",
+    "confirm-zh", "remove-all-ja", "exapp", "exapp-included", "exapp-only", "sel-safe", "sel-safe-ru", "tools", "tools-ru", "upd-menu", "upd-all", "upd-some", "upd-none", "upd-menu-ru", "upd-all-ru",
+    "upd-some-ja", "upd-some-pt", "upd-none-zh",
 ];
 
 /// The state of a demo for the host's `--render` (`state=<name>`).
@@ -132,6 +134,31 @@ fn apply_state(app: &mut Installer, state: &str) {
                 app.model.sel[r] = false;
             }
             app.peek = index_of("search").unwrap_or(0);
+        }
+        // "Update" with its arrow on a machine that has the design's recommended set: the arrow's menu, and the choice dialog with
+        // everything ticked, some of it (the bar, the file manager, the terminal) and none
+        "upd-menu" | "upd-all" | "upd-some" | "upd-none" => {
+            let mut mods = app.model.mods.clone();
+            for m in &mut mods {
+                m.installed = matches!(m.name, "topbar" | "rust-explorer" | "rust-search" | "rtaskmgr-win32" | "rs-term" | "rust-settings" | "photoview" | "videoview");
+            }
+            app.model.refresh(mods);
+            app.model.reset_selection();
+            app.peek = index_of("topbar").unwrap_or(0);
+            if base == "upd-menu" {
+                app.demo_clicks = vec![ID_UPDATE_MENU];
+            } else {
+                app.open_pick(&mut Cx::default());
+                if let Some(p) = &mut app.pick {
+                    for (k, s) in p.steps.clone().iter().enumerate() {
+                        p.on[k] = match base {
+                            "upd-some" => ["topbar", "explorer", "term"].contains(&ROWS[s.row].id),
+                            "upd-none" => false,
+                            _ => true,
+                        };
+                    }
+                }
+            }
         }
         "confirm" => {
             rec(app);

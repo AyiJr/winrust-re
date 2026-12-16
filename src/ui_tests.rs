@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fake::Fake;
-use ui::app::{ID_BACK, ID_CANCEL, ID_INSTALL, ID_LANG, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SAFE, ID_SIGN_OUT, ID_UPDATE, Installer, MSG_JOB, Phase};
+use ui::app::{
+    ID_BACK, ID_CANCEL, ID_INSTALL, ID_LANG, ID_OD, ID_PICK_ALL, ID_PICK_CANCEL, ID_PICK_OK, ID_PICK_ROW, ID_REMOVE_ALL, ID_ROW, ID_SAFE, ID_SIGN_OUT, ID_UPDATE, ID_UPDATE_MENU, Installer, MSG_JOB, Phase,
+};
 use ui::catalog::index_of;
 use winrust_common::Lang;
 use winrust_ui::core::{App, Core, Nc};
@@ -221,6 +223,71 @@ fn update_puts_in_what_is_there_again_after_one_question() {
     a.command(d[0].0, 1, &mut Cx::default());
     settle(&mut a);
     assert_eq!(asked(&be), ["install topbar", "install photoview"], "never the extras: a purge would run again");
+}
+
+/// The arrow's menu asked for by a click: its tag and its two rows.
+fn update_menu(cx: &Cx) -> (u32, Vec<String>) {
+    cx.reqs.iter().find_map(|r| if let Req::Menu { tag, items, .. } = r { Some((*tag, items.iter().map(|i| i.text.clone()).collect())) } else { None }).expect("the arrow opens a menu")
+}
+
+#[test]
+fn the_update_arrow_offers_everything_or_a_choice_and_the_choice_updates_only_what_is_ticked() {
+    let be = Arc::new(Fake::new().with(&["topbar", "photoview", "rs-term", "purge"]));
+    let mut a = app(&be);
+    let (tag, rows) = update_menu(&click(&mut a, ID_UPDATE_MENU));
+    assert_eq!(rows.len(), 2, "everything installed, choose modules");
+    // "Choose modules…": every installed module is ticked, the extra is not offered, nothing runs yet
+    a.command(tag, 1, &mut Cx::default());
+    assert_eq!(a.pick.as_ref().map(|p| p.count()), Some(3));
+    assert!(asked(&be).is_empty() && a.phase == Phase::Idle);
+    // the topbar's box is unticked, the all-box is not touched: the other two are updated, the bar stays as it is
+    click(&mut a, ID_PICK_ROW);
+    assert_eq!(a.pick.as_ref().map(|p| p.count()), Some(2));
+    // a click on the list under the dialog does nothing
+    let before = a.model.sel.clone();
+    click(&mut a, row("search"));
+    assert_eq!(a.model.sel, before);
+    assert_eq!(a.peek, index_of("explorer").unwrap(), "the preview did not follow the click");
+    let cx = click(&mut a, ID_PICK_OK);
+    assert!(dialogs(&cx).is_empty() && a.pick.is_none() && a.phase == Phase::Busy, "the dialog was the question");
+    settle(&mut a);
+    assert_eq!(asked(&be), ["install photoview", "install rs-term"]);
+    assert_eq!(a.fin.as_ref().map(|f| f.added), Some(2));
+}
+
+#[test]
+fn the_choice_with_no_box_ticked_does_nothing_and_cancel_and_escape_close_it() {
+    let be = Arc::new(Fake::new().with(&["topbar", "photoview"]));
+    let mut a = app(&be);
+    let (tag, _) = update_menu(&click(&mut a, ID_UPDATE_MENU));
+    a.command(tag, 1, &mut Cx::default());
+    click(&mut a, ID_PICK_ALL);
+    assert_eq!(a.pick.as_ref().map(|p| p.count()), Some(0), "all ticked: the all-box clears them");
+    click(&mut a, ID_PICK_OK);
+    assert!(a.pick.is_some() && a.phase == Phase::Idle && asked(&be).is_empty(), "Nothing selected is not a button");
+    click(&mut a, ID_PICK_ALL);
+    assert_eq!(a.pick.as_ref().map(|p| p.count()), Some(2));
+    click(&mut a, ID_PICK_CANCEL);
+    assert!(a.pick.is_none() && asked(&be).is_empty());
+    // Tab stays among the dialog's items, Esc closes it, and the arrow keys do not reach the list under it
+    a.command(2, 1, &mut Cx::default());
+    let mut cx = Cx { focus: Some(ID_PICK_OK), ..Cx::default() };
+    assert!(a.key(0x09, Default::default(), &mut cx));
+    assert!(cx.reqs.iter().any(|r| matches!(r, Req::Focus(id) if *id == ID_PICK_ALL)), "Tab from the last item goes round to the first");
+    let mut cx = Cx::default();
+    assert!(a.key(0x28, Default::default(), &mut cx));
+    assert!(cx.reqs.iter().any(|r| matches!(r, Req::Focus(id) if *id == ID_PICK_ROW)), "Down goes to the first row of the dialog");
+    assert!(a.key(0x1B, Default::default(), &mut Cx::default()) && a.pick.is_none());
+    assert!(asked(&be).is_empty());
+}
+
+#[test]
+fn the_update_arrow_does_nothing_on_a_machine_with_nothing_to_update() {
+    let be = Arc::new(Fake::new().with(&["purge"]));
+    let mut a = app(&be);
+    assert!(click(&mut a, ID_UPDATE_MENU).reqs.iter().all(|r| !matches!(r, Req::Menu { .. })), "an extra alone is never updated");
+    a.command(2, 1, &mut Cx::default());
+    assert!(a.pick.is_none());
 }
 
 #[test]
