@@ -107,9 +107,10 @@ fn read_brightness() {
     }
 }
 
-fn set_brightness(v: i32) {
-    std::thread::spawn(move || {
-        let b = v.clamp(0, 100) as u8;
+/// Writes the level the knob is at when the write runs: of the writes a drag starts, the last to run still sets the last level.
+fn set_brightness() {
+    std::thread::spawn(|| {
+        let b = BRIGHT.load(Relaxed).clamp(0, 100) as u8;
         if lcd_io(0x23_049C, Some([3, b, b])).is_none() {
             crate::wmi::set_brightness(b);
         }
@@ -506,9 +507,10 @@ impl qp::Host for Live {
     }
 
     fn brightness(&mut self, percent: i32, done: bool) {
-        BRIGHT.store(percent.clamp(1, 100), Relaxed);
-        if done {
-            set_brightness(percent);
+        // the screen follows the drag, not only the release: each new level is written as the knob passes it (#560)
+        let v = percent.clamp(1, 100);
+        if BRIGHT.swap(v, Relaxed) != v || done {
+            set_brightness();
         }
     }
 
