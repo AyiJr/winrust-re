@@ -803,6 +803,15 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 let tiles = crate::wins::desk_tiles(&desks, cur, mini);
                 let panel = ui::start_panel::StartPanel::new(side, room, tiles, vdesk::can_add(desks.len()), |_| {}).typed(&query);
                 Box::new(if args.iter().any(|a| a == "recent") { panel.in_state("recent") } else { panel })
+            } else if let Some(pin) = args.iter().find_map(|a| a.strip_prefix("pins=")) {
+                // the pinned results (v0.8.4) on made-up files: `pins=<n>` pins made-up file n (`-` none), `gone` has it gone from
+                // the disk, `menu=<row>` opens that row's menu
+                let files: Vec<(String, bool)> = [r"C:\Users\Alice\Documents\Plan 2027.docx", r"D:\Finance\Budget 2027.xlsx", r"C:\Users\Alice\Desktop\Trip 2027"].iter().enumerate().map(|(i, p)| (p.to_string(), i == 2)).collect();
+                let pins: Vec<String> = pin.parse::<usize>().ok().and_then(|n| files.get(n)).map(|f| f.0.clone()).into_iter().collect();
+                let gone = if args.iter().any(|a| a == "gone") { pins.clone() } else { Vec::new() };
+                let panel = ui::search_panel::SearchPanel::with_query(900.0, &query, Vec::new(), Vec::new());
+                ui::search_panel::set_files_pinned(&query, files, pins, &gone);
+                Box::new(panel.with_menu(args.iter().find_map(|a| a.strip_prefix("menu=")).and_then(|v| v.parse().ok()).unwrap_or(usize::MAX)))
             } else {
                 let files = if query.chars().count() < 2 {
                     Vec::new()

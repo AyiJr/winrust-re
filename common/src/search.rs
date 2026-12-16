@@ -231,7 +231,74 @@ pub fn ask_excluding(d: char, q: &str, rules: &[Exclude]) -> Option<io::Result<S
     Some(reply.map(|s| s.lines().filter(|l| !hidden(rules, l)).map(|l| format!("{l}\n")).collect()))
 }
 
-/// Result paths from every drive's service (the "... N more" line dropped), minus what the user excluded. Empty when no service runs.
+/// Results the user pinned from the search's right-click menu: %APPDATA%\WinRust\search-pins.txt, one path per line (upstream's
+/// file, shared with its launcher).
+pub fn pins_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\search-pins.txt"))
+}
+
+pub fn pins() -> Vec<String> {
+    pins_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+pub fn is_pinned(pins: &[String], path: &str) -> bool {
+    pins.iter().any(|x| x.eq_ignore_ascii_case(path))
+}
+
+/// Pins `path` or, when it is pinned already, unpins it. Returns whether it is pinned now.
+pub fn toggle_pin(path: &str) -> io::Result<bool> {
+    let f = pins_file().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no APPDATA"))?;
+    let mut v = pins();
+    let now = match v.iter().position(|x| x.eq_ignore_ascii_case(path)) {
+        Some(i) => {
+            v.remove(i);
+            false
+        }
+        None => {
+            v.push(path.to_string());
+            true
+        }
+    };
+    if let Some(dir) = f.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(f, v.join("\n"))?;
+    Ok(now)
+}
+
+/// Moves the pins whose file name holds every query term (the service's own match rule) to the front of `paths`, best
+/// match first, and returns how many there are. A matching pin the services did not return (cut by their 100-row limit,
+/// or no service running) is added if `exists` says it is still there. An empty query pins nothing.
+pub fn pin_first(paths: &mut Vec<String>, q: &str, pins: &[String], exists: impl Fn(&str) -> bool) -> usize {
+    let terms: Vec<String> = q.split_whitespace().map(|t| t.to_lowercase()).collect();
+    if terms.is_empty() || pins.is_empty() {
+        return 0;
+    }
+    let mut front: Vec<String> = vec![];
+    for pin in pins {
+        let l = pin.to_lowercase();
+        let file = l.rsplit('\\').next().unwrap_or(&l);
+        if !terms.iter().all(|t| file.contains(t.as_str())) || front.iter().any(|f| f.eq_ignore_ascii_case(pin)) {
+            continue;
+        }
+        match paths.iter().position(|p| p.eq_ignore_ascii_case(pin)) {
+            Some(i) => front.push(paths.remove(i)),
+            None if exists(pin) => front.push(pin.clone()),
+            None => {}
+        }
+    }
+    sort_paths(&mut front, q);
+    let n = front.len();
+    front.append(paths);
+    *paths = front;
+    n
+}
+
+/// Result paths from every drive's service (the "... N more" line dropped), minus what the user excluded, pinned matches
+/// first. Empty when no service runs and nothing pinned matches.
 pub fn ask_all(q: &str) -> Vec<String> {
     let rules = excludes();
     let mut out: Vec<String> = drive_letters()
@@ -240,12 +307,37 @@ pub fn ask_all(q: &str) -> Vec<String> {
         .flat_map(|s| s.lines().filter(|l| !l.is_empty() && !l.starts_with("... ")).map(String::from).collect::<Vec<_>>())
         .collect();
     sort_paths(&mut out, q);
+    pin_first(&mut out, q, &pins(), |p| std::path::Path::new(p).exists());
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_match_comes_first_and_others_keep_their_order() {
+        let pins = vec![r"C:\Program Files\WindowsApps\Microsoft.GamingApp\XboxPcApp.exe".to_string(), r"D:\Tools\notes.exe".to_string()];
+        let mut paths = vec![
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Xbox.lnk".to_string(),
+            r"C:\Users\Alice\Desktop\Xbox Accessories.lnk".to_string(),
+            r"C:\Program Files\WindowsApps\Microsoft.GamingApp\xboxpcapp.exe".to_string(),
+        ];
+        assert_eq!(pin_first(&mut paths, "xbox", &pins, |_| false), 1);
+        assert_eq!(paths[0], r"C:\Program Files\WindowsApps\Microsoft.GamingApp\xboxpcapp.exe"); // the service's spelling is kept
+        assert_eq!(paths[1], r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Xbox.lnk");
+    }
+
+    #[test]
+    fn pin_missing_from_results_is_added_only_if_it_exists_and_needs_every_term_in_its_name() {
+        let pins = vec![r"A:\Games\XboxPcApp.exe".to_string(), r"C:\Xbox\Tools\PcApp.exe".to_string()];
+        let mut paths = vec![r"C:\x\Xbox.lnk".to_string()];
+        assert_eq!(pin_first(&mut paths, "xbox", &pins, |_| false), 0);
+        assert_eq!(pin_first(&mut paths, "xbox", &pins, |_| true), 1); // the folder name does not count
+        assert_eq!(paths[0], r"A:\Games\XboxPcApp.exe");
+        assert_eq!(pin_first(&mut vec![], "xbox steam", &pins, |_| true), 0);
+        assert_eq!(pin_first(&mut vec![], "   ", &pins, |_| true), 0);
+    }
 
     #[test]
     fn start_menu_app_on_c_beats_a_drive_results() {
