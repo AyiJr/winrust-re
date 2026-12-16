@@ -271,6 +271,7 @@ thread_local! {
     static VOL: Cell<(i32, bool)> = const { Cell::new((-1, false)) }; // (percent or -1 = unknown, muted)
     static WIFI: Cell<i32> = const { Cell::new(-1) }; // signal quality 0..100, -1 = not on wifi
     static INET: Cell<bool> = const { Cell::new(true) }; // Windows sees a way to the internet (any adapter)
+    static WIRED: Cell<bool> = const { Cell::new(false) }; // the default route is not Wi-Fi: a cable is in use (#628)
     static TICK: Cell<u32> = const { Cell::new(0) };
     static EP: RefCell<Option<IAudioEndpointVolume>> = const { RefCell::new(None) };
     static TB_MSG: Cell<u32> = const { Cell::new(0) }; // "TaskbarCreated"
