@@ -370,7 +370,7 @@ unsafe fn panels(st: &Stage) {
     pump(150);
     let preview = || -> Box<dyn ui::panel::Content> {
         use ui::preview::{Card, PreviewPanel};
-        let cards = vec![Card { hwnd: src as isize, title: "Source window".into(), src: (300, 180), minimized: false, current: true }];
+        let cards = vec![Card { hwnd: src as isize, title: "Source window".into(), src: (300, 180), minimized: false, current: true, media: None }];
         Box::new(PreviewPanel::new(cards, render::demo_icon(&icon, 0), ui::gfx::Rgba::hex(0x3cc4f2), false, |_| {}))
     };
     panel_scene(st, "preview", Anchor { button: (500, H - 48, 548, H - 6), ..anchor }, &preview, Some(src as isize), &[]);

@@ -152,7 +152,8 @@ fn listen(tx: &Sender<Ask>, rx: &Receiver<Ask>, run: u64, hwnd: isize, msg: u32)
         let media = asks.iter().any(|a| *a != Ask::Place);
         track = heard.as_ref().and_then(|h| read(&h.s, track.filter(|_| !media)));
         // Quick settings' player shows the same
-        *crate::quick::MEDIA.lock().unwrap() = track.as_ref().map(|t| crate::quick::Media { title: t.title.clone(), artist: t.artist.clone(), playing: t.playing });
+        let app = heard.as_ref().and_then(|h| h.s.SourceAppUserModelId().ok()).map(|h| h.to_string()).unwrap_or_default();
+        *crate::quick::MEDIA.lock().unwrap() = track.as_ref().map(|t| crate::quick::Media { title: t.title.clone(), artist: t.artist.clone(), playing: t.playing, app: app.clone() });
         {
             let mut now = NOW.lock().unwrap();
             if RUN.load(Relaxed) != run {

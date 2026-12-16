@@ -186,7 +186,7 @@ pub struct Track {
 }
 
 impl Track {
-    fn at(&self, now: u64) -> Option<(i64, i64)> {
+    pub(crate) fn at(&self, now: u64) -> Option<(i64, i64)> {
         let p = self.place?;
         let ran = if self.playing { now.saturating_sub(p.stamp) as i64 } else { 0 };
         Some(((p.at + ran).clamp(0, p.len), p.len))

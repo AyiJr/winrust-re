@@ -879,7 +879,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         } else if what == "jumplist" {
             demo_jump(side, n_wins, recent, !args.iter().any(|a| a == "nokill"), &icon, at)
         } else if what == "preview" {
-            demo_preview(n_wins, &icon, at)
+            demo_preview(n_wins, &icon, at, match fm_state { "playing" => Some(true), "paused" => Some(false), _ => None })
         } else if what == "taskview" && args.iter().any(|a| a == "own") {
             // the bar's own demo desktops; `drag=<card>,<tile>`: a window card carried onto a desktop's tile
             let drag = args.iter().find_map(|a| a.strip_prefix("drag=")).and_then(|v| v.split_once(',')).and_then(|(c, t)| Some((c.parse().ok()?, t.parse().ok()?)));

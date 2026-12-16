@@ -358,6 +358,8 @@ pub struct Media {
     pub title: String,
     pub artist: String,
     pub playing: bool,
+    /// The player's app id (`Spotify.exe`, `MSEdge`): the previews show the track on its window.
+    pub app: String,
 }
 
 pub static MEDIA: std::sync::Mutex<Option<Media>> = std::sync::Mutex::new(None);
@@ -381,7 +383,8 @@ fn read_media() {
     let m = session().and_then(|s| {
         let p = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == S::Playing);
-        Some(Media { title: p.Title().map(|t| t.to_string()).unwrap_or_default(), artist: p.Artist().map(|t| t.to_string()).unwrap_or_default(), playing })
+        let app = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+        Some(Media { title: p.Title().map(|t| t.to_string()).unwrap_or_default(), artist: p.Artist().map(|t| t.to_string()).unwrap_or_default(), playing, app })
     });
     *MEDIA.lock().unwrap() = m;
 }

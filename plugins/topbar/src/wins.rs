@@ -157,11 +157,20 @@ pub(crate) unsafe fn preview_open(btn: i32, calm: bool, skip: isize) -> bool {
     // as many cards as the screen has room for: the rest are in the jump list
     let fit = (((a.screen.0 as f32 / SCALE.get()) - 24.0 - 16.0 + 8.0) / (preview::CARD_W + 8.0)).max(1.0) as usize;
     let fg = GetForegroundWindow();
-    let cards: Vec<Card> = wins
+    let mut cards: Vec<Card> = wins
         .iter()
         .take(fit)
-        .map(|&w| Card { hwnd: w as isize, title: window_title(w), src: ui::live::source_size(w as isize), minimized: IsIconic(w) != 0 || !ui::live::drawable(BAR.load(Relaxed) as HWND, w), current: w == fg })
+        .map(|&w| Card { hwnd: w as isize, title: window_title(w), src: ui::live::source_size(w as isize), minimized: IsIconic(w) != 0 || !ui::live::drawable(BAR.load(Relaxed) as HWND, w), current: w == fg, media: None })
         .collect();
+    // the player's strip on the window that plays: of the app's windows, the one whose title has the track (a browser's tab),
+    // else the first
+    let playing = crate::quick::MEDIA.lock().unwrap().clone().filter(|m| !m.title.is_empty() && wins.first().is_some_and(|&w| plays_in(&m.app, &exe_of(w))));
+    if let Some(m) = playing {
+        let at = crate::now_playing::now().and_then(|t| t.at(ui::anim::now_ms()));
+        let progress = at.map_or(0.0, |(a, len)| a as f32 / len.max(1) as f32);
+        let i = cards.iter().position(|c| c.title.contains(&m.title)).unwrap_or(0);
+        cards[i].media = Some(preview::CardMedia { title: m.title, artist: m.artist, playing: m.playing, progress });
+    }
     PV_BTN.set(btn);
     PV_BAR.set(bars::cur().map_or(null_mut(), |b| b.hwnd));
     PV_AWAY.set(0);
@@ -173,10 +182,28 @@ pub(crate) unsafe fn preview_open(btn: i32, calm: bool, skip: isize) -> bool {
         }
         // SAFETY: as above.
         preview::Pick::Close(w) => unsafe { closed(btn, w as HWND) },
+        preview::Pick::Media(k) => crate::quick::media(k),
     });
     panel::open(Box::new(panel), a);
     SetTimer(BAR.load(Relaxed) as HWND, 9, 80, None);
     true
+}
+
+/// The player with app id `app` (`Spotify.exe`, `MSEdge`, `308046B0AF4A39CB`) runs as program `exe` (its path): the id is the
+/// file's name, with or without `.exe`, in any case. A packaged app's id (`Microsoft.ZuneMusic_..!App`) starts with its name.
+fn plays_in(app: &str, exe: &str) -> bool {
+    let stem = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or(s).to_lowercase().trim_end_matches(".exe").to_string();
+    let (app, exe) = (stem(app), stem(exe));
+    !exe.is_empty() && (app == exe || app.split(['_', '!', '.']).any(|part| part == exe))
+}
+
+#[test]
+fn a_player_is_found_by_its_programs_name() {
+    assert!(plays_in("Spotify.exe", r"C:\Users\a\AppData\Roaming\Spotify\Spotify.exe"));
+    assert!(plays_in("MSEdge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"));
+    assert!(plays_in("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+    assert!(!plays_in("Spotify.exe", r"C:\Windows\explorer.exe"));
+    assert!(!plays_in("Spotify.exe", ""));
 }
 
 /// Shows a card that belongs to bar element `btn` and lives like the previews: it is there while the pointer is on the
