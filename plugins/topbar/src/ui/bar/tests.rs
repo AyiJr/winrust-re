@@ -29,6 +29,7 @@ fn view(apps: usize) -> View {
         mon: Vec::new(),
         mon_graph: false,
         tray2: false,
+        chevron: true,
         blink: Vec::new(),
     }
 }
@@ -539,6 +540,9 @@ fn a_lighter_bar_shows_the_chosen_tray_icons_and_an_arrow_before_its_clock_when_
     // the whole bar is not touched by the switch: its own tray, under its own keys
     let full = layout(&mut g, &View { tray2: true, tray: icons(2), ..view(3) }, &sh, sh.thick, Some(1440.0), 0.0);
     assert!(full.rect_of(TAPP2).is_none() && full.rect_of(TAPP + 2).is_some());
+    // nothing only in the tray's panel: no arrow, the kept icons stay (#596)
+    let bare = layout(&mut g, &View { chevron: false, tray: icons(2), ..view(3) }, &sh, sh.thick, Some(1440.0), 0.0);
+    assert!(bare.rect_of(TAPP).is_none() && bare.rect_of(TAPP + 1).is_some() && bare.rect_of(TAPP + 2).is_some());
     // a vertical lighter bar: the same, one under the other
     let vsh = shape(Style::Classic, Side::Left, 1);
     let v = layout(&mut g, &View { side: Side::Left, ..lighter(true, 2) }, &vsh, vsh.thick, Some(1080.0), 0.0);

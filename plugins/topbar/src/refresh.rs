@@ -277,7 +277,9 @@ pub(crate) fn refresh_status() {
         }
         // no icons yet (apps started before us, or explorer restarted): ask them to register again. Every 4 s for the first
         // minute, then once a minute: a PC with no tray apps at all should not wake every window in the session forever (#482)
-        if announce_due(n) && TAPPS.with_borrow(|t| t.is_empty()) {
+        // In the first minute some icons are not a full tray: the system's arrive at once while apps started before the bar kept
+        // theirs in Explorer's hidden tray (#585); after it only an empty tray is worth waking every window
+        if announce_due(n) && (n < 60 || TAPPS.with_borrow(|t| t.is_empty())) {
             announce();
         }
         if n.is_multiple_of(3) {

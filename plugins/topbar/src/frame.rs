@@ -122,6 +122,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         mon: if bar.main { load::segs(i18n::style::CPU_WIDGET.get(), i18n::style::RAM_WIDGET.get()) } else { Vec::new() },
         mon_graph: i18n::style::LOAD_GRAPH.get(),
         tray2,
+        chevron: full && !over_idx().is_empty(),
         blink,
     }
 }

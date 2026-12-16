@@ -91,20 +91,24 @@ unsafe fn copy_payload<'a>(c: &Cds, min: usize) -> Option<&'a [u8]> {
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
 /// The bar builds with panic = "abort": one bad slice here would end it, so a short payload is dropped here too.
-pub(crate) unsafe fn tray_msg(d: &[u8]) {
+/// True when what the bar draws changed (an icon added, removed, replaced or shown/hidden, or its tip), so the caller repaints at
+/// once: apps flash their icon by toggling NIM_MODIFY, which the one-second tick cannot show (#545).
+pub(crate) unsafe fn tray_msg(d: &[u8]) -> bool {
     if d.len() < TRAY_DATA {
-        return;
+        return false;
     }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
     let guid: [u8; 16] = if flags & 0x20 != 0 { d[944..960].try_into().unwrap() } else { [0; 16] };
     let mut balloon = None;
+    let mut changed = false;
     TAPPS.with_borrow_mut(|t| {
         let pos = t.iter().position(|x| x.hwnd == h && x.uid == uid && x.guid == guid);
         match (op, pos) {
             (2, Some(i)) => {
                 destroy_icon(t.remove(i).icon);
+                changed = true;
             }
             (4, Some(i)) => t[i].ver = u(808),
             (0 | 1, _) => {
@@ -118,6 +122,7 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                             return; // the system's own icons are drawn by the bar itself
                         }
                         t.push(TIcon { hwnd: h, uid, guid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string(), exe: exe.clone(), changed: [0; 3] });
+                        changed = true;
                         t.len() - 1
                     }
                 };
@@ -126,21 +131,28 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                     x.cb = u(24);
                 }
                 if flags & 2 != 0 {
-                    let ic = CopyIcon(u(28) as i32 as isize as HICON);
-                    if !ic.is_null() {
+                    // hIcon = 0 is the off half of a blink, not a no-op: the icon is cleared (#624)
+                    let raw = u(28) as i32 as isize as HICON;
+                    let ic = if raw.is_null() { null_mut() } else { CopyIcon(raw) };
+                    if raw.is_null() == ic.is_null() && (!ic.is_null() || !x.icon.is_null()) {
                         if !x.icon.is_null() {
                             destroy_icon(x.icon);
                             x.changed = [x.changed[1], x.changed[2], windows_sys::Win32::System::SystemInformation::GetTickCount()];
                         }
                         x.icon = ic;
+                        changed = true;
                     }
                 }
                 if flags & 4 != 0 {
                     let w: Vec<u16> = d[32..288].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-                    x.tip = String::from_utf16_lossy(&w);
+                    let tip = String::from_utf16_lossy(&w);
+                    changed |= x.tip != tip;
+                    x.tip = tip;
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
-                    x.hidden = u(288) & 1 != 0; // NIS_HIDDEN
+                    let hidden = u(288) & 1 != 0; // NIS_HIDDEN
+                    changed |= x.hidden != hidden;
+                    x.hidden = hidden;
                 }
                 // a balloon: it becomes a notification of the app that owns the icon
                 balloon = notify::parse_balloon(d).map(|b| (b, x.hwnd, x.uid));
@@ -151,6 +163,7 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
     if let Some((b, hwnd, uid)) = balloon {
         balloon_note(&b, hwnd, uid);
     }
+    changed
 }
 
 /// A tray balloon as a note: the app's own face and name; a click on it is a click on the balloon.
@@ -268,7 +281,9 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         // any process may send this (it passes UIPI), so nothing is read before the pointer and the length are known (#423)
         let Some(c) = (lp as *const Cds).as_ref() else { return 0 };
         if c.dw == 1 && let Some(d) = copy_payload(c, TRAY_DATA) {
-            tray_msg(d);
+            if tray_msg(d) {
+                crate::bars::invalidate_all();
+            }
             return 1;
         }
         if c.dw == 3 && let Some(d) = copy_payload(c, 40) {
@@ -640,9 +655,38 @@ mod tests {
             assert!(copy_payload(&cds(1, 0, buf.as_ptr()), TRAY_DATA).is_none());
             assert_eq!(copy_payload(&cds(1, TRAY_DATA as u32, buf.as_ptr()), TRAY_DATA).map(<[u8]>::len), Some(TRAY_DATA));
             // a payload that gets past a caller's check but is short still ends in a return, not in an out-of-range slice
-            tray_msg(&[]);
-            tray_msg(&buf[..TRAY_DATA - 1]);
-            tray_msg(&buf[..21]);
+            assert!(!tray_msg(&[]) && !tray_msg(&buf[..TRAY_DATA - 1]) && !tray_msg(&buf[..21]));
+        }
+    }
+
+    #[test]
+    fn an_icon_change_is_reported_at_once_and_an_empty_icon_clears_it() {
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION};
+            let mut d = vec![0u8; TRAY_DATA];
+            d[16..20].copy_from_slice(&7u32.to_le_bytes());
+            let message = |op: u8, flags: u8, icon: isize| {
+                let mut m = d.clone();
+                m[4] = op;
+                m[20] = flags;
+                m[28..32].copy_from_slice(&(icon as i32).to_le_bytes());
+                m
+            };
+            TAPPS.set(vec![TIcon { hwnd: null_mut(), uid: 7, guid: [0; 16], icon: null_mut(), cb: 0, ver: 0, hidden: false,
+                tip: String::new(), key: "fixture".into(), exe: String::new(), changed: [0; 3] }]);
+            assert!(!tray_msg(&message(1, 1, 0)), "a callback-only modify changes nothing drawn");
+            assert!(!tray_msg(&message(1, 2, 0)), "an empty icon over no icon changes nothing");
+            let icon = LoadIconW(null_mut(), IDI_APPLICATION) as isize;
+            assert!(tray_msg(&message(1, 2, icon)), "a new icon reaches the bar at once (#545)");
+            assert!(!TAPPS.with_borrow(|t| t[0].icon).is_null());
+            assert!(tray_msg(&message(1, 2, 0)), "the off half of a blink (#624)");
+            assert!(TAPPS.with_borrow(|t| t[0].icon).is_null());
+            let mut hidden = message(1, 8, 0);
+            hidden[288..292].copy_from_slice(&1u32.to_le_bytes()); // NIS_HIDDEN
+            hidden[292..296].copy_from_slice(&1u32.to_le_bytes());
+            assert!(tray_msg(&hidden) && TAPPS.with_borrow(|t| t[0].hidden));
+            assert!(tray_msg(&message(2, 0, 0)) && TAPPS.with_borrow(|t| t.is_empty()));
+            assert!(!tray_msg(&message(1, 2, icon)), "modify of an icon we never saw");
         }
     }
 
