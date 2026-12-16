@@ -314,7 +314,7 @@ fn special(verb: &str, paths: &[PathBuf], set_wallpaper: &mut dyn FnMut(&Path)) 
 }
 
 /// Makes `path` the desktop picture (the style stays as it is) and tells everybody: our own desktop reloads on that broadcast.
-fn set_wallpaper(path: &Path) {
+pub(crate) fn set_wallpaper(path: &Path) {
     use std::os::windows::ffi::OsStrExt;
     let w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: a NUL-terminated path that outlives the call (SPI_SETDESKWALLPAPER only reads it).

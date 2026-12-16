@@ -362,6 +362,7 @@ pub fn run(owner: isize, d: Do) {
             }
         }
         Do::CopyPaths(paths) => crate::shellmenu::copy_paths_text(h, &paths),
+        Do::Wallpaper(p) => crate::shellmenu::set_wallpaper(&p),
         Do::Pin(p) => toggle_pin(owner, &p),
         Do::Terminal(dir) => crate::shellmenu::terminal(&dir),
         Do::DiskUsage(dir) => {

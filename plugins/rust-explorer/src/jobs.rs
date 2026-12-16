@@ -282,7 +282,7 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
     }
     // A move deletes the source tree, and the folder links in it are not copied (a link may point anywhere): refuse before anything is touched.
     if then_delete && !links.is_empty() {
-        return Err(format!("A folder link ({}) cannot be moved to another drive. Nothing was moved.", links[0].display()));
+        return Err(tf!("Ссылку на папку ({}) нельзя перенести на другой диск. Ничего не перенесено.", "A folder link ({}) cannot be moved to another drive. Nothing was moved.", ja: "フォルダー リンク ({}) は別のドライブに移動できません。何も移動されていません。", pt: "Um link de pasta ({}) não pode ser movido para outra unidade. Nada foi movido.", zh: "文件夹链接（{}）无法移动到其他驱动器。未移动任何内容。", links[0].display()));
     }
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
@@ -319,15 +319,15 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消").to_string());
     }
     if !errors.is_empty() {
-        let more = if errors.len() > 5 { format!("\n... and {} more", errors.len() - 5) } else { String::new() };
-        let kept = if then_delete { "\nNothing was deleted from the source." } else { "" };
-        return Err(format!("{} file(s) were not copied:\n{}{more}{kept}", errors.len(), errors[..errors.len().min(5)].join("\n")));
+        let more = if errors.len() > 5 { tf!("\n… и ещё {}", "\n… and {} more", ja: "\n… ほか {} 件", pt: "\n… e mais {}", zh: "\n… 还有 {} 个", errors.len() - 5) } else { String::new() };
+        let kept = if then_delete { t!("\nИз источника ничего не удалено.", "\nNothing was deleted from the source.", ja: "\nコピー元からは何も削除されていません。", pt: "\nNada foi excluído da origem.", zh: "\n源位置未删除任何内容。") } else { "" };
+        return Err(tf!("Не скопировано файлов: {}\n{}{}{}", "{} file(s) were not copied:\n{}{}{}", ja: "{} 個のファイルをコピーできませんでした:\n{}{}{}", pt: "{} arquivo(s) não copiado(s):\n{}{}{}", zh: "{} 个文件未复制：\n{}{}{}", errors.len(), errors[..errors.len().min(5)].join("\n"), more, kept));
     }
     if then_delete {
         let stayed = remove_moved(&entries);
         if !stayed.is_empty() {
-            let more = if stayed.len() > 5 { format!("\n... and {} more", stayed.len() - 5) } else { String::new() };
-            return Err(format!("Copied, but {} item(s) stayed in the source (changed or added after the move began, or could not be removed):\n{}{more}", stayed.len(), stayed[..stayed.len().min(5)].join("\n")));
+            let more = if stayed.len() > 5 { tf!("\n… и ещё {}", "\n… and {} more", ja: "\n… ほか {} 件", pt: "\n… e mais {}", zh: "\n… 还有 {} 个", stayed.len() - 5) } else { String::new() };
+            return Err(tf!("Скопировано, но в источнике осталось объектов: {} (изменены или добавлены после начала переноса либо не удалились):\n{}{}", "Copied, but {} item(s) stayed in the source (changed or added after the move began, or could not be removed):\n{}{}", ja: "コピーしましたが、{} 個の項目がコピー元に残りました (移動開始後に変更・追加されたか、削除できませんでした):\n{}{}", pt: "Copiado, mas {} item(ns) ficaram na origem (alterados ou adicionados após o início da movimentação, ou não puderam ser removidos):\n{}{}", zh: "已复制，但有 {} 个项目留在源位置（移动开始后被更改或添加，或无法删除）：\n{}{}", stayed.len(), stayed[..stayed.len().min(5)].join("\n"), more));
         }
     }
     Ok(())

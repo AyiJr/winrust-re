@@ -98,6 +98,12 @@ impl Fm {
             }
             VK_APPS => self.item_or_folder_menu_from_key(cx),
             VK_F10 if shift => self.item_or_folder_menu_from_key(cx),
+            // Ctrl+Shift+C: Copy as path, as Explorer has it (after upstream v0.8.4)
+            0x43 if ctrl && shift => {
+                if !self.sel_paths().is_empty() {
+                    self.item_command(super::ops::I_COPY_PATH, cx);
+                }
+            }
             0x43 if ctrl => self.copy(false, cx),
             0x58 if ctrl => self.copy(true, cx),
             0x56 if ctrl => self.paste(),

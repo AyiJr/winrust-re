@@ -645,6 +645,33 @@ fn a_right_click_on_a_row_without_the_bar_shows_the_windows_own_menu_and_its_row
     assert_eq!(calls[2], r#"CopyPaths(["C:\\Projects"])"#);
 }
 
+#[test]
+fn a_picture_can_be_set_as_the_desktop_background_and_nothing_else_offers_it() {
+    let mut t = T::new("folder");
+    let k = t.fm.places.quick.iter().position(|p| p.title == "Pictures").unwrap();
+    t.click(ID_PLACE + k as Id, Button::Left);
+    let i = t.row("aurora.jpg");
+    t.click(row_id(ID_LIST, i), Button::Right);
+    let (_, items) = t.menu.take().unwrap();
+    assert!(items.iter().any(|m| m.value == Some(I_WALLPAPER)));
+    t.fm.item_command(I_WALLPAPER, &mut Cx::default());
+    assert!(t.calls().iter().any(|c| c.starts_with("Wallpaper(") && c.ends_with(r#"aurora.jpg")"#)), "{:?}", t.calls());
+    let j = t.row("Screenshots");
+    t.click(row_id(ID_LIST, j), Button::Right);
+    let (_, items) = t.menu.take().unwrap();
+    assert!(!items.iter().any(|m| m.value == Some(I_WALLPAPER)), "a folder is no background");
+}
+
+#[test]
+fn ctrl_shift_c_copies_the_picked_paths_and_ctrl_c_still_copies_the_files() {
+    let mut t = T::new("folder");
+    t.select("Projects");
+    assert!(t.key(C, true, true, false));
+    assert_eq!(t.calls().last().unwrap(), r#"CopyPaths(["C:\\Projects"])"#);
+    assert!(t.ctrl(C));
+    assert!(!t.calls().last().unwrap().starts_with("CopyPaths"));
+}
+
 /// The fake machine, with the bar there to draw the shell's menu.
 struct Barred(Fake);
 
