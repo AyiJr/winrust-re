@@ -78,11 +78,32 @@ pub(super) struct Group {
 struct FileHit {
     path: String,
     dir: bool,
+    /// A pinned file whose name the query matches but which is no longer on the disk: a grey row that offers to forget it.
+    gone: bool,
 }
 
 /// What the file search last answered: the query it answered and the files.
 static FILES: Mutex<(String, Vec<FileHit>)> = Mutex::new((String::new(), Vec::new()));
 static FILE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The pinned paths (upstream's `search-pins.txt`), as of the last answer or the last change from the row menu.
+static PINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The files of an answer in the order the box lists them: the service's ranking, pins whose file name holds every word first
+/// (upstream's rule), the pins that are gone before them. `meta` says whether a path is there and a folder.
+fn arrange(q: &str, mut paths: Vec<String>, pins: &[String], meta: impl Fn(&str) -> Option<bool>) -> Vec<FileHit> {
+    use winrust_common::search::{pin_first, sort_paths};
+    sort_paths(&mut paths, q);
+    pin_first(&mut paths, q, pins, |p| meta(p).is_some());
+    let mut matching = Vec::new();
+    pin_first(&mut matching, q, pins, |_| true);
+    let gone = matching.into_iter().filter(|p| meta(p).is_none()).map(|path| FileHit { path, dir: false, gone: true });
+    let found = paths
+        .into_iter()
+        // the shortcuts of the Start menu are the apps above, not files
+        .filter(|p| !(p.to_lowercase().ends_with(".lnk") && p.to_lowercase().contains(r"\start menu\")))
+        .filter_map(|p| Some(FileHit { dir: meta(&p)?, path: p, gone: false }));
+    gone.chain(found).take(FILES_KEPT).collect()
+}
 
 /// Asks the rust-search service (when it runs) for files, off the UI thread and after a short pause, so typing does not queue
 /// a search per letter; the panel repaints when the answer is in.
@@ -99,14 +120,10 @@ pub(super) fn ask_files(q: &str) {
         if FILE_GEN.load(Relaxed) != gen_ {
             return;
         }
-        let hits: Vec<FileHit> = winrust_common::search::ask_all(&q)
-            .into_iter()
-            // the shortcuts of the Start menu are the apps above, not files
-            .filter(|p| !(p.to_lowercase().ends_with(".lnk") && p.to_lowercase().contains(r"\start menu\")))
-            .filter_map(|p| Some(FileHit { dir: std::fs::metadata(&p).ok()?.is_dir(), path: p }))
-            .take(FILES_KEPT)
-            .collect();
+        let pins = winrust_common::search::pins();
+        let hits = arrange(&q, winrust_common::search::ask_all(&q), &pins, |p| std::fs::metadata(p).ok().map(|m| m.is_dir()));
         if FILE_GEN.load(Relaxed) == gen_ {
+            *PINS.lock().unwrap() = pins;
             *FILES.lock().unwrap() = (q.to_lowercase(), hits);
             super::panel::refresh();
         }
@@ -122,12 +139,38 @@ pub(super) fn files_changed(seen: &str) -> bool {
 /// Start launcher lists them in its own cards (see `start_panel::results`).
 pub(super) fn files(q: &str) -> (Vec<(String, bool)>, String) {
     let f = FILES.lock().unwrap();
-    (if f.0 == q { f.1.iter().map(|h| (h.path.clone(), h.dir)).collect() } else { Vec::new() }, f.0.clone())
+    (if f.0 == q { f.1.iter().filter(|h| !h.gone).map(|h| (h.path.clone(), h.dir)).collect() } else { Vec::new() }, f.0.clone())
 }
 
 /// Makes up what the file search answered for `q` (the renderer of previews: the service is not asked).
 pub(crate) fn set_files(q: &str, files: Vec<(String, bool)>) {
-    *FILES.lock().unwrap() = (q.trim().to_lowercase(), files.into_iter().map(|(path, dir)| FileHit { path, dir }).collect());
+    *FILES.lock().unwrap() = (q.trim().to_lowercase(), files.into_iter().map(|(path, dir)| FileHit { path, dir, gone: false }).collect());
+}
+
+/// The same with made-up pins, `gone` of them no longer on the disk (the renderer of previews).
+pub(crate) fn set_files_pinned(q: &str, files: Vec<(String, bool)>, pins: Vec<String>, gone: &[String]) {
+    let q = q.trim().to_lowercase();
+    let meta = |p: &str| if gone.iter().any(|g| g.eq_ignore_ascii_case(p)) { None } else { Some(files.iter().find(|f| f.0.eq_ignore_ascii_case(p)).is_some_and(|f| f.1)) };
+    let hits = arrange(&q, files.iter().map(|f| f.0.clone()).collect(), &pins, meta);
+    *PINS.lock().unwrap() = pins;
+    *FILES.lock().unwrap() = (q, hits);
+}
+
+/// Pins or unpins `path` (or forgets a pin that is gone) and lists the files of the last answer again in the new order.
+fn toggle_pin(path: &str) {
+    let _ = winrust_common::search::toggle_pin(path);
+    let pins = winrust_common::search::pins();
+    let mut f = FILES.lock().unwrap();
+    let had: Vec<(String, bool)> = f.1.iter().filter(|h| !h.gone).map(|h| (h.path.clone(), h.dir)).collect();
+    let meta = |p: &str| had.iter().find(|h| h.0.eq_ignore_ascii_case(p)).map(|h| h.1).or_else(|| std::fs::metadata(p).ok().map(|m| m.is_dir()));
+    let q = f.0.clone();
+    f.1 = arrange(&q, had.iter().map(|h| h.0.clone()).collect(), &pins, meta);
+    *PINS.lock().unwrap() = pins;
+}
+
+/// "Pinned" in the row's second line.
+fn pinned_word() -> &'static str {
+    t!("Закреплено", "Pinned", ja: "ピン留め済み", pt: "Fixado", zh: "已置顶")
 }
 
 /// What a typed query finds, in the groups the box lists: apps, commands, files (what the service has answered for this very
@@ -145,13 +188,20 @@ pub(super) fn find(q: &str, max_rows: usize) -> (Vec<Group>, String) {
         let f = FILES.lock().unwrap();
         (f.0.clone(), if f.0 == q { f.1.clone() } else { Vec::new() })
     };
+    let pins = PINS.lock().unwrap().clone();
     let rows = files
         .into_iter()
         .take(PER_GROUP)
         .map(|h| {
             let name = std::path::Path::new(&h.path).file_name().map_or_else(|| h.path.clone(), |n| n.to_string_lossy().to_string());
-            let _ = h.dir;
-            Row { name, sub: parent_of(&h.path), action: open, glyph: Glyph::Shell(h.path.clone()), run: Run::Open(h.path) }
+            let sub = if h.gone {
+                format!("{} · {}", pinned_word(), t!("перемещён или удалён", "moved or deleted", ja: "移動または削除されました", pt: "movido ou excluído", zh: "已移动或删除"))
+            } else if winrust_common::search::is_pinned(&pins, &h.path) {
+                format!("{} · {}", pinned_word(), parent_of(&h.path))
+            } else {
+                parent_of(&h.path)
+            };
+            Row { name, sub, action: open, glyph: Glyph::Shell(h.path.clone()), run: Run::Open(h.path) }
         })
         .collect();
     groups.push(Group { title: t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件"), rows });
@@ -213,7 +263,50 @@ pub(super) fn run_typed(query: &str, admin: bool, cx: &mut Cx) {
     }
 }
 
+/// A choice of a file row's menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Open,
+    Reveal,
+    Copy,
+    Pin,
+    Unpin,
+    /// "Remove from pinned": the pin of a file that is gone.
+    Forget,
+}
+
+impl Act {
+    fn look(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Open => ("M14 4h6v6M20 4l-9 9M18 14v6H4V6h6", t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")),
+            Self::Reveal => ("M3 6h6l2 2h10v11H3z", t!("Показать в папке", "Show in folder", ja: "フォルダーに表示", pt: "Mostrar na pasta", zh: "在文件夹中显示")),
+            Self::Copy => ("M8 8h12v12H8zM4 16V4h12", t!("Копировать путь", "Copy path", ja: "パスをコピー", pt: "Copiar caminho", zh: "复制路径")),
+            Self::Pin => (PIN, t!("Закрепить вверху поиска", "Pin to top of search", ja: "検索の先頭にピン留め", pt: "Fixar no topo da busca", zh: "在搜索中置顶")),
+            Self::Unpin => (UNPIN, t!("Открепить в поиске", "Unpin from search", ja: "検索のピン留めを外す", pt: "Desafixar da busca", zh: "取消搜索置顶")),
+            Self::Forget => (UNPIN, t!("Убрать из закреплённых", "Remove from pinned", ja: "ピン留めから削除", pt: "Remover dos fixados", zh: "从置顶中移除")),
+        }
+    }
+}
+
+const PIN: &str = "M15 3l6 6-3 1-4 4 .5 4.5L13 20l-4-4-5 5M9 16l-5 5";
+const UNPIN: &str = "M3 3l18 18M15 3l6 6-3 1-1 1M9.5 9.5L6 11l7 7 1.5-3.5";
+/// The rows of the open row menu are `MENU + i`; a point elsewhere while it is open is `MENU_OUT` (a click there closes it).
+const MENU: i32 = 10_000;
+const MENU_OUT: i32 = 9_999;
+const MENU_W: f32 = 236.0;
+const VK_APPS: u32 = 0x5D;
+
+/// The menu of a file row (right click on it, or the menu key on the selected one): `None` in `items` is a rule.
+struct RowMenu {
+    path: String,
+    at: (f32, f32),
+    items: Vec<Option<Act>>,
+}
+
 pub struct SearchPanel {
+    menu: Option<RowMenu>,
+    /// Where the pointer was last asked about: the menu opens there.
+    ptr: std::cell::Cell<(f32, f32)>,
     query: String,
     focus_all: bool,
     groups: Vec<Group>,
@@ -239,6 +332,7 @@ impl SearchPanel {
     #[must_use]
     pub fn new(screen_h: f32) -> Self {
         crate::quick::refresh(); // the Bluetooth row reads it
+        *PINS.lock().unwrap() = winrust_common::search::pins();
         let mut p = Self::blank(screen_h);
         p.recent_files = apps::recent(PER_GROUP);
         p.rebuild();
@@ -250,6 +344,8 @@ impl SearchPanel {
         let fixed = PAD + HEAD + RULE + 4.0 * CAPTION + PAD + FOOT + PAD;
         let max_rows = (((screen_h - TOP - 8.0 - fixed) / ROW).floor() as usize).clamp(3, 4 * PER_GROUP);
         Self {
+            menu: None,
+            ptr: std::cell::Cell::new((0.0, 0.0)),
             query: String::new(),
             focus_all: false,
             groups: Vec::new(),
@@ -276,6 +372,90 @@ impl SearchPanel {
         set_files(query, files);
         p.rebuild();
         p
+    }
+
+    /// The list made again from the files set since (the renderer of previews), with the menu of row `i` open at the right half of
+    /// the row (none for a row that is not there).
+    #[must_use]
+    pub fn with_menu(mut self, i: usize) -> Self {
+        self.rebuild();
+        if let Some(r) = self.rects.get(i).copied() {
+            self.sel = i;
+            self.open_menu(i, (r.x + r.w - MENU_W - 40.0, r.cy()));
+        }
+        self
+    }
+
+    /// Opens the menu of row `i` at `at`: a file's (open, its folder, copy the path, the pin), or the forgetting of a pin that is gone.
+    fn open_menu(&mut self, i: usize, at: (f32, f32)) {
+        let Some(Run::Open(path)) = self.flat().nth(i).map(|r| r.run.clone()) else { return };
+        let gone = FILES.lock().unwrap().1.iter().any(|h| h.gone && h.path == path);
+        let pinned = winrust_common::search::is_pinned(&PINS.lock().unwrap(), &path);
+        let items = if gone { vec![Some(Act::Forget)] } else { vec![Some(Act::Open), Some(Act::Reveal), Some(Act::Copy), None, Some(if pinned { Act::Unpin } else { Act::Pin })] };
+        self.menu = Some(RowMenu { path, at, items });
+    }
+
+    /// The menu's box: at the pointer, kept inside the panel.
+    fn menu_rect(&self, m: &RowMenu) -> Rect {
+        let h = 12.0 + m.items.iter().map(|i| if i.is_some() { 36.0 } else { 11.0 }).sum::<f32>();
+        let x = m.at.0.min(W - MENU_W - 8.0).max(8.0);
+        let y = m.at.1.min(self.height - h - 8.0).max(8.0);
+        Rect::new(x.round(), y.round(), MENU_W, h)
+    }
+
+    fn menu_rows(&self) -> Vec<(usize, Rect)> {
+        let Some(m) = &self.menu else { return Vec::new() };
+        let b = self.menu_rect(m);
+        let mut y = b.y + 6.0;
+        m.items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                let h = if it.is_some() { 36.0 } else { 11.0 };
+                y += h;
+                (i, Rect::new(b.x + 6.0, y - h, b.w - 12.0, h))
+            })
+            .collect()
+    }
+
+    fn menu_act(&mut self, a: Act, cx: &mut Cx) {
+        let Some(m) = self.menu.take() else { return };
+        let p = m.path;
+        match a {
+            Act::Open => _ = run_row(Row { name: String::new(), sub: String::new(), action: "", glyph: Glyph::Path(FILE), run: Run::Open(p) }, false, cx),
+            Act::Reveal => cx.close_then(move || winrust_common::reveal(&p)),
+            Act::Copy => {
+                // SAFETY: the bar's own window owns the clipboard for the moment of the write.
+                if unsafe { crate::hist::set_text(crate::BAR.load(std::sync::atomic::Ordering::Relaxed) as _, &p) } {
+                    crate::alarms_live::say(t!("Путь скопирован", "Path copied", ja: "パスをコピーしました", pt: "Caminho copiado", zh: "已复制路径"));
+                }
+            }
+            Act::Pin | Act::Unpin | Act::Forget => {
+                toggle_pin(&p);
+                self.sel = 0;
+                self.rebuild();
+            }
+        }
+    }
+
+    fn draw_menu(&self, c: &mut Canvas<'_>, f: &mut Frame<'_>) {
+        let Some(m) = &self.menu else { return };
+        let b = self.menu_rect(m);
+        c.shadow(b, 14.0, 20.0, 50.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
+        c.ring(b.inset(-1.0), 15.0, 1.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
+        c.fill(b, 14.0, Rgba::css(16, 17, 24, 0.96));
+        c.ring(b, 14.0, 1.0, Rgba::white(0.1));
+        for (i, r) in self.menu_rows() {
+            let Some(a) = m.items[i] else {
+                c.fill(Rect::new(r.x + 2.0, r.y + 5.0, r.w - 4.0, 1.0), 0.0, Rgba::white(0.08));
+                continue;
+            };
+            let hot = f.hover(MENU + i as i32, 120, EASE);
+            c.fill(r, 9.0, Rgba::white(0.09 * hot));
+            let (icon, label) = a.look();
+            c.icon(icon, (r.x + 18.0, r.cy()), 16.0, 1.9, MUTED, 0.0);
+            c.text_fit(label, Rect::new(r.x + 36.0, r.y, r.w - 46.0, r.h), Font::new(13.0, 400), INK, Align::Start);
+        }
     }
 
     fn flat(&self) -> impl Iterator<Item = &Row> {
@@ -356,6 +536,13 @@ impl SearchPanel {
     /// What Enter does with the selected row, or with what was typed when nothing was found.
     fn act(&mut self, idx: Option<usize>, admin: bool, cx: &mut Cx) {
         let row = idx.and_then(|i| self.flat().nth(i)).cloned();
+        // a pinned file that is gone has nothing to open: its row offers to forget the pin instead
+        if let (Some(i), Some(Run::Open(p))) = (idx, row.as_ref().map(|r| &r.run)) {
+            if FILES.lock().unwrap().1.iter().any(|h| h.gone && h.path == *p) {
+                let r = self.rects[i];
+                return self.open_menu(i, (r.x + r.w - MENU_W - 40.0, r.cy()));
+            }
+        }
         match row {
             Some(row) => {
                 if run_row(row, admin, cx) {
@@ -391,9 +578,17 @@ impl SearchPanel {
         }
         let tx = tile.x + 32.0 + 12.0;
         let tw = r.x + r.w - 12.0 - 70.0 - tx;
-        c.text_fit(&row.name, Rect::new(tx, r.cy() - 16.0, tw, 15.7), Font::new(13.0, 500), INK, Align::Start);
+        // a pinned file wears a pin at the row's end; one that is gone from the disk is grey
+        let (pinned, gone) = match &row.run {
+            Run::Open(p) => (winrust_common::search::is_pinned(&PINS.lock().unwrap(), p), FILES.lock().unwrap().1.iter().any(|h| h.gone && h.path == *p)),
+            _ => (false, false),
+        };
+        c.text_fit(&row.name, Rect::new(tx, r.cy() - 16.0, tw, 15.7), Font::new(13.0, 500), if gone { DIM } else { INK }, Align::Start);
         c.text_fit(&row.sub, Rect::new(tx, r.cy() + 0.5, tw, 14.5), Font::new(12.0, 400), DIM, Align::Start);
-        if sel {
+        if pinned && !sel {
+            c.icon(PIN, (r.x + r.w - 12.0 - 8.0, r.cy()), 14.0, 1.8, DIM, 0.0);
+        }
+        if sel && !gone {
             c.text(row.action, Rect::new(r.x + r.w - 12.0 - 80.0, r.y, 80.0, r.h), Font::new(12.0, 400), MUTED, Align::End);
         }
     }
@@ -744,23 +939,70 @@ impl Content for SearchPanel {
             c.text("Enter", Rect::new(r.x + r.w - 12.0 - 80.0, r.y, 80.0, r.h), Font::new(12.0, 400), MUTED, Align::End);
         }
         self.draw_foot(c);
+        self.draw_menu(c, f);
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<i32> {
+        self.ptr.set((x, y));
+        if self.menu.is_some() {
+            let on = self.menu_rows().into_iter().find(|(i, r)| r.contains(x, y) && self.menu.as_ref().is_some_and(|m| m.items[*i].is_some()));
+            return Some(on.map_or(MENU_OUT, |(i, _)| MENU + i as i32));
+        }
         self.rects.iter().position(|r| r.contains(x, y)).map(|i| i as i32)
     }
 
-    fn click(&mut self, id: i32, _b: Button, cx: &mut Cx) {
-        self.act(Some(id as usize), false, cx);
+    fn click(&mut self, id: i32, b: Button, cx: &mut Cx) {
+        if id >= MENU {
+            if let Some(a) = self.menu.as_ref().and_then(|m| m.items.get((id - MENU) as usize).copied().flatten()) {
+                self.menu_act(a, cx);
+            }
+        } else if id == MENU_OUT {
+            self.menu = None;
+        } else if b == Button::Right {
+            self.sel = id as usize;
+            self.open_menu(id as usize, self.ptr.get());
+        } else {
+            self.act(Some(id as usize), false, cx);
+        }
     }
 
-    fn enter(&mut self, _hover: Option<i32>, mods: Mods, cx: &mut Cx) {
+    /// The menu key opens the selected row's menu.
+    fn key(&mut self, vk: u32, _cx: &mut Cx) -> bool {
+        if vk != VK_APPS || self.menu.is_some() {
+            return false;
+        }
+        if let Some(r) = self.rects.get(self.sel).copied() {
+            self.open_menu(self.sel, (r.x + r.w - MENU_W - 40.0, r.cy()));
+        }
+        true
+    }
+
+    fn enter(&mut self, hover: Option<i32>, mods: Mods, cx: &mut Cx) {
+        if self.menu.is_some() {
+            match hover.filter(|&h| h >= MENU) {
+                Some(h) => self.click(h, Button::Left, cx),
+                None => self.menu = None,
+            }
+            return;
+        }
         let admin = mods.ctrl && mods.shift;
         let idx = (self.row_count() > 0).then_some(self.sel);
         self.act(idx, admin, cx);
     }
 
-    fn nav(&self, _from: Option<i32>, dir: Dir) -> Option<i32> {
+    fn nav(&self, from: Option<i32>, dir: Dir) -> Option<i32> {
+        if let Some(m) = &self.menu {
+            // the keys walk the menu's rows, the rules skipped
+            let rows: Vec<i32> = m.items.iter().enumerate().filter(|(_, a)| a.is_some()).map(|(i, _)| MENU + i as i32).collect();
+            let at = from.and_then(|h| rows.iter().position(|&r| r == h));
+            let k = match (dir, at) {
+                (Dir::Up | Dir::Left, Some(k)) => k.saturating_sub(1),
+                (Dir::Down | Dir::Right, Some(k)) => (k + 1).min(rows.len() - 1),
+                (Dir::Last, _) => rows.len() - 1,
+                _ => 0,
+            };
+            return rows.get(k).copied();
+        }
         let n = self.row_count();
         if n == 0 {
             return None;
@@ -775,6 +1017,7 @@ impl Content for SearchPanel {
     }
 
     fn text(&mut self, ch: char, _cx: &mut Cx) {
+        self.menu = None;
         let all = std::mem::replace(&mut self.focus_all, false);
         let mut q = std::mem::take(&mut self.query);
         match ch {
@@ -809,6 +1052,9 @@ impl Content for SearchPanel {
     }
 
     fn escape(&mut self) -> bool {
+        if self.menu.take().is_some() {
+            return true;
+        }
         if self.query.is_empty() {
             return false;
         }
@@ -824,6 +1070,17 @@ impl Content for SearchPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_file_comes_first_and_a_pinned_file_that_is_gone_shows_as_gone() {
+        let files = vec![r"D:\Docs\Budget 2027.xlsx".to_string(),r"C:\a\Plan 2027.docx".to_string()];
+        let pins = vec![r"D:\Docs\Budget 2027.xlsx".to_string(), r"E:\Old\Taxes 2027.pdf".to_string(), r"E:\Old\Other.pdf".to_string()];
+        let there = |p: &str| (!p.starts_with('E')).then_some(false);
+        let hits = arrange("2027", files, &pins, there);
+        let got: Vec<(&str, bool)> = hits.iter().map(|h| (h.path.as_str(), h.gone)).collect();
+        // the gone pin first (its name matches), then the pinned file, then the rest as ranked; a pin that does not match stays out
+        assert_eq!(got, [(r"E:\Old\Taxes 2027.pdf", true), (r"D:\Docs\Budget 2027.xlsx", false), (r"C:\a\Plan 2027.docx", false)]);
+    }
 
     #[test]
     fn a_typed_command_is_split_into_the_program_and_its_arguments() {

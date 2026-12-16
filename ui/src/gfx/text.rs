@@ -229,14 +229,24 @@ impl Canvas<'_> {
         self.draw_text(s, r, f, c, align, true);
     }
 
+    /// Like [`Canvas::text`], an emoji in it drawn in its own colours (`c` is the colour of the rest).
+    pub fn text_color(&mut self, s: &str, r: Rect, f: Font, c: Rgba, align: Align) {
+        self.draw_text_with(s, r, f, c, align, false, windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    }
+
     fn draw_text(&mut self, s: &str, r: Rect, f: Font, c: Rgba, align: Align, trim: bool) {
+        self.draw_text_with(s, r, f, c, align, trim, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_with(&mut self, s: &str, r: Rect, f: Font, c: Rgba, align: Align, trim: bool, opts: windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS) {
         if c.a <= 0.0 {
             return;
         }
         let Some(lay) = self.g.layout(s, f, r.w, r.h, align, trim) else { return };
         let (rt, b) = (self.rt(), self.brush(c));
         // SAFETY: drawing inside BeginDraw/EndDraw.
-        unsafe { rt.DrawTextLayout(Vector2 { X: r.x, Y: r.y }, &lay, &b, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+        unsafe { rt.DrawTextLayout(Vector2 { X: r.x, Y: r.y }, &lay, &b, opts) };
     }
 }
 

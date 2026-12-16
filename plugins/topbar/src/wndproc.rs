@@ -346,6 +346,10 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let (x, _, w, _) = bar_win();
             hist::show(hwnd, x + w / 2);
         }
+        WIN_EMOJI => {
+            ui::panel::forget_deact(); // pressed right after the picker closed by losing the focus: it must open again
+            emoji::toggle();
+        }
         0x031D => hist::on_update(hwnd), // WM_CLIPBOARDUPDATE
         ALT_SPACE => {
             ui::panel::forget_deact(); // pressed right after the search closed by losing the focus: it must open again

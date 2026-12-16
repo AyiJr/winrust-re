@@ -73,6 +73,28 @@ fn dwrite() -> Option<IDWriteFactory> {
     DWRITE.with(Clone::clone)
 }
 
+/// Which of the code points `cps` the system face `family` has a glyph for; every one when the machine has no such face (the
+/// system's fallback decides then). The emoji picker leaves out what the emoji face of this Windows cannot draw yet.
+#[must_use]
+pub fn font_coverage(family: &str, cps: &[u32]) -> Vec<bool> {
+    // SAFETY: reads the system font collection into locals.
+    let font = unsafe {
+        (|| {
+            let mut coll = None;
+            dwrite()?.GetSystemFontCollection(&mut coll, false).ok()?;
+            let coll = coll?;
+            let (mut idx, mut hit) = (0u32, BOOL(0));
+            coll.FindFamilyName(&HSTRING::from(family), &mut idx, &mut hit).ok()?;
+            if !hit.as_bool() {
+                return None;
+            }
+            coll.GetFontFamily(idx).ok()?.GetFirstMatchingFont(DWRITE_FONT_WEIGHT(400), DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).ok()
+        })()
+    };
+    // SAFETY: `font` is live.
+    cps.iter().map(|&c| font.as_ref().is_none_or(|f| unsafe { f.HasCharacter(c) }.is_ok_and(|b| b.as_bool()))).collect()
+}
+
 impl Para {
     /// The first of `families` this machine has (the last one when it has none).
     #[must_use]
