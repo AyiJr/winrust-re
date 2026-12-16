@@ -3,7 +3,7 @@ use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformatio
 
 const DRIVE_FIXED: u32 = 3;
 
-pub use winrust_common::search::{ask, drive_letters, pipe_name};
+pub use winrust_common::search::{drive_letters, pipe_name};
 
 /// Fixed (non-removable, non-network) drives formatted as NTFS: the ones the service can index.
 pub fn fixed_ntfs_drives() -> Vec<char> {
