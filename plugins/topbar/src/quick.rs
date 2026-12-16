@@ -363,9 +363,17 @@ pub struct Media {
 pub static MEDIA: std::sync::Mutex<Option<Media>> = std::sync::Mutex::new(None);
 
 fn session() -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+    // one manager kept for the process: every new one leaves about 5 KB behind (#630); a dead one is replaced
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as M;
-    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-    M::RequestAsync().ok()?.join().ok()?.GetCurrentSession().ok()
+    static KEPT: std::sync::Mutex<Option<M>> = std::sync::Mutex::new(None);
+    static MTA: std::sync::Once = std::sync::Once::new();
+    // SAFETY: keeps the MTA alive for the process; the threads that use the manager come and go
+    MTA.call_once(|| unsafe { let _ = windows::Win32::System::Com::CoIncrementMTAUsage(); });
+    let mut kept = KEPT.lock().unwrap();
+    if kept.as_ref().is_none_or(|m| m.GetSessions().is_err()) {
+        *kept = M::RequestAsync().and_then(|a| a.join()).ok();
+    }
+    kept.as_ref()?.GetCurrentSession().ok()
 }
 
 fn read_media() {
