@@ -6,6 +6,7 @@ fn view(apps: usize) -> View {
         side: Side::Bottom,
         size: 1,
         align_left: false,
+        fit: false,
         start_left: false,
         buttons: [true; 6],
         icon: 0,

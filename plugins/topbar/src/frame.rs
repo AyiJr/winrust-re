@@ -34,8 +34,8 @@ unsafe fn view_sig() -> u64 {
     notify::with(|s| (s.badge(), s.dnd())).hash(&mut h);
     badges::sig(&mut h);
     {
-        use i18n::style::{ATTENTION_DOT, DISCORD_COUNT, NET_WIDGET};
-        (i18n::style::mark() as u8, ATTENTION_DOT.get(), DISCORD_COUNT.get(), NET_WIDGET.get()).hash(&mut h);
+        use i18n::style::{ATTENTION_DOT, DISCORD_COUNT, FIT_CONTENT, NET_WIDGET};
+        (i18n::style::mark() as u8, ATTENTION_DOT.get(), DISCORD_COUNT.get(), NET_WIDGET.get(), FIT_CONTENT.get()).hash(&mut h);
     }
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     // the widgets and the other monitors' tray: their switches, and the programs chosen for that tray
@@ -98,6 +98,7 @@ unsafe fn build_view(bar: &bars::BarCx) -> barui::View {
         side: i18n::style::side(),
         size: i18n::style::bar_size(),
         align_left: i18n::style::align_left(),
+        fit: i18n::style::FIT_CONTENT.get(),
         start_left: i18n::style::start_left(),
         buttons: i18n::style::BAR_BUTTONS.map(|f| f.get()),
         icon: i18n::style::app_icon(),

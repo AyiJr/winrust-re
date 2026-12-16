@@ -233,6 +233,8 @@ pub struct View {
     pub side: Side,
     pub size: u8,
     pub align_left: bool,
+    /// A classic or floating bottom bar as long as its contents (never under 240), in the middle (`fit-content.txt`).
+    pub fit: bool,
     /// Start stands at the far end of the bar, before the gear, instead of among the app buttons (#181).
     pub start_left: bool,
     /// Visibility of gear, search, Task view, input language, restart and shutdown.
@@ -361,6 +363,8 @@ pub struct Layout {
     pub lines: Vec<Line>,
     /// Window-local rectangle of the bar itself.
     pub bar: Rect,
+    /// How long the bar would be with its groups side by side and the usual room between them.
+    pub natural: f32,
     /// Centres of the three icons inside the quick settings button (Wi-Fi, volume, battery), with their keys.
     pub qs: Vec<(i32, f32, f32)>,
 }
@@ -634,8 +638,13 @@ pub fn layout(g: &mut Gfx, v: &View, sh: &Shape, thick: f32, bar_len: Option<f32
         }
     }
     lay.bar = if vert { Rect::new(0.0, 0.0, thick, len) } else { Rect::new(0.0, 0.0, len, thick) };
+    lay.natural = 2.0 * pad + l1 + l2 + l3 + 2.0 * FIT_GAP;
     lay
 }
+
+/// The room between the groups of a bar that fits its contents, and how short it may get.
+const FIT_GAP: f32 = 12.0;
+pub const FIT_MIN: f32 = 240.0;
 
 impl Layout {
     /// The element under a window-local point; the quick settings button answers with the icon under the point.
@@ -979,10 +988,17 @@ impl Bar {
         let inset_px = px(inset);
         let inset_t = px(sh.inset);
         let along = if sh.vert { shh } else { sw };
-        let bar_len = (!sh.dock).then(|| (along - 2 * inset_t) as f32 / s);
+        let mut bar_len = (!sh.dock).then(|| (along - 2 * inset_t) as f32 / s);
         let thick_dip = thick_px as f32 / s;
         let mut lay = layout(&mut self.gfx, v, &sh, thick_dip, bar_len, clock_extra);
-        let len_px = px(if sh.dock { lay.bar.w.max(lay.bar.h) } else { (along - 2 * inset_t) as f32 / s });
+        // as long as its contents: laid out again at that length, which the middle of the screen then takes
+        let fit = v.fit && !sh.dock && !sh.vert;
+        if let Some(full) = bar_len.filter(|_| fit) {
+            let len = lay.natural.max(FIT_MIN).min(full).round();
+            bar_len = Some(len);
+            lay = layout(&mut self.gfx, v, &sh, thick_dip, bar_len, clock_extra);
+        }
+        let len_px = px(if sh.dock { lay.bar.w.max(lay.bar.h) } else { bar_len.unwrap_or(0.0) });
         // slide: the entry (14 px up from below), the hide (its own length and 14 px more)
         let rise = px((1.0 - appear) * 14.0);
         let slide = (hide * (thick + sh.inset + 14.0) * s).round() as i32;
@@ -993,8 +1009,8 @@ impl Bar {
             let x = if sh.left { inset_px } else { sw - inset_px - thick_px };
             (x, y, thick_px, h)
         } else {
-            let x = if sh.dock { (sw - len_px) / 2 } else { inset_t };
-            let w = if sh.dock { len_px } else { sw - 2 * inset_t };
+            let x = if sh.dock || fit { (sw - len_px) / 2 } else { inset_t };
+            let w = if sh.dock || fit { len_px } else { sw - 2 * inset_t };
             (x, shh - inset_px - thick_px, w, thick_px)
         };
         let (dx, dy) = if sh.vert { (if sh.left { -slide } else { slide }, rise) } else { (0, slide + rise) };
