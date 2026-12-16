@@ -242,7 +242,12 @@ pub(crate) fn icon_of(p: &Path, dir: bool) -> i32 {
     // the stock empty or full bin by what was last found; not known yet: empty
     if recycle::is_bin(p) { return bin_icon(recycle::state() == 2); }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
+    // a folder customized by desktop.ini is marked read-only or system: only those need the disk (after upstream v0.8.4, #629)
+    let custom = dir && {
+        let a = unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w(&p.to_string_lossy()).as_ptr()) };
+        a != u32::MAX && a & 0x5 != 0 // READONLY | SYSTEM
+    };
+    let own = custom || (!dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr"));
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let attr = if dir { 0x10 } else { 0x80 }; // DIRECTORY / NORMAL
     let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
@@ -643,6 +648,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
                             }
+                            // Ctrl+Shift+C: Copy as path (after upstream v0.8.4)
+                            0x43 if ctrl && GetKeyState(VK_SHIFT as i32) < 0 && !paths.is_empty() => { shellmenu::copy_paths_text(h, &paths); return 0; }
                             0x43 | 0x58 if ctrl && !without_bin(&paths).is_empty() => {
                                 match real_paths(&without_bin(&paths)) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58); } Err(e) => warn(h, &e) }
                                 return 0;

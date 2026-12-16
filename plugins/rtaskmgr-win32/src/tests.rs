@@ -144,6 +144,26 @@ fn services_and_startup_entries_change_through_the_fake_and_say_when_it_is_denie
 }
 
 #[test]
+fn letters_typed_over_the_list_search_it_backspace_and_esc_take_them_back() {
+    let (mut tm, _) = window("processes");
+    let n = tm.rows.len();
+    let mut cx = Cx::default();
+    tm.text(" ", &mut cx);
+    assert_eq!(tm.search.text, "", "a space alone starts no search");
+    for c in ["r", "u", "s", "t", "x"] {
+        tm.text(c, &mut cx);
+    }
+    assert_eq!(tm.search.text, "rustx");
+    assert!(key(&mut tm, 0x08).0);
+    assert_eq!(tm.search.text, "rust");
+    assert!(tm.rows.iter().any(|r| r.key == "rustc.exe") && tm.rows.len() < n);
+    tm.text("\r", &mut cx);
+    assert_eq!(tm.search.text, "rust", "Enter is no letter");
+    assert!(key(&mut tm, 0x1B).0);
+    assert!(tm.search.text.is_empty() && tm.rows.len() == n);
+}
+
+#[test]
 fn the_search_box_filters_and_ctrl_f_focuses_it() {
     let (mut tm, _) = window("processes");
     let n = tm.rows.len();

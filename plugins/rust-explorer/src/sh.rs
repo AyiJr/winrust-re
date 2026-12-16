@@ -1,7 +1,7 @@
 //! Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 
 use std::{ffi::c_void, path::PathBuf};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
 #[derive(Clone, Copy)]
 pub enum Op {
@@ -86,9 +86,56 @@ pub fn clip_set(h: *mut c_void, paths: &[PathBuf], cut: bool) -> Result<()> {
     }
 }
 
-/// Something Paste can take is on the clipboard: files, or shell items such as a phone's (#160). Without either it is greyed out (#438).
+/// Something Paste can take is on the clipboard: files, shell items such as a phone's (#160), or virtual files such as those
+/// copied in a remote desktop session (#617, after upstream v0.8.4). Without any of them it is greyed out (#438).
 pub fn can_paste() -> bool {
-    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() }
+    let has = |n: PCWSTR| unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(n)).is_ok() };
+    let files = unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() };
+    files || has(w!("Shell IDList Array")) || has(w!("FileGroupDescriptorW")) || has(w!("FileGroupDescriptor"))
+}
+
+fn has_format(data: &IDataObject, name: PCWSTR) -> bool {
+    unsafe {
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(name) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        data.QueryGetData(&fmt) == S_OK
+    }
+}
+
+/// Files with no path of their own (`FileGroupDescriptorW` + `FileContents`), as the remote desktop clipboard has them.
+fn has_virtual_files(data: &IDataObject) -> bool {
+    has_format(data, w!("FileGroupDescriptorW")) || has_format(data, w!("FileGroupDescriptor"))
+}
+
+/// The "Preferred DropEffect" the copying program put next to its data.
+fn preferred_drop_effect(o: &IDataObject) -> Option<u32> {
+    unsafe {
+        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let mut m = o.GetData(&fmt).ok()?;
+        let p = GlobalLock(m.u.hGlobal) as *const u32;
+        let v = (!p.is_null()).then(|| *p);
+        let _ = GlobalUnlock(m.u.hGlobal);
+        ReleaseStgMedium(&mut m);
+        v
+    }
+}
+
+/// Virtual files go to the folder's own shell drop target, which is what Explorer's Paste does with them: IFileOperation
+/// cannot read them (#617).
+fn drop_onto_folder(h: HWND, data: &IDataObject, dest: &IShellItem) -> Result<()> {
+    unsafe {
+        let folder: IShellFolder = dest.BindToHandler(None, &BHID_SFObject)?;
+        let target: IDropTarget = folder.CreateViewObject(h)?;
+        let mut eff = preferred_drop_effect(data)
+            .map(|v| DROPEFFECT(v & (DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0)))
+            .filter(|&e| e != DROPEFFECT_NONE)
+            .unwrap_or(DROPEFFECT_COPY | DROPEFFECT_MOVE);
+        target.DragEnter(data, MODIFIERKEYS_FLAGS(0), POINTL::default(), &mut eff)?;
+        if eff == DROPEFFECT_NONE {
+            let _ = target.DragLeave();
+            return Err(E_FAIL.into());
+        }
+        target.Drop(data, MODIFIERKEYS_FLAGS(0), POINTL::default(), &mut eff)
+    }
 }
 
 /// What is on the system clipboard as files: (paths, cut?). None = no files there.
@@ -96,33 +143,36 @@ pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
     unsafe {
         let o = OleGetClipboard().ok()?;
         let paths = hdrop_paths(&o).ok().filter(|p| !p.is_empty())?;
-        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-        let cut = o.GetData(&fmt).ok().is_some_and(|mut m| {
-            let p = GlobalLock(m.u.hGlobal) as *const u32;
-            let v = if p.is_null() { 0 } else { *p };
-            let _ = GlobalUnlock(m.u.hGlobal);
-            ReleaseStgMedium(&mut m);
-            v & DROPEFFECT_MOVE.0 != 0
-        });
+        let cut = preferred_drop_effect(&o).is_some_and(|v| v & DROPEFFECT_MOVE.0 != 0);
         Some((paths, cut))
     }
 }
 
 /// Pastes shell items that have no file paths into `to`: files copied in Explorer from inside a .zip or from a phone put only the
 /// shell's item list on the clipboard, no file names (#160). They are copied by the shell straight from the clipboard's data object;
-/// a "cut" of them pastes as a copy, as in Explorer. Ok(false) = no shell items there (plain text, nothing): nothing is done.
+/// a "cut" of them pastes as a copy, as in Explorer. Virtual files from a remote desktop session are pasted too (#617).
+/// Ok(false) = neither is there (plain text, nothing): nothing is done.
 pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<bool> {
+    let o = unsafe { OleGetClipboard()? };
+    paste_data_object(HWND(h), &o, to)
+}
+
+fn paste_data_object(h: HWND, o: &IDataObject, to: &PathBuf) -> Result<bool> {
     unsafe {
-        let o = OleGetClipboard()?;
-        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Shell IDList Array")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-        if o.QueryGetData(&fmt) != S_OK { return Ok(false); }
-        let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        fo.SetOwnerWindow(HWND(h))?;
-        fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?; // a taken name is asked about, like Explorer (#433)
         let dest: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(to).as_ptr()), None)?;
-        fo.CopyItems(&o, &dest)?;
-        fo.PerformOperations()?;
-        Ok(true)
+        if has_format(o, w!("Shell IDList Array")) {
+            let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            fo.SetOwnerWindow(h)?;
+            fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?; // a taken name is asked about, like Explorer (#433)
+            fo.CopyItems(o, &dest)?;
+            fo.PerformOperations()?;
+            return Ok(true);
+        }
+        if has_virtual_files(o) {
+            drop_onto_folder(h, o, &dest)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 
@@ -357,6 +407,110 @@ pub(crate) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Virtual files as a remote desktop session puts them on the clipboard: IFileOperation refuses them, our paste writes them
+    /// (folders too); a data object with no files pastes nothing. A data object of the test's own and a temp folder: the system
+    /// clipboard is not touched (after upstream v0.8.4, #617).
+    #[test]
+    fn virtual_files_from_a_remote_desktop_are_pasted() {
+        use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+
+        #[implement(IDataObject)]
+        struct VirtualFiles {
+            cf_desc: u16,
+            cf_contents: u16,
+            cf_effect: u16,
+            items: Vec<(String, bool, Vec<u8>)>,
+        }
+
+        impl IDataObject_Impl for VirtualFiles_Impl {
+            fn GetData(&self, f: *const FORMATETC) -> Result<STGMEDIUM> {
+                unsafe {
+                    let f = &*f;
+                    let hglobal = |hg: HGLOBAL| STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: hg }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+                    if f.cfFormat == self.cf_desc && (f.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
+                        let (header, elem) = (size_of::<u32>(), size_of::<FILEDESCRIPTORW>());
+                        let hg = GlobalAlloc(GMEM_MOVEABLE, header + elem * self.items.len())?;
+                        let base = GlobalLock(hg) as *mut u8;
+                        std::ptr::write_unaligned(base as *mut u32, self.items.len() as u32);
+                        for (i, (name, is_dir, data)) in self.items.iter().enumerate() {
+                            let mut fd: FILEDESCRIPTORW = std::mem::zeroed();
+                            fd.dwFlags = (FD_ATTRIBUTES.0 | FD_FILESIZE.0) as u32;
+                            fd.dwFileAttributes = if *is_dir { 0x10 } else { 0x80 };
+                            fd.nFileSizeLow = data.len() as u32;
+                            let mut buf = [0u16; 260];
+                            for (dst, src) in buf.iter_mut().zip(name.encode_utf16()) {
+                                *dst = src;
+                            }
+                            fd.cFileName = buf;
+                            std::ptr::write_unaligned(base.add(header + i * elem) as *mut FILEDESCRIPTORW, fd);
+                        }
+                        let _ = GlobalUnlock(hg);
+                        return Ok(hglobal(hg));
+                    }
+                    if f.cfFormat == self.cf_contents && (f.tymed & TYMED_ISTREAM.0 as u32) != 0 {
+                        let idx = usize::try_from(f.lindex).map_err(|_| Error::from(DV_E_LINDEX))?;
+                        let (_, _, data) = self.items.get(idx).ok_or_else(|| Error::from(DV_E_LINDEX))?;
+                        let stm = SHCreateMemStream(Some(data)).ok_or_else(|| Error::from(E_OUTOFMEMORY))?;
+                        return Ok(STGMEDIUM { tymed: TYMED_ISTREAM.0 as u32, u: STGMEDIUM_0 { pstm: std::mem::ManuallyDrop::new(Some(stm)) }, pUnkForRelease: std::mem::ManuallyDrop::new(None) });
+                    }
+                    if f.cfFormat == self.cf_effect && (f.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
+                        let hg = GlobalAlloc(GMEM_MOVEABLE, 4)?;
+                        *(GlobalLock(hg) as *mut u32) = DROPEFFECT_COPY.0;
+                        let _ = GlobalUnlock(hg);
+                        return Ok(hglobal(hg));
+                    }
+                    Err(DV_E_FORMATETC.into())
+                }
+            }
+            fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> Result<()> { Err(E_NOTIMPL.into()) }
+            fn QueryGetData(&self, f: *const FORMATETC) -> HRESULT {
+                let f = unsafe { &*f };
+                let ok = (f.cfFormat == self.cf_desc && (f.tymed & TYMED_HGLOBAL.0 as u32) != 0)
+                    || (f.cfFormat == self.cf_contents && (f.tymed & TYMED_ISTREAM.0 as u32) != 0 && (f.lindex == -1 || (f.lindex >= 0 && (f.lindex as usize) < self.items.len())))
+                    || (f.cfFormat == self.cf_effect && (f.tymed & TYMED_HGLOBAL.0 as u32) != 0);
+                if ok && f.cfFormat != 0 { S_OK } else { DV_E_FORMATETC }
+            }
+            fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
+                unsafe { if !out.is_null() { (*out).ptd = std::ptr::null_mut(); } }
+                DATA_S_SAMEFORMATETC
+            }
+            fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> Result<()> { Ok(()) }
+            fn EnumFormatEtc(&self, dir: u32) -> Result<IEnumFORMATETC> {
+                if dir != DATADIR_GET.0 as u32 {
+                    return Err(E_NOTIMPL.into());
+                }
+                let fe = |cf: u16, tymed: i32| FORMATETC { cfFormat: cf, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: tymed as u32 };
+                unsafe { SHCreateStdEnumFmtEtc(&[fe(self.cf_desc, TYMED_HGLOBAL.0), fe(self.cf_contents, TYMED_ISTREAM.0), fe(self.cf_effect, TYMED_HGLOBAL.0)]) }
+            }
+            fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<'_, IAdviseSink>) -> Result<u32> { Err(OLE_E_ADVISENOTSUPPORTED.into()) }
+            fn DUnadvise(&self, _: u32) -> Result<()> { Err(OLE_E_ADVISENOTSUPPORTED.into()) }
+            fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> { Err(OLE_E_ADVISENOTSUPPORTED.into()) }
+        }
+
+        unsafe { let _ = OleInitialize(None); }
+        let dir = std::env::temp_dir().join(format!("rust-explorer-rdp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data: IDataObject = unsafe {
+            VirtualFiles {
+                cf_desc: RegisterClipboardFormatW(w!("FileGroupDescriptorW")) as u16,
+                cf_contents: RegisterClipboardFormatW(w!("FileContents")) as u16,
+                cf_effect: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16,
+                items: vec![("hello.txt".into(), false, b"from rdp".to_vec()), ("sub".into(), true, vec![]), (r"sub\nested.txt".into(), false, b"nested payload".to_vec())],
+            }
+            .into()
+        };
+        assert!(has_virtual_files(&data));
+        assert!(paste_data_object(HWND::default(), &data, &dir).expect("the virtual files are written"));
+        assert_eq!(std::fs::read(dir.join("hello.txt")).unwrap(), b"from rdp");
+        assert_eq!(std::fs::read(dir.join("sub").join("nested.txt")).unwrap(), b"nested payload");
+
+        let empty: IDataObject = VirtualFiles { cf_desc: 0, cf_contents: 0, cf_effect: 0, items: vec![] }.into();
+        assert!(!has_virtual_files(&empty));
+        assert!(!paste_data_object(HWND::default(), &empty, &dir).unwrap(), "no files there: nothing is pasted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Only windows of our own program take items out of the bin: the other windows of the file manager and the desktop are processes
     /// of the same exe, wherever it is run from; any other program is not.

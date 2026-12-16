@@ -1179,6 +1179,15 @@ fn read_place(p: &PathBuf) -> Option<(RECT, bool)> {
     (r - l > 100 && b - t > 100 && unsafe { !MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_null() }).then_some((rect, m == 1))
 }
 
+/// `w` x `h` in the middle of the work area `a`, a margin (about 4% of its shorter side) from every edge. A window asked for
+/// bigger than that is made smaller when it can be resized (`shrink`), never smaller than half the work area.
+fn centered(w: i32, h: i32, a: RECT, shrink: bool) -> (i32, i32, i32, i32) {
+    let (aw, ah) = (a.right - a.left, a.bottom - a.top);
+    let m = (aw.min(ah) / 24).max(24);
+    let (w, h) = if shrink { (w.clamp(1, (aw - 2 * m).max(aw / 2)), h.clamp(1, (ah - 2 * m).max(ah / 2))) } else { (w, h) };
+    (a.left + (aw - w) / 2, a.top + ((ah - h) / 2).max(0), w, h)
+}
+
 /// Makes the window of an app (hidden until its first frame is drawn, so there is no white or black flash). `composed` picks
 /// DirectComposition (`gfx::compose_windows()` says whether the machine can); `at` puts it somewhere (the benchmark and the
 /// self-tests keep it off the screen).
@@ -1195,6 +1204,13 @@ pub(crate) fn create(app: Box<dyn App>, o: &Options, composed: bool, at: Option<
         let (cw, ch) = ((o.size.0 * scale).round() as i32, (o.size.1 * scale).round() as i32);
         let (mut x, mut y, mut w, mut h) = (CW_USEDEFAULT, CW_USEDEFAULT, cw + 2 * fr, ch + fr);
         let mut maxed = false;
+        // no saved place: the middle of the monitor the pointer is on, shrunk to fit its work area (after upstream v0.8.4, #556)
+        let mut p = POINT { x: 0, y: 0 };
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetCursorPos(&mut p) != 0 && GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+            (x, y, w, h) = centered(w, h, mi.rcWork, app.fixed_size().is_none());
+        }
         if let Some((r, m)) = o.place_file.as_ref().and_then(read_place) {
             (x, y, w, h, maxed) = (r.left, r.top, r.right - r.left, r.bottom - r.top, m);
             if app.fixed_size().is_some() {
@@ -1400,6 +1416,20 @@ mod tests {
         wp.rcNormalPosition = RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 };
         wp.showCmd = show as u32;
         wp
+    }
+
+    #[test]
+    fn a_new_window_is_centred_and_shrinks_to_fit_a_small_screen() {
+        let a = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        assert_eq!(centered(1000, 600, a, true), (460, 220, 1000, 600));
+        // 1280x800 at 125%: the window is bigger than the work area, it is made smaller with a margin left
+        let small = RECT { left: 0, top: 0, right: 1024, bottom: 600 };
+        let (x, y, w, h) = centered(1600, 1000, small, true);
+        assert!(x >= 24 && y >= 24 && x + w <= 1000 && y + h <= 576, "{x} {y} {w} {h}");
+        // a window of one size keeps it; its caption stays on the screen
+        assert_eq!(centered(1600, 1000, small, false).1, 0);
+        let right = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        assert_eq!(centered(800, 600, right, true).0, 1920 + 560, "the monitor the pointer is on");
     }
 
     #[test]

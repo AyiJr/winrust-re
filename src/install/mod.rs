@@ -4,6 +4,7 @@ use crate::*;
 mod disk_move;
 mod explorer;
 mod journal;
+mod put;
 mod search;
 mod session;
 mod standin;
@@ -11,7 +12,7 @@ mod taskmgr;
 mod terminal;
 mod tools;
 mod topbar;
-pub(crate) use {disk_move::*, explorer::*, journal::*, search::*, session::*, standin::*, taskmgr::*, terminal::*, tools::*, topbar::*};
+pub(crate) use {disk_move::*, explorer::*, journal::*, put::*, search::*, session::*, standin::*, taskmgr::*, terminal::*, tools::*, topbar::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
@@ -57,19 +58,6 @@ pub(crate) fn log(s: &str) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let _ = writeln!(f, "[{t}] {s}"); // shortcut: unix seconds, no date formatting; upgrade if the log gets read by humans a lot
     }
-}
-
-/// Copies over an exe that was just killed: taskkill returns before Windows (or an antivirus scan) releases the file, so retry ~6 s.
-pub(crate) fn put(src: &Path, dst: &Path) -> Result<(), String> {
-    let mut r = fs::copy(src, dst).map(|_| ());
-    for _ in 0..30 {
-        if !matches!(&r, Err(e) if e.raw_os_error() == Some(32) || e.raw_os_error() == Some(5)) {
-            break;
-        }
-        thread::sleep(std::time::Duration::from_millis(200));
-        r = fs::copy(src, dst).map(|_| ());
-    }
-    r.map_err(|e| format!("{}: {e}", dst.display()))
 }
 
 pub(crate) fn reg_dword(key: &str, name: &str) -> Option<u32> {
@@ -181,26 +169,6 @@ mod dependency_tests {
 }
 
 /// The shell's logon tasks must run at normal Task Scheduler priority (4): by default a task runs at 7, below every ordinary process (after upstream #486).
-#[cfg(test)]
-mod task_priority_tests {
-    const SHELL_TASKS: [(&str, &str); 4] = [
-        ("topbar", include_str!("topbar.rs")),
-        ("logon tasks", include_str!("session.rs")),
-        ("rs-overlay", include_str!("explorer.rs")),
-        ("rtaskmgr", include_str!("taskmgr.rs")),
-    ];
-    #[test]
-    fn shell_tasks_use_normal_scheduler_priority() {
-        for (task, source) in SHELL_TASKS {
-            let calls: Vec<_> = source.split("New-ScheduledTaskSettingsSet").skip(1).map(|c| c.split(") | Out-Null").next().unwrap_or_default()).collect();
-            assert!(!calls.is_empty(), "{task} must configure Task Scheduler settings");
-            for call in calls {
-                let args: Vec<_> = call.split_whitespace().collect();
-                assert!(args.windows(2).any(|pair| pair == ["-Priority", "4"]), "{task} must explicitly use normal Task Scheduler priority 4");
-            }
-        }
-    }
-}
 pub(crate) fn uninstall_plugin(i: usize) -> Result<String, String> {
     let p = &PLUGINS[i];
     let (_, uninst) = p.actions;

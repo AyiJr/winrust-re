@@ -151,7 +151,7 @@ fn is_shell_cmdline(c: &str) -> bool {
         None => c.split_once(char::is_whitespace).unwrap_or((c, "")),
     };
     let image = image.to_ascii_lowercase();
-    (image == "explorer.exe" || image.ends_with(r"\explorer.exe")) && rest.split_whitespace().all(|a| a.eq_ignore_ascii_case("/nouaccheck"))
+    (image == "explorer.exe" || image.ends_with(r"\explorer.exe")) && rest.split_whitespace().all(|a| a.eq_ignore_ascii_case("/nouaccheck") || a.eq_ignore_ascii_case("/loadsavedwindows")) // #512: after a restart
 }
 
 /// Pids of the explorer.exe processes that are a shell.
@@ -159,8 +159,11 @@ pub fn shell_explorers() -> Vec<u32> {
     pids("explorer.exe").into_iter().filter(|&p| cmdline(p).is_some_and(|c| is_shell_cmdline(&c))).collect()
 }
 
-pub fn kill_shell_explorers() {
-    shell_explorers().into_iter().for_each(kill);
+/// How many shell Explorers were ended.
+pub fn kill_shell_explorers() -> usize {
+    let v = shell_explorers();
+    v.iter().for_each(|&p| kill(p));
+    v.len()
 }
 
 /// Whether the bar (window class `topbar`) is there AND answers. A bar blocked in its message loop still owns the window, and
@@ -417,6 +420,8 @@ mod tests {
         assert!(is_shell_cmdline(r"C:\WINDOWS\Explorer.EXE"));
         assert!(is_shell_cmdline("explorer.exe"));
         assert!(is_shell_cmdline(r"explorer.exe /NoUACCheck"));
+        assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /LOADSAVEDWINDOWS"));
+        assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /NoUACCheck /LOADSAVEDWINDOWS"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe C:\Users"));
         // a folder window whose argument happens to end in explorer.exe, a selection, a second /NoUACCheck argument
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /select,C:\Windows\explorer.exe"));

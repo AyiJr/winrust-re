@@ -131,6 +131,8 @@ pub enum Do {
     Zip { dir: PathBuf, paths: Vec<PathBuf> },
     Extract { dir: PathBuf, paths: Vec<PathBuf> },
     CopyPaths(Vec<PathBuf>),
+    /// The picture becomes the desktop background.
+    Wallpaper(PathBuf),
     Pin(PathBuf),
     Terminal(PathBuf),
     DiskUsage(PathBuf),

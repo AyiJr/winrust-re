@@ -47,6 +47,7 @@ pub const I_PROPS: usize = 12;
 pub const I_SHOW_IN_FOLDER: usize = 13;
 pub const I_RUNAS: usize = 14;
 pub const I_OPEN_HERE: usize = 15;
+pub const I_WALLPAPER: usize = 17; // 16 is the bin's Restore
 
 /// The menu icons, as the mockup's `I` writes them.
 mod ic {
@@ -69,6 +70,7 @@ mod ic {
     pub const DISK: &str = "M12 3v9l7 4M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z";
     pub const TERM: &str = "M4 5h16v14H4zM8 10l3 2-3 2M13 15h3";
     pub const COPY_PATH: &str = "M9 9h11v11H9zM5 15V4h11M12 13h5M12 16h3";
+    pub const WALLPAPER: &str = "M3 5h18v12H3zM8 21h8M12 17v4M6 14l4-4 3 3 2-2 3 3";
 }
 
 impl Fm {
@@ -293,6 +295,10 @@ impl Fm {
             } else if matches!(self.rows[i].name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(), Some("exe" | "bat" | "cmd" | "msi" | "lnk")) && !zip {
                 v.push(MenuItem::new(t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行")).icon(ic::OPEN).value(I_RUNAS));
             }
+            // Windows' own row needs Explorer's verb handler; ours sets it itself (after upstream v0.8.4, #571)
+            if !self.rows[i].dir && !zip && !self.virtual_dir() && crate::is_pic(&self.row_path(i)) {
+                v.push(MenuItem::new(t!("Сделать фоном рабочего стола", "Set as desktop background", ja: "デスクトップの背景に設定", pt: "Definir como plano de fundo da área de trabalho", zh: "设置为桌面背景")).icon(ic::WALLPAPER).value(I_WALLPAPER));
+            }
             if searching {
                 v.push(MenuItem::new(t!("Показать в папке", "Show in folder", ja: "フォルダーで表示", pt: "Mostrar na pasta", zh: "在文件夹中显示")).icon(ic::OPEN).value(I_SHOW_IN_FOLDER));
             }
@@ -368,6 +374,11 @@ impl Fm {
             I_CUT => self.copy(true, cx),
             I_COPY => self.copy(false, cx),
             I_COPY_PATH => self.be.run(self.hwnd, Do::CopyPaths(paths)),
+            I_WALLPAPER => {
+                if let Some(p) = paths.into_iter().next() {
+                    self.be.run(self.hwnd, Do::Wallpaper(p));
+                }
+            }
             I_RENAME => {
                 if let Some(i) = one {
                     self.rename_begin(i, cx);

@@ -180,6 +180,15 @@ impl App for Tm {
                 }
             }
         }
+        // type-ahead over the list: Backspace takes back a typed letter, Esc clears what was typed (after upstream v0.8.4, #570)
+        if !m.ctrl && self.page_has_search() && !self.search.text.is_empty() && matches!(vk, 0x08 | ESC) {
+            let mut t = std::mem::take(&mut self.search.text);
+            if vk == 0x08 { t.pop(); } else { t.clear(); }
+            self.search.set_text(&t);
+            self.on_search_edited();
+            cx.invalidate();
+            return true;
+        }
         if m.ctrl && vk == F && self.page_has_search() {
             cx.focus(ID_SEARCH);
             cx.invalidate();
@@ -217,6 +226,12 @@ impl App for Tm {
         }
         if cx.focus == Some(ID_SEARCH) && self.page_has_search() {
             field::text(&mut self.search, s, now_ms());
+            self.on_search_edited();
+            cx.invalidate();
+        } else if self.page_has_search() && !s.chars().any(char::is_control) && !(self.search.text.is_empty() && s.trim().is_empty()) {
+            // a letter typed over the list narrows its search, as in Windows' Task Manager (after upstream v0.8.4, #570)
+            let t = format!("{}{s}", self.search.text);
+            self.search.set_text(&t);
             self.on_search_edited();
             cx.invalidate();
         }
