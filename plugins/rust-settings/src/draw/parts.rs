@@ -100,6 +100,7 @@ pub(super) fn paint_tile(c: &mut Canvas<'_>, r: Rect, t: Tile) {
         Tile::Quiet(d) => (ink(0.06), T2, d),
         Tile::Lit(d) => (acc_at(0.20), acc().accent_text(), d),
         Tile::Solid(d, col) => (look::rgb(col), Rgba::pure_white(1.0), d),
+        Tile::Tint(d, col) => (look::rgb(col).alpha(0.20), look::rgb(col), d),
         Tile::Soft(d, tone) => {
             let (bg, fg) = match tone {
                 Tone::Good => (Rgba::css(76, 195, 138, 0.16), GREEN),

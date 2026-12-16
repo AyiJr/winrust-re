@@ -66,6 +66,7 @@ fn via_choose(state: &str, op: Op, i: usize) -> Vec<String> {
 const P_BODY_FOR_TEST: Id = 0;
 
 mod clicks;
+mod exclude;
 mod find;
 mod menu;
 mod model;

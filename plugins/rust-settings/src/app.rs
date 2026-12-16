@@ -26,9 +26,10 @@ use windows_sys::Win32::NetworkManagement::WiFi::wlan_notification_acm_connectio
 use crate::{
     pair::{self, Dialog, Eff, Left, Stage},
     Cmd, Done, GAct, Line, Op, Page, Row, audio, bt, choices, choose, display, finish_confirm, forget_programs, is_seg, listed, more, os::{Note, Ping, os}, page, pages, search, slider_value, toggle_adapter, wifi,
-    APPS_PAGE, BT_PAGE, CONFIRM_SECS, NET_PAGE, PAGES, PERSONALIZE, POWER_PAGE,
+    APPS_PAGE, BT_PAGE, CONFIRM_SECS, NET_PAGE, PAGES, PERSONALIZE, POWER_PAGE, SEARCH_PAGE,
 };
 
+mod exclude; // the Search page's lines: the folder chooser, a drive, a name, a rule removed
 mod fields; // the text fields of the lines that unfold, the pointer in a field or on a slider
 mod host; // the `App` impl: the frame, the pointer, the keys, the messages; the timer
 mod pairing; // the Bluetooth pairing dialog's state
@@ -286,7 +287,7 @@ impl Settings {
             rd: None,
             wu_chip: None,
             wall_pics: Vec::new(),
-            win: (1000.0, 720.0),
+            win: (1000.0, 744.0),
             menu_dirty: false,
             menu_new: None,
         };
@@ -328,6 +329,7 @@ impl Settings {
         if i != self.page {
             // the page's own search box starts empty (the Apps, Right-click menu and Default apps pages share it)
             (self.menu_dirty, self.menu_new) = (false, None);
+            self.fields.excl.set_text("");
             self.aq.set_text("");
             crate::set_app_query("");
             more::set_ext_query("");
@@ -349,6 +351,7 @@ impl Settings {
             NET_PAGE => o.wifi_scan(),
             crate::PERSONAL_PAGE => o.wall_prepare(ping()),
             BT_PAGE => o.bt_refresh(ping()),
+            SEARCH_PAGE => o.search_probe(ping()),
             POWER_PAGE if !o.temp_measured() => o.temp_measure(ping()),
             _ => {}
         }
@@ -458,6 +461,11 @@ impl Settings {
             self.say(t!("Откроются параметры Windows: подтвердите выбор там", "Windows\u{2019} settings open: confirm the choice there"), cx);
             self.read_page();
             cx.invalidate();
+            return;
+        }
+        // a drive of the Search page is left out of search (written to search-exclude.txt, see app/exclude.rs)
+        if op == Op::ExDrive {
+            self.excl_drive(i, cx);
             return;
         }
         match choose(op, i) {
@@ -609,6 +617,8 @@ impl Settings {
                             self.fields.pc.set_text(&o.computer_name());
                         }
                     }
+                    Cmd::ExFolder => self.excl_folder(cx),
+                    Cmd::ExRemove(rule) => self.excl_remove(&rule, cx),
                     Cmd::NotifyApp(_) | Cmd::Uninstall(_) | Cmd::BtUnpair(_) => {}
                 }
             }
@@ -893,6 +903,7 @@ impl Settings {
             WuToggle(String, bool),
             WuKb(String),
             Ext(String, bool, crate::menu::Lock),
+            ExAdd,
         }
         let seg = (P_SEG..P_SEG + 8).contains(&part);
         let act = match (&line.row, part) {
@@ -912,7 +923,8 @@ impl Settings {
             (Row::Item(_, _, cmd @ Cmd::BtUnpair(_)), P_ACT) => Do::Cmd(cmd.clone()),
             (Row::Upd(u), P_BODY) if matches!(u.mode, crate::wupage::UMode::Pick(_)) => Do::WuToggle(u.upd.id.clone(), !crate::wupage::selected(&u.upd)),
             (Row::Upd(u), P_CTL) if !u.upd.kb.is_empty() => Do::WuKb(u.upd.kb.clone()),
-            (Row::Item(_, _, cmd @ (Cmd::WuUninstall | Cmd::WuAdvanced)), P_BODY) => Do::Cmd(cmd.clone()),
+            (Row::Item(_, _, cmd @ (Cmd::WuUninstall | Cmd::WuAdvanced | Cmd::ExFolder)), P_BODY) => Do::Cmd(cmd.clone()),
+            (Row::Cycle(_, _, Op::ExName), P_ACT) => Do::ExAdd,
             (Row::Item(_, _, Cmd::SyncTime), P_CTL) if self.syncing => Do::Nothing,
             (Row::Item(_, _, Cmd::Rename), P_ACT) => Do::RenameSave,
             (Row::Item(_, _, Cmd::Rename), p) if p == P_ACT + 1 => Do::RenameCancel,
@@ -980,6 +992,7 @@ impl Settings {
                 }
                 self.read_page();
             }
+            Do::ExAdd => self.excl_add_typed(cx),
             Do::WuKb(kb) => os().open_link(&format!("https://support.microsoft.com/help/{}", kb.trim_start_matches("KB"))),
         }
         cx.invalidate();
@@ -1137,10 +1150,10 @@ pub fn page_sig(pg: &Page) -> String {
     s
 }
 
-/// The host's options for this window (the design's 1000 x 720).
+/// The host's options for this window (the design's 1000 wide; 744 high, so that the sidebar of sixteen pages ends in view).
 #[must_use]
 pub fn options() -> Options {
-    Options { class: "WinRustSettings", size: (1000.0, 720.0), icon: 1, place_file: place_path("rust-settings") }
+    Options { class: "WinRustSettings", size: (1000.0, 744.0), icon: 1, place_file: place_path("rust-settings") }
 }
 
 /// A normal start: the real system, on page `start`.

@@ -26,7 +26,7 @@ use windows_sys::core::GUID;
 mod answers; // impl Os for Demo
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, the pages, and a few more.
-pub const STATES: [&str; 90] = [
+pub const STATES: [&str; 96] = [
     "display", "sound", "power", "network", "bluetooth", "apps", "update", "personal", "about", "battery-charging", "battery-on-battery", "battery-low", "battery-none", "net-wifi", "net-ethernet", "net-no-wifi-adapter",
     "net-offline", "net-airplane", "identify", "bt-paired", "bt-searching", "bt-needs-pin", "bt-off", "wu-up-to-date", "wu-available", "wu-installing", "wu-restart", "dialog-none", "dialog-keep-display", "appearance-dark",
     "appearance-light", "appearance-night-light", "wifi-password", "wifi-connected-open", "adapter-open", "dropdown", "search", "search-page", "search-none", "display-single", "sound-muted", "power-plans-many", "update-checking",
@@ -35,6 +35,7 @@ pub const STATES: [&str; 90] = [
     "bt-pair-compare", "bt-pair-compare-late", "bt-pair-display", "bt-pair-pin", "bt-pair-pin-wrong", "bt-pair-connecting", "bt-pair-connected",
     "bt-pair-failed", "bt-pair-timeout", "bt-pair-other", "bt-pair-long-name", "bt-pair-cancelled", "bt-pair-unsupported", "bt-pair-row-failed",
     "menu", "menu-saved", "menu-search", "menu-loading", "menu-empty", "about-update",
+    "excl", "excl-dup", "excl-empty-name", "excl-old", "excl-none", "excl-many",
 ];
 
 fn guid() -> GUID {
@@ -105,6 +106,9 @@ struct State {
     assoc: std::collections::HashMap<&'static str, usize>,
     /// The extensions of the right-click menu; None: still being read.
     menu: Option<Vec<menu::Entry>>,
+    /// The text of search-exclude.txt, and whether the search service is an old one.
+    excl: String,
+    excl_old: bool,
 }
 
 /// The demo source. `log` says what a test or a render asked it to change.
@@ -232,6 +236,9 @@ fn demo_history() -> Vec<wu::Hist> {
         h(Other, "Windows Malicious Software Removal Tool x64 \u{2013} v5.131", "KB890830", "16 Oct", true),
     ]
 }
+
+/// The mockup's search-exclude.txt: a folder, a drive, two names and a long path, under a comment.
+const DEMO_EXCL: &str = "# Left out of search\nD:\\Builds\nW:\nnode_modules\nC:\\Users\\Alex\\AppData\\Local\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState\n.git\n";
 
 /// The mockup's extensions of the right-click menu: two hidden, two the organization manages, one the registry has no name for.
 fn demo_menu() -> Vec<menu::Entry> {
@@ -370,6 +377,8 @@ impl Demo {
             pc_pending: None,
             assoc: std::collections::HashMap::new(),
             menu: Some(demo_menu()),
+            excl: DEMO_EXCL.replace('\n', "\r\n"),
+            excl_old: false,
         };
         Self { s: RefCell::new(s), log: RefCell::new(Vec::new()), said: RefCell::new(Vec::new()) }
     }
@@ -494,6 +503,10 @@ impl Demo {
             "about-update" => {
                 s.flags.insert(format!("{:?}", Flag::AutoUpdate), true); // WinRust is installed, and updates itself
             }
+            "excl-old" => s.excl_old = true,
+            "excl-none" => s.excl = "# nothing yet\r\n".into(),
+            // thirty-four rules: the page scrolls
+            "excl-many" => s.excl = DEMO_EXCL.replace('\n', "\r\n") + &(1..=29).map(|i| format!("E:\\Projects\\client-{i:02}\\build\r\n")).collect::<String>(),
             "menu-loading" => s.menu = None,
             "menu-empty" => s.menu = Some(Vec::new()),
             // "After hiding one" of the design: Dropbox is hidden too
@@ -534,6 +547,7 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
         "bluetooth" | "bt-paired" | "bt-searching" | "bt-needs-pin" | "bt-off" | "bt-pairing" | "bt-pair-compare" | "bt-pair-compare-late" | "bt-pair-display" | "bt-pair-pin" | "bt-pair-pin-wrong" | "bt-pair-connecting" | "bt-pair-connected" | "bt-pair-failed" | "bt-pair-timeout" | "bt-pair-other" | "bt-pair-long-name" | "bt-pair-cancelled" | "bt-pair-unsupported" | "bt-pair-row-failed" => 4,
         "apps" | "apps-many" | "apps-search" | "apps-none" => 5,
         "update" | "wu-up-to-date" | "wu-available" | "wu-installing" | "wu-restart" | "update-checking" | "wu-stale" | "wu-available-optional" | "wu-downloading" | "wu-restart-schedule" | "wu-scheduled" | "wu-failed" | "wu-history" | "wu-restart-dialog" => crate::WU_PAGE,
+        "excl" | "excl-dup" | "excl-old" | "excl-none" | "excl-many" | "excl-empty-name" => crate::SEARCH_PAGE,
         "menu" | "menu-saved" | "menu-search" | "menu-loading" | "menu-empty" => crate::MENU_PAGE,
         "defaults" | "defaults-lookup" | "defaults-none" => crate::DEFAULTS_PAGE,
         "notify" | "notify-open" | "notify-off" => crate::NOTIFY_PAGE,
@@ -602,6 +616,8 @@ pub fn settings(name: &str) -> (crate::app::Settings, Rc<Demo>) {
         "wu-history" => crate::wupage::set_history_all(true),
         "wu-restart-dialog" => s.demo_restart_dialog(),
         "defaults-none" => s.demo_app_search(".xyz"),
+        "excl-dup" => s.demo_excl_name("node_modules"), // the line is there already: the error stands under the field
+        "excl-empty-name" => s.demo_excl_name(""),
         "menu-saved" => s.menu_dirty = true,
         "menu-search" => {
             crate::menupage::set_tab(menu::Target::Folder);
@@ -689,7 +705,7 @@ fn bench_pages(light: bool) -> i32 {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     winrust_common::style::set_light(light);
     let scale = 1.0;
-    let (w, h) = (1000.0f32, 720.0f32);
+    let (w, h) = (1000.0f32, 744.0f32);
     let Ok(mut g) = Gfx::new(scale) else { return 1 };
     let (app, _d) = settings("");
     let mut core = Core::new(Box::new(app), (w, h), scale, 0);

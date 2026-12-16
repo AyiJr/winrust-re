@@ -23,8 +23,8 @@ fn exts(s: &Settings) -> Vec<&Line> {
 }
 
 #[test]
-fn the_page_stands_right_after_apps() {
-    assert_eq!(MENU_PAGE, APPS_PAGE + 1);
+fn the_page_stands_after_apps_and_search() {
+    assert_eq!(MENU_PAGE, SEARCH_PAGE + 1);
     assert_eq!((page_for("contextmenu"), page_for("rightclick"), page_for("apps")), (MENU_PAGE, MENU_PAGE, APPS_PAGE));
     let (s, _d) = win("menu");
     assert_eq!((s.page, exts(&s).len()), (MENU_PAGE, 12));

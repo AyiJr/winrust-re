@@ -162,6 +162,22 @@ pub trait Os {
     /// Shows (true) or hides an extension for this user; false when nothing was changed (it is not ours to change).
     fn menu_set(&self, clsid: &str, on: bool) -> bool;
 
+    // ---- the Search page (excl.rs)
+    /// The text of `%APPDATA%\WinRust\search-exclude.txt` (empty when there is none).
+    fn excl_text(&self) -> String;
+    /// Writes the file back whole; false when it could not be written (or when it exists and is not text we could read).
+    fn excl_save(&self, text: &str) -> bool;
+    /// The drives of this PC.
+    fn excl_drives(&self) -> Vec<char>;
+    /// What to call a drive in the list ("Local disk", "Data", "Network drive").
+    fn excl_drive_label(&self, d: char) -> String;
+    /// The folder chooser; None when it was cancelled.
+    fn excl_pick_folder(&self, owner: isize) -> Option<String>;
+    /// A search service that does not know exclusions runs (as `search_probe` found it).
+    fn search_old(&self) -> bool;
+    /// Looks for such a service off the window's thread; `done` says it is known.
+    fn search_probe(&self, done: Ping);
+
     // ---- personalization, about
     fn night_kelvin(&self) -> u32;
     fn night_text(&self) -> String;
@@ -530,6 +546,33 @@ impl Os for Live {
     }
     fn menu_set(&self, clsid: &str, on: bool) -> bool {
         menu::set(clsid, on)
+    }
+
+    fn excl_text(&self) -> String {
+        winrust_common::search::exclude_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default()
+    }
+    fn excl_save(&self, text: &str) -> bool {
+        let Some(f) = winrust_common::search::exclude_file() else { return false };
+        // a file that is there but is not text we can read (UTF-16, say) is not overwritten with what was read of it
+        if f.exists() && std::fs::read_to_string(&f).is_err() {
+            return false;
+        }
+        f.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&f, text).is_ok()
+    }
+    fn excl_drives(&self) -> Vec<char> {
+        winrust_common::search::drive_letters()
+    }
+    fn excl_drive_label(&self, d: char) -> String {
+        sys::drive_label(d)
+    }
+    fn excl_pick_folder(&self, owner: isize) -> Option<String> {
+        sys::pick_folder(hw(owner))
+    }
+    fn search_old(&self) -> bool {
+        crate::excl::service_is_old()
+    }
+    fn search_probe(&self, done: Ping) {
+        crate::excl::probe(done);
     }
 
     fn night_kelvin(&self) -> u32 {
