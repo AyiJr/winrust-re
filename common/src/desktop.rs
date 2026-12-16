@@ -67,12 +67,19 @@ pub fn remembered() -> Vec<isize> {
     HIDDEN.lock().unwrap().clone()
 }
 
+/// A window belongs in the shell's lists (bar buttons, Alt+Tab, Win+D) with a title, or without one when it asks for a taskbar button:
+/// apps that draw their own title bar (GPUI) leave it empty, and dropping them looked like a crash (#566).
+pub fn listed(title: bool, ex: u32) -> bool {
+    title || ex & WS_EX_APPWINDOW != 0
+}
+
 unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
     unsafe {
         let mut cloaked = 0u32; // DWMWA_CLOAKED: UWP ghosts that are "visible" but not on screen
         DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as _, 4);
-        let tool = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0; // topbar, desktop, tray hosts
-        if IsWindowVisible(h) != 0 && IsIconic(h) == 0 && !tool && cloaked == 0 && GetWindow(h, GW_OWNER).is_null() && GetWindowTextLengthW(h) > 0 && !is_desktop(h) {
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let tool = ex & WS_EX_TOOLWINDOW != 0; // topbar, desktop, tray hosts
+        if IsWindowVisible(h) != 0 && IsIconic(h) == 0 && !tool && cloaked == 0 && GetWindow(h, GW_OWNER).is_null() && listed(GetWindowTextLengthW(h) > 0, ex) && !is_desktop(h) {
             (*(lp as *mut Vec<isize>)).push(h as isize);
         }
         1
@@ -92,7 +99,13 @@ fn is_desktop_class(c: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Plan, plan};
+    use super::{Plan, plan, listed};
+
+    #[test]
+    fn an_untitled_window_is_listed_only_when_it_asks_for_a_button() {
+        assert!(listed(true, 0) && listed(false, 0x0004_0000), "WS_EX_APPWINDOW without a title (#566)");
+        assert!(!listed(false, 0) && !listed(false, 0x80), "helpers, splashes, tool windows");
+    }
 
     #[test]
     fn a_press_with_windows_open_minimizes_exactly_those_and_forgets_the_old_list() {

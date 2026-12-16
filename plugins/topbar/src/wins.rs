@@ -53,10 +53,23 @@ pub(crate) unsafe fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// The window's title, or its program's name for a window that has none (#567).
 pub(crate) unsafe fn window_title(w: HWND) -> String {
     let mut b = [0u16; 256];
     let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
+    if n == 0 {
+        return appid::stem_title(&exe_of(w));
+    }
     String::from_utf16_lossy(&b[..n])
+}
+
+/// The switcher's order of `wins` (z-order, each with WS_EX_TOPMOST): the active window, the normal ones, then the always-on-top
+/// ones. EnumWindows lists the topmost band first, so an overlay (an FPS meter, a mini player) took Alt+Tab's first pick (#562).
+fn switcher_order<T: Copy + PartialEq>(wins: &[(T, bool)], active: T) -> Vec<T> {
+    let mut v: Vec<T> = wins.iter().filter(|w| w.0 == active).map(|w| w.0).collect();
+    v.extend(wins.iter().filter(|w| w.0 != active && !w.1).map(|w| w.0));
+    v.extend(wins.iter().filter(|w| w.0 != active && w.1).map(|w| w.0));
+    v
 }
 
 /// The icon a window's card shows: its program's own (48 px), or the window's for the hosts that stand for many apps.
@@ -506,6 +519,8 @@ unsafe fn sw_list() -> (Vec<HWND>, RECT, bool, bool) {
 unsafe fn sw_windows() -> (Vec<HWND>, RECT, bool) {
     let mut v: Vec<HWND> = Vec::new();
     EnumWindows(Some(collect), &mut v as *mut _ as LPARAM); // z-order: the active window first, then the one before it
+    let tiers: Vec<(HWND, bool)> = v.iter().map(|&w| (w, GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0)).collect();
+    v = switcher_order(&tiers, GetForegroundWindow());
     let mut mon = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
     let mut per = false;
     if i18n::style::alttab_per_monitor() && !v.is_empty() {
@@ -663,6 +678,13 @@ pub(crate) unsafe fn sw_back(bar: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_always_on_top_overlay_does_not_take_alt_tabs_first_pick() {
+        assert_eq!(switcher_order(&[(1, true), (2, false), (3, false)], 2), [2, 3, 1]);
+        assert_eq!(switcher_order(&[(1, true), (2, true), (3, false)], 1), [1, 3, 2], "the active window stays first, topmost or not");
+        assert_eq!(switcher_order(&[(1, false), (2, true), (3, false), (4, true), (5, false)], 3), [3, 1, 5, 2, 4], "each tier keeps its z-order");
+    }
 
     #[test]
     fn a_nudge_does_not_pick_an_alt_tab_card() {
