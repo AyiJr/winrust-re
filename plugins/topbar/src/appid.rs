@@ -109,6 +109,8 @@ pub(crate) struct Resolved {
     /// What the shell is asked for the icon: a shortcut, `shell:AppsFolder\<id>` or an exe.
     pub icon_from: String,
     pub via: Via,
+    /// `icon_from` is the icon the window names itself (RelaunchIconResource without a command): it wins over the exe's (#591).
+    pub named_icon: bool,
 }
 
 pub(crate) fn dir_of(p: &str) -> &str {
@@ -344,9 +346,18 @@ fn needs_args(w: &Window, known: &Known, ident: &dyn Fn(&str) -> Ident) -> bool 
 
 /// Which app a window stands for. `ident` reads an exe's product and company (empty = none).
 pub(crate) fn resolve(w: &Window, known: &Known, ident: &dyn Fn(&str) -> Ident) -> Resolved {
+    let r = resolve_app(w, known, ident);
+    // a window that names its icon but no command (two profiles of one app) still looks like itself (#591)
+    match w.relaunch.as_ref().filter(|x| r.via != Via::Relaunch && x.command.is_empty()).and_then(|x| icon_file(&x.icon)) {
+        Some(icon) => Resolved { icon_from: icon, named_icon: true, ..r },
+        None => r,
+    }
+}
+
+fn resolve_app(w: &Window, known: &Known, ident: &dyn Fn(&str) -> Ident) -> Resolved {
     let own = w.chain.first().cloned().unwrap_or_default();
     let aumid = w.aumid.to_lowercase();
-    let res = |name: String, launch: Launch, exe: &str, args: &str, icon_from: String, via| Resolved { name, launch, exe: exe.to_lowercase(), args: args.to_string(), aumid: aumid.clone(), icon_from, via };
+    let res = |name: String, launch: Launch, exe: &str, args: &str, icon_from: String, via| Resolved { name, launch, exe: exe.to_lowercase(), args: args.to_string(), aumid: aumid.clone(), icon_from, via, named_icon: false };
     let from_link = |l: &Link, via| res(l.name.clone(), Launch::Lnk(l.path.clone()), &l.target, &l.args, l.path.clone(), via);
 
     // 0. a game of Steam's library: the window's own exe is in the game's folder. The library names it, its windows are one app, and
@@ -456,14 +467,15 @@ unsafe fn load_text(s: &str) -> String {
     if windows_sys::Win32::UI::Shell::SHLoadIndirectString(wide(s).as_ptr(), b.as_mut_ptr(), b.len() as u32, null_mut()) >= 0 { wstr_of(&b) } else { String::new() }
 }
 
-/// The relaunch properties of a window (None when it sets no command).
+/// The relaunch properties of a window (None when it sets neither a command nor an icon; an empty command when only the icon).
 unsafe fn relaunch_of(h: HWND) -> Option<Relaunch> {
     use windows::Win32::{Foundation::HWND as WHWND, UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow};
     let ps = SHGetPropertyStoreForWindow::<windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore>(WHWND(h)).ok()?;
     let command = expand_env(&prop_text(&ps, 2)); // RelaunchCommand
-    // an app that sets no command (or one that is not a file here) leaves the question to the rules below
-    let (exe, _) = split_command(&command)?;
-    std::path::Path::new(&exe).is_file().then(|| Relaunch { command, icon: expand_env(&prop_text(&ps, 3)), name: load_text(&prop_text(&ps, 4)) })
+    let icon = expand_env(&prop_text(&ps, 3)); // RelaunchIconResource
+    // an app that sets no command (or one that is not a file here) leaves the question to the rules below, but keeps its icon (#591)
+    let ok = split_command(&command).is_some_and(|(exe, _)| std::path::Path::new(&exe).is_file());
+    (ok || icon_file(&icon).is_some()).then(|| Relaunch { command: if ok { command } else { String::new() }, icon, name: load_text(&prop_text(&ps, 4)) })
 }
 
 /// The package a process runs in, as an AppUserModelID ("" for a plain process).
@@ -862,6 +874,17 @@ mod tests {
         let r = resolve(&win(vec![p(exe, Some("--profile x --profile-directory=Work --auth=zzz"))]), &known(vec![]), &product);
         assert_eq!(r.launch, Launch::Exe { exe: exe.into(), args: "--profile-directory=Work".into() });
         assert_eq!(resolve(&win(vec![p(exe, Some("--profile x"))]), &known(vec![]), &product).args, "");
+    }
+
+    #[test]
+    fn a_window_that_names_only_its_icon_wears_it() {
+        let exe = r"c:\x\claude.exe";
+        let mut w = win(vec![p(exe, None)]);
+        w.relaunch = Some(Relaunch { icon: r"C:\X\work.ico,0".into(), ..Relaunch::default() });
+        let r = resolve(&w, &known(vec![]), &product);
+        assert_eq!((r.via, r.exe.as_str(), r.icon_from.as_str(), r.named_icon), (Via::Own, exe, r"c:\x\work.ico", true), "the app stays itself, its look is the window's (#591)");
+        w.relaunch = Some(Relaunch { icon: r"c:\x\work.dll,3".into(), ..Relaunch::default() });
+        assert!(!resolve(&w, &known(vec![]), &product).named_icon, "an icon of another index is not asked for");
     }
 
     #[test]

@@ -175,7 +175,7 @@ pub(crate) unsafe fn win_icon(w: HWND, aumid: &str) -> HICON {
     let exe = exe_of(w);
     // a window of a helper (steamwebhelper.exe) wears its app's icon: the shortcut's, the ancestor's, the one it relaunches by
     let app = appid::of(w, aumid);
-    if matches!(app.via, appid::Via::Shortcut | appid::Via::Ancestor | appid::Via::Relaunch) && !app.icon_from.is_empty() {
+    if (app.named_icon || matches!(app.via, appid::Via::Shortcut | appid::Via::Ancestor | appid::Via::Relaunch)) && !app.icon_from.is_empty() {
         let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(app.icon_from.clone()).or_insert_with(|| item_icon(&app.icon_from, bar_icon_px())));
         if !ic.is_null() {
             return ic;
