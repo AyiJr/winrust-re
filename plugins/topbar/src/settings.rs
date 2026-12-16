@@ -21,6 +21,16 @@ pub(crate) unsafe fn settings_toggle() {
     });
 }
 
+/// The island's menu asked for its settings: the panel opens on "Widgets and tray", where the island's group is.
+pub(crate) unsafe fn island_settings() {
+    if ui::panel::is_open(ui::panel::Id::Bar) {
+        ui::panel::close();
+    }
+    let Some(a) = anchor(if i18n::style::SHOW_GEAR.get() { GEAR } else { 0 }) else { return };
+    thread::spawn(auto_update_read);
+    ui::panel::open(Box::new(SettingsPanel::new(info(), i18n::style::themes(), Page::Widgets)), a);
+}
+
 /// What the panel needs to know about the program around it.
 fn info() -> Info {
     Info { version: version(), auto: auto_update, act, system, wallpaper }

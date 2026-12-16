@@ -149,6 +149,18 @@ fn mon(c: &mut Canvas<'_>, it: &Item, seg: &MonSeg, v: &View, m: &Motion, now: u
         let line = if vert { Rect::new(r.x + r.w * 0.22, r.y - 3.0, r.w * 0.56, 1.0) } else { Rect::new(r.x - 3.0, r.y + r.h * 0.22, 1.0, r.h * 0.56) };
         c.fill(line, 0.0, Rgba::white(0.1));
     }
+    if let Some((dn, up)) = &seg.net {
+        // `.nsp`: two lines of 12.5, the arrows 600 in their colours (down #5bc8af, up #62a0ea), the speeds 500 tabular
+        let (arrow, digits) = (Font::new(10.5, 600), Font::new(10.5, 500).tabular());
+        let (x, top) = if vert { (r.cx() - NET_TEXT / 2.0 + 6.0, r.y + 7.0) } else { (r.x + d.gap, r.cy() - 12.5) };
+        for (i, (sign, val, col)) in [("↓", dn, 0x5bc8af), ("↑", up, 0x62a0ea)].into_iter().enumerate() {
+            let line = Rect::new(x, top + 12.5 * i as f32, NET_TEXT, 12.5);
+            c.text(sign, line, arrow, Rgba::hex(col), Align::Start);
+            let sw = c.measure(sign, arrow);
+            c.text(val, Rect::new(line.x + sw + 3.0, line.y, NET_TEXT, 12.5), digits, pal.text, Align::Start);
+        }
+        return;
+    }
     let ink = if hot { HOT } else { pal.accent.accent_text() };
     let pulse = if hot { breathe(now, 1600, 0.35) } else { 1.0 };
     let graph = v.mon_graph && !vert;
@@ -469,7 +481,9 @@ fn app(c: &mut Canvas<'_>, it: &Item, a: &AppView, m: &Motion, now: u64, pal: &P
     if bg > 0.0 {
         c.fill(r, 10.0, Rgba::white(bg));
     }
-    if a.flash {
+    // asking for attention: the accent over the whole button, or (the default) a red dot on the icon, drawn with the badges
+    let dot = a.flash && style::ATTENTION_DOT.get();
+    if a.flash && !dot {
         c.fill(r, 10.0, pal.accent.alpha(0.4));
     }
     // the hover plate grows out of the middle
@@ -502,25 +516,58 @@ fn app(c: &mut Canvas<'_>, it: &Item, a: &AppView, m: &Motion, now: u64, pal: &P
             c.hicon(a.icon, box_, 1.0);
         }
     });
+    badges(c, r, box_, a, dot, pal);
     indicators(c, r, a, vert, left);
 }
 
-/// Window indicators: up to three pills, the first one a dash when the app has the focus.
+/// The red of the badges (`#e5484d`).
+const BADGE_RED: Rgba = Rgba::hex(0xe5484d);
+
+/// What sits on the icon, one at a time: the app's own overlay at the lower right (3/5 of the icon), else Discord's unread count
+/// as a red pill at the upper right (15 high, white 10 px bold, "99+" past 99), else the red attention dot (10 px). The pill and
+/// the dot wear a 2 px ring of the bar's colour, so they stand apart from the icon. `icon` is the icon's box in the button `r`.
+fn badges(c: &mut Canvas<'_>, r: Rect, icon: Rect, a: &AppView, dot: bool, pal: &Palette) {
+    let ring = pal.bg.alpha(1.0);
+    if !a.overlay.is_invalid() {
+        let d = (icon.w * 0.6).round();
+        c.hicon(a.overlay, Rect::new(icon.x + icon.w - d + 2.0, icon.y + icon.h - d + 2.0, d, d), 1.0);
+    } else if a.count > 0 && style::DISCORD_COUNT.get() {
+        let label = if a.count > 99 { "99+".to_string() } else { a.count.to_string() };
+        let font = Font::new(10.0, 700);
+        let w = (c.measure(&label, font).ceil() + 8.0).max(15.0);
+        let right = (icon.x + icon.w + 5.0).min(r.x + r.w - 1.0);
+        let p = Rect::new(right - w, (icon.y - 3.0).max(r.y + 1.0), w, 15.0);
+        c.fill(p.inset(-2.0), 9.5, ring);
+        c.fill(p, 7.5, BADGE_RED);
+        c.text(&label, p, font, Rgba::pure_white(1.0), Align::Center);
+    } else if dot {
+        let right = (icon.x + icon.w + 2.0).min(r.x + r.w - 4.0);
+        let p = Rect::new(right - 10.0, (icon.y - 1.0).max(r.y + 3.0), 10.0, 10.0);
+        c.fill(p.inset(-2.0), 7.0, ring);
+        c.fill(p, 5.0, BADGE_RED);
+    }
+}
+
+/// Window indicators in the style the settings ask for: up to three pills, the first one a dash when the app has the focus;
+/// round dots only; or none. In the app's colour, or the one chosen for it in its jump list.
 fn indicators(c: &mut Canvas<'_>, r: Rect, a: &AppView, vert: bool, left: bool) {
     let n = a.wins.min(3);
-    if n == 0 {
+    let mark = style::mark();
+    if n == 0 || mark == style::Mark::None {
         return;
     }
     let (rad, gap) = (1.75, 2.5);
-    let ws: Vec<f32> = (0..n).map(|i| if i == 0 && a.active { 8.0 } else { rad * 2.0 }).collect();
+    let dash = mark == style::Mark::Pill && a.active;
+    let ws: Vec<f32> = (0..n).map(|i| if i == 0 && dash { 8.0 } else { rad * 2.0 }).collect();
     let total = ws.iter().sum::<f32>() + gap * (n - 1) as f32;
     let mut pos = -total / 2.0;
     // on paper the indicator is the app's colour darkened (`color-mix(in oklab, c 62%, #3a3f4c)`), so it still reads
+    let own = a.mark.unwrap_or(a.color);
     let base = if winrust_common::style::light() {
-        let [r, g, b] = winrust_common::style::mix_oklab([a.color.r, a.color.g, a.color.b], [58.0 / 255.0, 63.0 / 255.0, 76.0 / 255.0], 0.38);
-        Rgba::new(r, g, b, a.color.a)
+        let [r, g, b] = winrust_common::style::mix_oklab([own.r, own.g, own.b], [58.0 / 255.0, 63.0 / 255.0, 76.0 / 255.0], 0.38);
+        Rgba::new(r, g, b, own.a)
     } else {
-        a.color
+        own
     };
     for (i, w) in ws.iter().enumerate() {
         let col = base.fade(if i == 0 { 1.0 } else { 0.35 });

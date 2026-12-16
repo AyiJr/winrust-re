@@ -27,6 +27,13 @@ const GAP: f32 = 8.0;
 const NOTCH: f32 = 4.0;
 /// The line's margins that still catch the mouse: 6 px are hard to hit.
 const LINE_PAD: f32 = 12.0;
+/// The line beside a maximized window: its distance from the edge, and the margin under it that catches the mouse.
+const MAX_LINE_TOP: f32 = 3.0;
+const MAX_LINE_UNDER: f32 = 4.0;
+/// How long the pointer rests on it before it opens (on the line beside a maximized window, a little longer), ms; moving more
+/// than 3 px starts the wait again.
+pub const DWELL_MS: u32 = 360;
+pub const DWELL_LINE_MS: u32 = 420;
 
 /// How long the pointer is away before the island closes, and how long a new track keeps it open, ms.
 pub const LEAVE_MS: u32 = 220;
@@ -147,6 +154,10 @@ pub struct Facts {
     pub motion: Anim,
     /// The bar's opacity, percent.
     pub opacity: u8,
+    /// "Stay open while music plays": a playing track keeps it open as a click would.
+    pub keep: bool,
+    /// A window is maximized on its monitor and the settings say "Line" for that: it rests as the line, 3 px from the top.
+    pub max_line: bool,
 }
 
 /// A cover: a square of `side` premultiplied BGRA pixels.
@@ -175,7 +186,7 @@ pub struct Track {
 }
 
 impl Track {
-    fn at(&self, now: u64) -> Option<(i64, i64)> {
+    pub(crate) fn at(&self, now: u64) -> Option<(i64, i64)> {
         let p = self.place?;
         let ran = if self.playing { now.saturating_sub(p.stamp) as i64 } else { 0 };
         Some(((p.at + ran).clamp(0, p.len), p.len))
@@ -324,7 +335,22 @@ impl Island {
     }
 
     pub fn size(&self) -> Size {
-        size_of(self.want, self.facts.thin, self.music)
+        let w = self.want;
+        if w.hover || w.pin || w.peek {
+            Size::Open
+        } else if self.facts.max_line {
+            Size::Line
+        } else if self.facts.keep && self.playing() && !w.folded {
+            Size::Open
+        } else {
+            size_of(w, self.facts.thin, self.music)
+        }
+    }
+
+    /// [orm] as it stands now: the line beside a maximized window sits higher (3 px from the edge, the notch's too).
+    fn form_of(&self, size: Size) -> Form {
+        let f = form(size, self.music, self.facts.notch);
+        if size == Size::Line && self.facts.max_line { Form { top: MAX_LINE_TOP, h: f.h - f.pt, pt: 0.0, ..f } } else { f }
     }
 
     pub fn facts(&self) -> &Facts {
@@ -337,12 +363,18 @@ impl Island {
 
     /// What catches the mouse now, in the painted window (the size it is on its way to).
     pub fn hit_box(&self) -> Rect {
-        hit_box(self.size(), self.music, self.facts.notch)
+        let size = self.size();
+        if size == Size::Line && self.facts.max_line {
+            // little under it: the window's own tabs and title start just below
+            let f = self.form_of(size);
+            return Rect::new(WIN.0 / 2.0 - f.w / 2.0 - LINE_PAD, f.top, f.w + 2.0 * LINE_PAD, f.h + MAX_LINE_UNDER);
+        }
+        hit_box(size, self.music, self.facts.notch)
     }
 
     /// The corner radius of [`Island::hit_box`]; the notch's upper corners are square.
     pub fn hit_radius(&self) -> f32 {
-        form(self.size(), self.music, self.facts.notch).r
+        self.form_of(self.size()).r
     }
 
     fn full(&self) -> bool {
@@ -419,7 +451,7 @@ impl Island {
     fn aim(&mut self, now: u64) {
         let mut changed = false;
         let (size, m) = (self.size(), self.facts.motion);
-        let f = form(size, self.music, self.facts.notch);
+        let f = self.form_of(size);
         let t = |dur: u32, delay: u32| anim::timing(m, dur, delay);
         let (dur, _) = t(if size == Size::Open { 520 } else { 400 }, 0);
         let tint = f32::from(size == Size::Line && self.playing());

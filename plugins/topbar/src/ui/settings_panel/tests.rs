@@ -100,13 +100,19 @@ fn every_setting_of_the_old_pages_is_on_a_page() {
     // and the page still fits a 900 px screen over its 54 px bar and the 12 px between them (16 more: the notes under the two
     // switches that a dock or a vertical bar greys out)
     assert!(h <= 900.0 - 54.0 - 12.0 + 16.0, "{h}");
-    assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).chain([APP_ICON]).collect::<Vec<_>>()); // the buttons, then the app icons' size
-    assert_eq!(on(Page::Widgets)[..5], [ISLAND, ISLAND_SHAPE, ISLAND_FOLD, BEHAVIOR + 8, BEHAVIOR + 9]); // the island; processor, memory; then the graph and the other monitors' tray
-    assert_eq!((on(Page::Widgets).len(), on(Page::Widgets)[6]), (7, BEHAVIOR + 11));
-    assert_eq!(on(Page::Windows), [BEHAVIOR + 4, TILE, BEHAVIOR + 3, BEHAVIOR + 5, BEHAVIOR + 6, BEHAVIOR + 18, BEHAVIOR + 19, ANIM]); // + 18: never combine, + 19: End process
+    assert_eq!(on(Page::Buttons), (BEHAVIOR + 12..BEHAVIOR + 18).chain([APP_ICON, FIT]).collect::<Vec<_>>()); // the buttons, then the app icons' size and the bar's length
+    assert_eq!(on(Page::Widgets)[..8], [ISLAND, ISLAND_SHAPE, ISLAND_FOLD, ISLAND_MAX, ISLAND_KEEP, BEHAVIOR + 8, BEHAVIOR + 9, NET]); // the island; processor, memory, network; then the graph and the other monitors' tray
+    assert_eq!((on(Page::Widgets).len(), on(Page::Widgets)[9]), (10, BEHAVIOR + 11));
+    assert_eq!(on(Page::Windows), [BEHAVIOR + 4, TILE, BEHAVIOR + 3, BEHAVIOR + 5, MARK, DISCORD, ATT_DOT, BEHAVIOR + 6, BEHAVIOR + 18, BEHAVIOR + 19, ANIM]); // + 18: never combine, + 19: End process
     assert_eq!(on(Page::Keys), [ALT_SPACE, 0, 0, 0, CAPTURE_KEYS, BEHAVIOR + 7]); // Ctrl+Shift+Esc and Win+V are the installer's, Win+. the bar's own; the capture keys can be let go (#611)
     assert_eq!(on(Page::System), [0; 4]);
     assert_eq!(on(Page::Help), [OPEN_LOG, RESTART, GO_RESET]);
+    // every page with the rows of v0.8.4 still fits a 900 px screen
+    for page in [Page::Layout, Page::Widgets, Page::Windows, Page::Buttons] {
+        let mut p = panel(page, 0);
+        let h = p.size(&mut g).1;
+        assert!(h <= 900.0 - 54.0 - 12.0 + 16.0, "{page:?} {h}");
+    }
 }
 
 #[test]

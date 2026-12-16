@@ -104,7 +104,7 @@ fn apps_of(icon: &dyn Fn(&str) -> windows::Win32::UI::WindowsAndMessaging::HICON
     (0..8)
         .map(|i| {
             let (_, color, wins, exe) = APPS[i % APPS.len()];
-            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color) }
+            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color), mark: None, overlay: wicon(std::ptr::null_mut()), count: 0 }
         })
         .collect()
 }
@@ -115,6 +115,7 @@ fn view(style: Style, side: Side, apps: Vec<barui::AppView>) -> View {
         side,
         size: 1,
         align_left: false,
+        fit: false,
         start_left: false,
         buttons: [true; 6],
         icon: 0,
@@ -369,7 +370,7 @@ unsafe fn panels(st: &Stage) {
     pump(150);
     let preview = || -> Box<dyn ui::panel::Content> {
         use ui::preview::{Card, PreviewPanel};
-        let cards = vec![Card { hwnd: src as isize, title: "Source window".into(), src: (300, 180), minimized: false, current: true }];
+        let cards = vec![Card { hwnd: src as isize, title: "Source window".into(), src: (300, 180), minimized: false, current: true, media: None }];
         Box::new(PreviewPanel::new(cards, render::demo_icon(&icon, 0), ui::gfx::Rgba::hex(0x3cc4f2), false, |_| {}))
     };
     panel_scene(st, "preview", Anchor { button: (500, H - 48, 548, H - 6), ..anchor }, &preview, Some(src as isize), &[]);

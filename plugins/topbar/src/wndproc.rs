@@ -60,6 +60,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         POW_R | POW_S if left => power_click(h),
         GEAR => settings_toggle(),
         MON_CPU | MON_RAM if left => load::open_perf(),
+        MON_NET if left => load::open_net(),
         // a lighter bar's own arrow and the icons chosen for the other monitors
         TAPP2 if left => tray2_toggle(),
         TAPP2..=-1900 if h > TAPP2 && !mid => tray2_click((h - TAPP2 - 1) as usize, left),
@@ -285,7 +286,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TIMER if wp == 2 => {
             KillTimer(hwnd, 2);
             let h = bars::of(hwnd).map_or(NONE, |b| b.hot.get());
-            if matches!(h, MON_CPU | MON_RAM) {
+            if matches!(h, MON_CPU | MON_RAM | MON_NET) {
                 // a segment of the load capsule shows its card
                 if !popup_open() && !preview_for(h) {
                     load::card_open(h);
@@ -445,7 +446,7 @@ unsafe fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 hide_tip(hwnd);
                 if h != NONE {
                     let has_wins = h >= 1 && btn_at(h).is_some_and(|b| !b.1.is_empty());
-                    let seg = matches!(h, MON_CPU | MON_RAM);
+                    let seg = matches!(h, MON_CPU | MON_RAM | MON_NET);
                     if seg {
                         load::hovered();
                     }

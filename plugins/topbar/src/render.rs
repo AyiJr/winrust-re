@@ -190,9 +190,25 @@ pub(crate) unsafe fn render(args: &[String]) {
     let mut nocombine = false; // `nocombine`: every window has a button of its own
     let mut ime = 0u8; // `ime=native|alpha`: the language button of a Chinese layout whose input method is in that mode
     let mut icon_px = 0u8; // `icon=<16|20|24|28|32>`: the "App icons" row's size
+    // the app buttons' marks and badges (v0.8.4): `mark=pill|dot|none`, `markc=<app>` (that app's mark in pink), `discord=<n>`
+    // (the Discord button's unread count), `attn=<app>` (that app asks for attention), `nodot` (the old lit button for it), `net`
+    // (the network's segment, `netoff` with no connection)
+    let (mut markc, mut discord, mut attn) = (None::<usize>, 0u32, None::<usize>);
+    if args.iter().any(|a| a.starts_with("mark=") || a == "nodot" || a == "net" || a == "netoff") {
+        // these are settings: the scratch folder's, never the machine's
+        // SAFETY: single-threaded here, before any other thread exists that could read the environment.
+        unsafe { std::env::set_var("ProgramData", std::env::temp_dir().join("topbar-render")) };
+        i18n::style::ATTENTION_DOT.set(!args.iter().any(|a| a == "nodot"));
+        i18n::style::NET_WIDGET.set(args.iter().any(|a| a == "net" || a == "netoff"));
+        i18n::style::set_mark(args.iter().find_map(|a| a.strip_prefix("mark=")).map_or(i18n::style::Mark::Pill, i18n::style::Mark::parse));
+    }
     let Some(file) = args.first() else { return };
     for a in &args[1..] {
         match a.split_once('=') {
+            Some(("mark", _)) => {}
+            Some(("markc", v)) => markc = v.parse().ok(),
+            Some(("discord", v)) => discord = v.parse().unwrap_or(0),
+            Some(("attn", v)) => attn = v.parse().ok(),
             Some(("icon", v)) => icon_px = v.parse().unwrap_or(0),
             Some(("desk", v)) => desk = v.parse::<usize>().ok().and_then(|n| n.checked_sub(1)),
             Some(("hover", v)) => hover = key_of(v),
@@ -240,6 +256,7 @@ pub(crate) unsafe fn render(args: &[String]) {
                 "0" | "1" | "2" => size = a.parse().unwrap_or(1),
                 "bottom" | "left" | "right" => side = Side::parse(a),
                 "light" | "dark" => {} // the mode: set once in main
+                "nodot" | "net" | "netoff" => {} // read above
                 s => style = Style::parse(s),
             },
         }
@@ -262,7 +279,17 @@ pub(crate) unsafe fn render(args: &[String]) {
         .map(|b| {
             let i = b.pin.unwrap_or(0);
             let (_, color, _, exe) = APPS[i % APPS.len()];
-            barui::AppView { icon: icon(exe), wins: b.wins.len(), active: b.wins.contains(&win(1, 0)), flash: false, color: ui::gfx::Rgba::hex(color) }
+            let active = b.wins.contains(&win(1, 0));
+            barui::AppView {
+                icon: icon(exe),
+                wins: b.wins.len(),
+                active,
+                flash: attn == Some(i) && !active,
+                color: ui::gfx::Rgba::hex(color),
+                mark: (markc == Some(i)).then(|| ui::gfx::Rgba::hex(0xf472b6)),
+                overlay: wicon(std::ptr::null_mut()),
+                count: if APPS[i % APPS.len()].0 == "Discord" { discord } else { 0 },
+            }
         })
         .collect();
     let tray_icons: Vec<_> = (0..tray).map(|_| icon(r"C:\Windows\System32\notepad.exe")).collect();
@@ -270,6 +297,7 @@ pub(crate) unsafe fn render(args: &[String]) {
     if cpu.is_some() || ram.is_some() {
         load::demo(cpu.unwrap_or(14), ram.unwrap_or(48));
     }
+    load::demo_net(!args.iter().any(|a| a == "netoff"));
     let screen = if second { (1920.0, 1080.0) } else { (1440.0, 900.0) };
     let (sw, sh) = ((screen.0 * scale).round() as i32, (screen.1 * scale).round() as i32);
     let mut view = barui::View {
@@ -277,6 +305,7 @@ pub(crate) unsafe fn render(args: &[String]) {
         side,
         size,
         align_left: args.iter().any(|a| a == "alignl"),
+        fit: args.iter().any(|a| a == "fit"),
         start_left: args.iter().any(|a| a == "startl"),
         buttons: [true; 6],
         icon: icon_px,
@@ -286,7 +315,7 @@ pub(crate) unsafe fn render(args: &[String]) {
         apps,
         blink: (0..tray2_icons.len()).map(|i| blink == Some(i)).collect(),
         tray: if second && !same { tray2_icons } else { tray_icons },
-        mon: if second { Vec::new() } else { load::segs(cpu.is_some(), ram.is_some()) },
+        mon: if second { Vec::new() } else { load::segs(cpu.is_some(), ram.is_some(), i18n::style::NET_WIDGET.get()) },
         mon_graph: graph,
         tray2: tray2.is_some(),
         chevron: true,
@@ -557,13 +586,14 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
     let apps: Vec<barui::AppView> = (0..8)
         .map(|i| {
             let (_, color, wins, exe) = APPS[i % APPS.len()];
-            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color) }
+            barui::AppView { icon: icon(exe), wins, active: i == 1, flash: false, color: ui::gfx::Rgba::hex(color), mark: None, overlay: wicon(std::ptr::null_mut()), count: 0 }
         })
         .collect();
     // the load capsule's card: the mockup's made-up minute, under high load with `state=hot`
-    let load_key = if kind == "ram" { MON_RAM } else { MON_CPU };
+    let load_key = match kind { "ram" => MON_RAM, "net" => MON_NET, _ => MON_CPU };
     if what == "load" {
         if fm_state == "hot" { load::demo(92, 88) } else { load::demo(23, 48) }
+        load::demo_net(fm_state != "off");
     }
     // a lighter bar's menu of tray icons: the mockup's eight programs in one of its states
     if what == "tray2" {
@@ -576,6 +606,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         side,
         size: if what == "load" { bar_size } else { 1 },
         align_left: false,
+        fit: false,
         start_left: false,
         buttons: [true; 6],
         icon: 0,
@@ -584,7 +615,7 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
         op: 0.85,
         apps,
         tray: tray2_shown,
-        mon: if what == "load" { load::segs(true, true) } else { Vec::new() },
+        mon: if what == "load" { load::segs(true, true, load_key == MON_NET) } else { Vec::new() },
         mon_graph: args.iter().any(|a| a == "graph"),
         tray2: what == "tray2",
         chevron: true,
@@ -868,14 +899,14 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
             Box::new(panel)
         } else if what == "load" {
             let gap = barui::mon_tip_gap(&barui::shape(style, side, bar_size), bar_size);
-            Box::new(ui::load_card::LoadCard::new(load_key == MON_CPU, load::card, side, gap, || {}))
+            Box::new(ui::load_card::LoadCard::new(load_key == MON_CPU, if load_key == MON_NET { load::net_card } else { load::card }, side, gap, || {}))
         } else if what == "tray2" {
             let room = if side == Side::Bottom { p.rest.1 as f32 / scale } else { screen_h } - 24.0;
             Box::new(ui::tray_pick::TrayPick::new(demo_pick_rows, |_| {}, || {}, room))
         } else if what == "jumplist" {
             demo_jump(side, n_wins, recent, !args.iter().any(|a| a == "nokill"), &icon, at)
         } else if what == "preview" {
-            demo_preview(n_wins, &icon, at)
+            demo_preview(n_wins, &icon, at, match fm_state { "playing" => Some(true), "paused" => Some(false), _ => None })
         } else if what == "taskview" && args.iter().any(|a| a == "own") {
             // the bar's own demo desktops; `drag=<card>,<tile>`: a window card carried onto a desktop's tile
             let drag = args.iter().find_map(|a| a.strip_prefix("drag=")).and_then(|v| v.split_once(',')).and_then(|(c, t)| Some((c.parse().ok()?, t.parse().ok()?)));

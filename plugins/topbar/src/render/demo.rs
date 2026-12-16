@@ -337,14 +337,21 @@ pub(crate) fn demo_jump(side: Side, n_wins: usize, recent: bool, kill: bool, ico
         acts,
         close: running.then(|| if n_wins > 1 { "Close all windows".to_string() } else { "Close window".to_string() }),
         kill: (running && kill).then(|| "End process".to_string()),
+        mark: running.then(|| ui::jump::MarkColor { chosen: Some(0xf472b6), icon: ui::gfx::Rgba::hex(APPS[(at.max(1) as usize - 1) % 8].1) }),
     };
     Box::new(JumpPanel::new(d, side, |_| {}))
 }
 
-pub(super) fn demo_preview(n_wins: usize, icon: &dyn Fn(&str) -> Hi, at: i32) -> Box<dyn ui::panel::Content> {
-    use ui::preview::{Card, PreviewPanel};
+/// `media`: the player's strip on the second window (`state=playing` or `paused`).
+pub(super) fn demo_preview(n_wins: usize, icon: &dyn Fn(&str) -> Hi, at: i32, media: Option<bool>) -> Box<dyn ui::panel::Content> {
+    use ui::preview::{Card, CardMedia, PreviewPanel};
     let titles = ["Lemxy/WinRust \u{b7} GitHub", "heydamir/unslop \u{b7} GitHub", "New Tab"];
-    let cards: Vec<Card> = (0..n_wins.min(3)).map(|i| Card { hwnd: i as isize + 1, title: titles[i].into(), src: (1280, 720 + 80 * i as i32), minimized: false, current: i == 0 }).collect();
+    let cards: Vec<Card> = (0..n_wins.min(3)).map(|i| Card { hwnd: i as isize + 1, title: titles[i].into(), src: (1280, 720 + 80 * i as i32), minimized: false, current: i == 0, media: None }).collect();
+    let mut cards = cards;
+    if let Some(playing) = media {
+        let i = 1.min(cards.len().saturating_sub(1));
+        cards[i].media = Some(CardMedia { title: "Blinding Lights".into(), artist: "The Weeknd".into(), playing, progress: 0.38 });
+    }
     let color = APPS[(at.max(1) as usize - 1) % 8].1;
     Box::new(PreviewPanel::new(cards, demo_icon(icon, 0), ui::gfx::Rgba::hex(color), false, |_| {}))
 }

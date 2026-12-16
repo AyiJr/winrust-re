@@ -169,6 +169,7 @@ pub(crate) fn refresh_buttons() {
     });
     let split = i18n::style::NEVER_COMBINE.get();
     BTNS.set(SEEN.with_borrow_mut(|seen| btns_of(btns, split, seen, |w| unsafe { win_meta(w).1 })));
+    unsafe { badges::refresh() };
     unsafe { bars::rebuild_buttons() };
 }
 
@@ -268,6 +269,7 @@ pub(crate) fn refresh_windows() {
 /// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.
 pub(crate) fn refresh_status() {
     apps::prune_icons();
+    unsafe { badges::refresh() };
     let n = TICK.get();
     TICK.set(n + 1);
     unsafe {

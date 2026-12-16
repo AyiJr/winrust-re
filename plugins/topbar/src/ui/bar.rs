@@ -43,6 +43,8 @@ pub mod keys {
     /// The two segments of the load capsule: the processor's and the memory's.
     pub const MON_CPU: i32 = -20;
     pub const MON_RAM: i32 = -21;
+    /// The network's segment after them: the download and upload speed.
+    pub const MON_NET: i32 = -22;
     /// A lighter bar's own arrow and the tray icons chosen for it: `TAPP2 + slot`, like `TAPP`.
     pub const TAPP2: i32 = -2000;
 }
@@ -113,6 +115,12 @@ pub struct AppView {
     pub flash: bool,
     /// Colour of the window indicators.
     pub color: Rgba,
+    /// The colour chosen for this app's mark in its jump list, over `color`.
+    pub mark: Option<Rgba>,
+    /// The icon the app laid over its own (ITaskbarList3::SetOverlayIcon), drawn at the icon's lower right; null: none.
+    pub overlay: HICON,
+    /// Discord's unread count, a red badge at the upper right (0: none; over 99 reads "99+").
+    pub count: u32,
 }
 
 /// One segment of the load capsule (`.mon`): the processor's or the memory's.
@@ -124,6 +132,8 @@ pub struct MonSeg {
     pub pct: i32,
     /// The last minute as twelve bars, oldest first, each 0..1 of the graph's height.
     pub bars: [f32; 12],
+    /// The network's segment: the download and upload speed as text ("1.2M", "34K"; "—" without a connection).
+    pub net: Option<(String, String)>,
 }
 
 /// The sizes of the load capsule for a bar size (the mockup's `.monwrap`, `.mz0`, `.mz2`): the capsule's height, the ring, the
@@ -161,12 +171,27 @@ impl MonDim {
         3.0 * self.gap + 1.0 + if graph { self.graph.0 } else { self.ring } + self.text
     }
 
+    /// The network's segment along a horizontal bar: the same padding around its two lines, 50 wide (`.nsp`).
+    #[must_use]
+    pub fn net_w(&self) -> f32 {
+        2.0 * self.gap + 1.0 + NET_TEXT
+    }
+
+    /// The network's segment along a vertical bar: its two lines of 12.5 between the same paddings.
+    #[must_use]
+    pub fn net_h(&self) -> f32 {
+        7.0 + 25.0 + 6.0
+    }
+
     /// A segment along a vertical bar: `padding: 7px 0 6px`, the ring, 3 px, the text column.
     #[must_use]
     pub fn seg_h(&self) -> f32 {
         7.0 + self.ring + 3.0 + self.text_h() + 6.0
     }
 }
+
+/// The width of the network's two lines (`.nsp`: 50 px of 10.5 px monospace digits).
+pub const NET_TEXT: f32 = 50.0;
 
 /// From 85 % a segment is under high load: it turns amber.
 pub const MON_HOT: i32 = 85;
@@ -208,6 +233,8 @@ pub struct View {
     pub side: Side,
     pub size: u8,
     pub align_left: bool,
+    /// A classic or floating bottom bar as long as its contents (never under 240), in the middle (`fit-content.txt`).
+    pub fit: bool,
     /// Start stands at the far end of the bar, before the gear, instead of among the app buttons (#181).
     pub start_left: bool,
     /// Visibility of gear, search, Task view, input language, restart and shutdown.
@@ -336,6 +363,8 @@ pub struct Layout {
     pub lines: Vec<Line>,
     /// Window-local rectangle of the bar itself.
     pub bar: Rect,
+    /// How long the bar would be with its groups side by side and the usual room between them.
+    pub natural: f32,
     /// Centres of the three icons inside the quick settings button (Wi-Fi, volume, battery), with their keys.
     pub qs: Vec<(i32, f32, f32)>,
 }
@@ -444,7 +473,12 @@ fn groups(g: &mut Gfx, v: &View, sh: &Shape, app_main: Option<f32>, clock_extra:
         // `.monwrap`: 2 px of padding around the segments, 5 px between them (the group's own gap is part of both)
         let (d, gap) = (mon_dim(v.size), if dock { 0.0 } else { 2.0 });
         for (i, seg) in v.mon.iter().enumerate() {
-            let mut cell = if vert { Cell::btn(Kind::Mon, seg.key, i, d.seg_h(), bw - 4.0) } else { Cell::btn(Kind::Mon, seg.key, i, d.seg_w(v.mon_graph), d.h - 4.0) };
+            let mut cell = match (vert, seg.net.is_some()) {
+                (true, false) => Cell::btn(Kind::Mon, seg.key, i, d.seg_h(), bw - 4.0),
+                (true, true) => Cell::btn(Kind::Mon, seg.key, i, d.net_h(), bw - 4.0),
+                (false, false) => Cell::btn(Kind::Mon, seg.key, i, d.seg_w(v.mon_graph), d.h - 4.0),
+                (false, true) => Cell::btn(Kind::Mon, seg.key, i, d.net_w(), d.h - 4.0),
+            };
             cell.mb = if i == 0 { 2.0 } else { 5.0 - gap };
             cell.ma = if i + 1 == v.mon.len() { 2.0 } else { 0.0 };
             right.push(cell);
@@ -604,8 +638,13 @@ pub fn layout(g: &mut Gfx, v: &View, sh: &Shape, thick: f32, bar_len: Option<f32
         }
     }
     lay.bar = if vert { Rect::new(0.0, 0.0, thick, len) } else { Rect::new(0.0, 0.0, len, thick) };
+    lay.natural = 2.0 * pad + l1 + l2 + l3 + 2.0 * FIT_GAP;
     lay
 }
+
+/// The room between the groups of a bar that fits its contents, and how short it may get.
+const FIT_GAP: f32 = 12.0;
+pub const FIT_MIN: f32 = 240.0;
 
 impl Layout {
     /// The element under a window-local point; the quick settings button answers with the icon under the point.
@@ -949,10 +988,17 @@ impl Bar {
         let inset_px = px(inset);
         let inset_t = px(sh.inset);
         let along = if sh.vert { shh } else { sw };
-        let bar_len = (!sh.dock).then(|| (along - 2 * inset_t) as f32 / s);
+        let mut bar_len = (!sh.dock).then(|| (along - 2 * inset_t) as f32 / s);
         let thick_dip = thick_px as f32 / s;
         let mut lay = layout(&mut self.gfx, v, &sh, thick_dip, bar_len, clock_extra);
-        let len_px = px(if sh.dock { lay.bar.w.max(lay.bar.h) } else { (along - 2 * inset_t) as f32 / s });
+        // as long as its contents: laid out again at that length, which the middle of the screen then takes
+        let fit = v.fit && !sh.dock && !sh.vert;
+        if let Some(full) = bar_len.filter(|_| fit) {
+            let len = lay.natural.max(FIT_MIN).min(full).round();
+            bar_len = Some(len);
+            lay = layout(&mut self.gfx, v, &sh, thick_dip, bar_len, clock_extra);
+        }
+        let len_px = px(if sh.dock { lay.bar.w.max(lay.bar.h) } else { bar_len.unwrap_or(0.0) });
         // slide: the entry (14 px up from below), the hide (its own length and 14 px more)
         let rise = px((1.0 - appear) * 14.0);
         let slide = (hide * (thick + sh.inset + 14.0) * s).round() as i32;
@@ -963,8 +1009,8 @@ impl Bar {
             let x = if sh.left { inset_px } else { sw - inset_px - thick_px };
             (x, y, thick_px, h)
         } else {
-            let x = if sh.dock { (sw - len_px) / 2 } else { inset_t };
-            let w = if sh.dock { len_px } else { sw - 2 * inset_t };
+            let x = if sh.dock || fit { (sw - len_px) / 2 } else { inset_t };
+            let w = if sh.dock || fit { len_px } else { sw - 2 * inset_t };
             (x, shh - inset_px - thick_px, w, thick_px)
         };
         let (dx, dy) = if sh.vert { (if sh.left { -slide } else { slide }, rise) } else { (0, slide + rise) };

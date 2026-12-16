@@ -6,13 +6,14 @@ fn view(apps: usize) -> View {
         side: Side::Bottom,
         size: 1,
         align_left: false,
+        fit: false,
         start_left: false,
         buttons: [true; 6],
         icon: 0,
         screen: (1440.0, 900.0),
         full: true,
         op: 0.85,
-        apps: (0..apps).map(|_| AppView { icon: HICON(std::ptr::null_mut()), wins: 1, active: false, flash: false, color: Rgba::hex(0x62a0ea) }).collect(),
+        apps: (0..apps).map(|_| AppView { icon: HICON(std::ptr::null_mut()), wins: 1, active: false, flash: false, color: Rgba::hex(0x62a0ea), mark: None, overlay: HICON(std::ptr::null_mut()), count: 0 }).collect(),
         tray: vec![],
         battery: None,
         effects: true,
@@ -423,7 +424,7 @@ fn the_recording_button_stands_before_the_clock_and_takes_room_only_while_record
 }
 
 fn segs(cpu: i32, ram: i32) -> Vec<MonSeg> {
-    vec![MonSeg { key: MON_CPU, pct: cpu, bars: [0.5; 12] }, MonSeg { key: MON_RAM, pct: ram, bars: [0.5; 12] }]
+    vec![MonSeg { key: MON_CPU, pct: cpu, bars: [0.5; 12], net: None }, MonSeg { key: MON_RAM, pct: ram, bars: [0.5; 12], net: None }]
 }
 
 #[test]

@@ -48,6 +48,8 @@ pub(crate) fn demo_facts() -> Facts {
         hidden: false,
         motion: Anim::Full,
         opacity: 85,
+        keep: false,
+        max_line: false,
     }
 }
 
@@ -69,6 +71,8 @@ pub(crate) unsafe fn render_island(args: &[String]) {
     f.volume = Some((72, has("muted")));
     f.reminder = has("remind").then(|| (t!("Сегодня, 15:30", "Today, 15:30", ja: "今日 15:30", pt: "Hoje, 15:30", zh: "今天 15:30").into(), t!("Позвонить маме", "Call mom", ja: "母に電話", pt: "Ligar para a mãe", zh: "给妈妈打电话").into()));
     (f.notch, f.thin) = (has("notch"), has("thin"));
+    // maxline: a window is maximized and the island rests as the line near the edge; keep: a playing track keeps it open
+    (f.max_line, f.keep) = (has("maxline"), has("keep"));
     f.opacity = val("op").and_then(|s| s.parse().ok()).unwrap_or(85);
     if has("still") {
         f.motion = Anim::Off;
