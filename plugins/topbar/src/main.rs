@@ -855,6 +855,7 @@ fn run() {
         // HrInit failed (E_NOTIMPL) for every app while the bar ran. DeleteTab / AddTab then come here (tray_proc).
         SetPropW(HOST.get(), wide("TaskbandHWND").as_ptr(), HOST.get());
         ChangeWindowMessageFilterEx(HOST.get(), SH_MSG.get(), MSGFLT_ALLOW, null_mut());
+        ChangeWindowMessageFilterEx(hwnd, SH_MSG.get(), MSGFLT_ALLOW, null_mut()); // the shell's messages (HSHELL_APPCOMMAND from unelevated apps, #574)
         ui::panel::init(hi, SCALE.get(), hwnd, panel_notice);
         ui::tip::init(hi, SCALE.get(), (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)));
         ui::toast::init(hi, SCALE.get(), (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)));

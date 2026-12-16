@@ -386,7 +386,7 @@ fn read_media() {
     *MEDIA.lock().unwrap() = m;
 }
 
-/// 0 previous, 1 play / pause, 2 next.
+/// 0 previous, 1 play / pause, 2 next, 3 stop, 4 play, 5 pause.
 pub fn media(cmd: u8) {
     if let Some(m) = MEDIA.lock().unwrap().as_mut().filter(|_| cmd == 1) {
         m.playing = !m.playing; // the button follows the click at once
@@ -396,6 +396,9 @@ pub fn media(cmd: u8) {
             let _ = match cmd {
                 0 => s.TrySkipPreviousAsync().and_then(|a| a.join()),
                 2 => s.TrySkipNextAsync().and_then(|a| a.join()),
+                3 => s.TryStopAsync().and_then(|a| a.join()),
+                4 => s.TryPlayAsync().and_then(|a| a.join()),
+                5 => s.TryPauseAsync().and_then(|a| a.join()),
                 _ => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
             };
             std::thread::sleep(std::time::Duration::from_millis(300)); // the player needs a moment to report the new track
