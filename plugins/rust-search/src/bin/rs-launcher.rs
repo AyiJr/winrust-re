@@ -793,6 +793,56 @@ fn search_host_guard() {
     }
 }
 
+/// "Ctrl+Alt+Space" → (MOD_CONTROL | MOD_ALT, VK_SPACE). At least one modifier: a bare key would be taken from every app.
+fn combo(s: &str) -> Option<(u32, u32)> {
+    let (mut mods, mut vk) = (0, None);
+    for p in s.split('+').map(str::trim) {
+        match p.to_ascii_lowercase().as_str() {
+            "win" => mods |= 8,
+            "ctrl" | "control" => mods |= 2,
+            "alt" => mods |= 1,
+            "shift" => mods |= 4,
+            k if vk.is_none() => vk = Some(combo_key(k)?),
+            _ => return None,
+        }
+    }
+    (mods != 0).then_some(())?;
+    Some((mods, vk?))
+}
+
+fn combo_key(k: &str) -> Option<u32> {
+    let b = k.as_bytes();
+    if b.len() == 1 && b[0].is_ascii_alphanumeric() {
+        return Some(b[0].to_ascii_uppercase() as u32);
+    }
+    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)) {
+        return Some(0x6F + n);
+    }
+    Some(match k {
+        "space" => 0x20,
+        "enter" => 0x0D,
+        "tab" => 0x09,
+        "esc" | "escape" => 0x1B,
+        "home" => 0x24,
+        "end" => 0x23,
+        "up" => 0x26,
+        "down" => 0x28,
+        "left" => 0x25,
+        "right" => 0x27,
+        "delete" | "del" => 0x2E,
+        "insert" | "ins" => 0x2D,
+        _ => return None,
+    })
+}
+
+#[test]
+fn combo_parses_the_hotkey_file() {
+    assert_eq!(combo("Ctrl+Alt+Space"), Some((3, 0x20)));
+    assert_eq!(combo("Win+F2"), Some((8, 0x71)));
+    assert_eq!(combo("Space"), None);
+    assert_eq!(combo("off"), None);
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--autostart") {
         let exe = std::env::current_exe().unwrap();
@@ -837,7 +887,11 @@ fn main() {
         st(|s| s.scale = scale);
         apply_style(main);
 
-        if RegisterHotKey(main, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) == 0 {
+        // %APPDATA%\launcher-hotkey.txt: a combo ("Ctrl+Alt+Space") or "off"; missing or unreadable = Alt+Space (#500)
+        let want = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("launcher-hotkey.txt")).unwrap_or_default();
+        let off = want.trim().eq_ignore_ascii_case("off");
+        let (hk_mods, hk_vk) = combo(want.trim()).unwrap_or((MOD_ALT, VK_SPACE as u32));
+        if !off && RegisterHotKey(main, 1, hk_mods | MOD_NOREPEAT, hk_vk) == 0 {
             MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             return;
         }
