@@ -140,7 +140,7 @@ pub(crate) fn autoupdate() -> Result<String, String> {
     for name in ["topbar", "reshell"] {
         let moved = fs::read_dir(bar_dir()).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with(&format!("{name}.exe.old")));
         if moved && run("taskkill", &["/f", "/im", &format!("{name}.exe")]).is_ok() {
-            let _ = run("schtasks", &["/run", "/tn", name]);
+            let _ = crate::task::run(name);
             log(&format!("autoupdate: {name} was restarted on its new exe"));
         }
     }
@@ -289,7 +289,7 @@ pub(crate) fn updater_sync() {
     if PLUGINS.iter().any(|p| (p.installed)()) {
         soft(t!("автообновление не включено", "automatic updates were not enabled", ja: "自動更新は有効になりませんでした", pt: "as atualizações automáticas não foram ativadas", zh: "未启用自动更新"), enable());
     } else {
-        let _ = run("schtasks", &["/delete", "/tn", TASK, "/f"]);
+        let _ = crate::task::delete(TASK);
         let _ = run("reg", &["delete", ARP, "/f"]);
         let _ = fs::remove_dir_all(home()); // fails harmlessly if this very copy is running
     }
@@ -312,7 +312,7 @@ pub(crate) fn set_autoupdate(on: bool) -> Result<String, String> {
     if on {
         enable()?; // registers the task again (and finds the flag on)
     } else {
-        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]); // no task (nothing installed) is not an error: the flag is what counts
+        let _ = crate::task::set_enabled(TASK, false); // no task (nothing installed) is not an error: the flag is what counts
     }
     let msg = if on { t!("автообновление включено", "automatic updates enabled", ja: "自動更新を有効にしました", pt: "atualizações automáticas ativadas", zh: "已启用自动更新") } else { t!("автообновление отключено", "automatic updates disabled", ja: "自動更新を無効にしました", pt: "atualizações automáticas desativadas", zh: "已禁用自动更新") };
     log(&format!("autoupdate: {msg}"));
@@ -332,20 +332,13 @@ fn enable() -> Result<(), String> {
     for (name, kind, data) in vals {
         soft(t!("нет записи в «Установленных приложениях»", "no entry in Installed apps", ja: "インストール済みアプリに登録されませんでした", pt: "sem entrada em Aplicativos instalados", zh: "未添加到“已安装的应用”"), run("reg", &["add", ARP, "/v", name, "/t", kind, "/d", data, "/f"]));
     }
-    // switched off by the user: the Register-ScheduledTask below would make a new, enabled task of it (a re-install, an update of the installer)
+    // switched off by the user: registering it below would make a new, enabled task of it (a re-install, an update of the installer)
     if !autoupdate_enabled() {
-        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]);
+        let _ = crate::task::set_enabled(TASK, false);
         return Ok(());
     }
     // SYSTEM: writes Program Files without asking. At boot (after 5 min: the network is up) and daily at a random time.
-    let task = format!(
-        "$a=New-ScheduledTaskAction -Execute '{}' -Argument autoupdate; \
-         $t=@((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Daily -At 12:00 -RandomDelay (New-TimeSpan -Hours 4))); $t[0].Delay='PT5M'; \
-         Register-ScheduledTask -TaskName {TASK} -Force -Action $a -Trigger $t -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest) \
-         -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -RunOnlyIfNetworkAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)) | Out-Null",
-        self_exe().display()
-    );
-    run("powershell", &["-NoProfile", "-Command", &task])
+    crate::task::Task { name: TASK, exe: &self_exe(), args: "autoupdate", user: None, highest: true, when: crate::task::When::BootAndDaily }.register()
 }
 
 #[cfg(test)]

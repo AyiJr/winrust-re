@@ -150,10 +150,16 @@ pub(crate) fn rx_install() -> Result<(), String> {
     // An older installation may already have applied the tweaks without saving the originals.
     let fresh = !rx_dir().join("rust-explorer.exe").is_file()
         && trim_read((RX_STATE, "AutoRestartShell"))?.is_none();
-    with_payload(&["rust-explorer.exe", "rs-shell.exe"], |d| {
+    let mut stopped = false;
+    let r = with_payload(&["rust-explorer.exe", "rs-shell.exe"], |d| {
+        // an antivirus may delete a freshly unpacked exe: find out before the running copies are stopped (after upstream v0.8.4)
+        for n in ["rust-explorer.exe", "rs-shell.exe"] {
+            staged(&d.join(n))?;
+        }
         for n in ["rs-shell.exe", "rust-explorer.exe"] {
             let _ = run("taskkill", &["/f", "/im", n]); // an update: a running exe cannot be overwritten
         }
+        stopped = true;
         fs::create_dir_all(rx_dir()).map_err(|e| e.to_string())?;
         let (fm, sh) = (rx_dir().join("rust-explorer.exe"), rx_dir().join("rs-shell.exe"));
         put(&d.join("rust-explorer.exe"), &fm)?;
@@ -179,8 +185,7 @@ pub(crate) fn rx_install() -> Result<(), String> {
         }
         // A logon task starts the overlay right at sign-in; Explorer runs the Run key only after its own startup delay (~20 s of
         // plain Windows on screen). Limited run level: the shell side must never run elevated. Fallback: the Run key.
-        let task = format!("{} Register-ScheduledTask -TaskName rs-overlay -Force -Action (New-ScheduledTaskAction -Execute '{}' -Argument '--overlay') -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) -Settings (New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)) | Out-Null", task_user(), sh.display());
-        let task_ok = run("powershell", &["-NoProfile", "-Command", &task]).is_ok();
+        let task_ok = user_task("rs-overlay", &sh, "--overlay", false, crate::task::When::Logon).is_ok();
         if task_ok {
             let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
         } else {
@@ -203,11 +208,17 @@ pub(crate) fn rx_install() -> Result<(), String> {
         let lnk = rx_lnk();
         let _ = fs::create_dir_all(lnk.parent().unwrap());
         soft(t!("overlay не запущен сейчас: он стартует при следующем входе", "overlay is not running now: it starts at the next logon", ja: "オーバーレイは現在動作していません: 次回のログオン時に起動します", pt: "o overlay não está em execução agora: ele inicia no próximo logon", zh: "rs-overlay 当前未运行：它会在下次登录时启动"), shortcut(&lnk, &sh, "--overlay"));
-        if !(task_ok && run("schtasks", &["/run", "/tn", "rs-overlay"]).is_ok()) {
+        if !(task_ok && crate::task::run("rs-overlay").is_ok()) {
             let _ = Command::new("explorer.exe").arg(&lnk).spawn();
         }
         Ok(())
-    })
+    });
+    // An update that failed after the overlay was stopped (the antivirus took the new rs-shell.exe, a registry write was denied):
+    // the installed one is started again instead of leaving the session without its desktop until the next sign-in.
+    if r.is_err() && stopped && !fresh && rx_dir().join("rs-shell.exe").is_file() && crate::task::run("rs-overlay").is_err() {
+        let _ = Command::new("explorer.exe").arg(rx_lnk()).spawn();
+    }
+    r
 }
 
 fn is_our_folder_handler(query: Result<String, String>) -> bool {
@@ -221,8 +232,9 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     let back = reg_dword(RX_STATE, "AutoRestartShell").unwrap_or(1);
     let r = run("reg", &["add", WINLOGON_KEY, "/v", "AutoRestartShell", "/t", "REG_DWORD", "/d", &back.to_string(), "/f"]);
     let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
-    let _ = run("schtasks", &["/delete", "/tn", "rs-overlay", "/f"]);
-    let _ = run("reg", &["delete", RX_SWITCH, "/f"]);
+    let _ = crate::task::delete("rs-overlay");
+    // only the installer's own switch: NativeDesktop is the user's and survives a reinstall (after upstream v0.8.4, #538)
+    let _ = run("reg", &["delete", RX_SWITCH, "/v", "ReplaceExplorer", "/f"]);
     let mut failed = Vec::new();
     for (i, k) in RX_FOLDERS.iter().enumerate() {
         let ours = is_our_folder_handler(out("reg", &["query", &format!(r"{k}\command"), "/ve"]));
