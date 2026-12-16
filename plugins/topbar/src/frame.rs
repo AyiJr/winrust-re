@@ -47,11 +47,62 @@ unsafe fn view_sig() -> u64 {
     h.finish()
 }
 
-pub(crate) unsafe fn clock_texts() -> (String, String) {
+/// `clock-offset.txt` (%ProgramData%\WinRust, no screen): hours from UTC to show instead of the system's time zone, -12..14
+/// ("8", "UTC+8"); anything else is the system's time. `clock-24h.txt`: "1" HH:mm, "0" the locale's; absent: 24-hour with an
+/// offset. Both are read at most once a second, so that they can be edited while the bar runs.
+pub(crate) fn clock_offset_of(s: &str) -> Option<i32> {
+    let s = s.trim();
+    let s = s.strip_prefix("UTC").or_else(|| s.strip_prefix("GMT")).unwrap_or(s).trim();
+    let n: i32 = s.strip_prefix('+').unwrap_or(s).parse().ok()?;
+    (-12..=14).contains(&n).then_some(n)
+}
+
+fn clock_prefs() -> (Option<i32>, bool) {
+    thread_local!(static AT: std::cell::Cell<(u64, (Option<i32>, bool))> = const { std::cell::Cell::new((u64::MAX, (None, false))) });
+    let sec = ui::anim::now_ms() / 1000;
+    AT.with(|c| {
+        let (at, v) = c.get();
+        if at == sec {
+            return v;
+        }
+        let read = |name: &str| winrust_common::data_file(name).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let off = clock_offset_of(&read("clock-offset.txt"));
+        let h24 = match read("clock-24h.txt").trim().to_ascii_lowercase().as_str() {
+            "" => off.is_some(),
+            "0" | "false" | "no" | "off" => false,
+            _ => true,
+        };
+        c.set((sec, (off, h24)));
+        (off, h24)
+    })
+}
+
+/// The time the bar and the island show: the system's, or UTC moved by `clock-offset.txt`.
+pub(crate) unsafe fn display_now() -> SYSTEMTIME {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::SystemInformation::GetSystemTime;
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
     let mut t: SYSTEMTIME = zeroed();
-    GetLocalTime(&mut t);
+    let Some(h) = clock_prefs().0 else {
+        GetLocalTime(&mut t);
+        return t;
+    };
+    GetSystemTime(&mut t);
+    let (mut ft, mut out): (FILETIME, SYSTEMTIME) = (zeroed(), zeroed());
+    if SystemTimeToFileTime(&t, &mut ft) == 0 {
+        return t;
+    }
+    let ticks = ((u64::from(ft.dwHighDateTime) << 32 | u64::from(ft.dwLowDateTime)) as i64 + i64::from(h) * 3600 * 10_000_000) as u64;
+    (ft.dwLowDateTime, ft.dwHighDateTime) = (ticks as u32, (ticks >> 32) as u32);
+    if FileTimeToSystemTime(&ft, &mut out) == 0 { t } else { out }
+}
+
+pub(crate) unsafe fn clock_texts() -> (String, String) {
+    let t = display_now();
     let (mut a, mut b) = ([0u16; 40], [0u16; 40]);
-    let n = GetTimeFormatW(0x0400, 2, &t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1; // LOCALE_USER_DEFAULT, TIME_NOSECONDS
+    let hhmm = wide("HH:mm");
+    let fmt = if clock_prefs().1 { hhmm.as_ptr() } else { null() };
+    let n = GetTimeFormatW(0x0400, 2, &t, fmt, a.as_mut_ptr(), 40).max(1) as usize - 1; // LOCALE_USER_DEFAULT, TIME_NOSECONDS
     let m = GetDateFormatW(0x0400, 1, &t, null(), b.as_mut_ptr(), 40).max(1) as usize - 1; // DATE_SHORTDATE
     (String::from_utf16_lossy(&a[..n]), String::from_utf16_lossy(&b[..m]))
 }
@@ -215,3 +266,9 @@ pub(crate) unsafe fn redraw(hwnd: HWND) {
 
 /// The timer of a bar on which something pulses by itself (see `redraw`).
 pub(crate) const PULSE_TIMER: usize = 14;
+
+#[test]
+fn the_clock_offset_is_whole_hours_from_utc_within_the_worlds_zones() {
+    assert_eq!(["8", " UTC+8 ", "GMT-5", "+14", "-12"].map(clock_offset_of), [Some(8), Some(8), Some(-5), Some(14), Some(-12)]);
+    assert_eq!(["", "15", "-13", "5.5", "Beijing"].map(clock_offset_of), [None; 5]);
+}

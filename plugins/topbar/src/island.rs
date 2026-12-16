@@ -80,8 +80,7 @@ fn next_reminder() -> Option<(String, String)> {
 }
 
 unsafe fn facts() -> Facts {
-    let mut t: SYSTEMTIME = zeroed();
-    GetLocalTime(&mut t);
+    let t = crate::frame::display_now();
     let pattern = t!("ddd, d MMM", "ddd, d MMM", ja: "M月d日 (ddd)", pt: "ddd, d MMM", zh: "M月d日 ddd");
     let locale = wide(t!("ru-RU", "en-US", ja: "ja-JP", pt: "pt-BR", zh: "zh-CN"));
     let mut b = [0u16; 60];

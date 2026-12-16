@@ -307,8 +307,7 @@ unsafe fn tip_text(h: i32) -> String {
         SHOWDESK if desk_on() => t!("Вернуть окна · Win+D · наведите, чтобы заглянуть", "Bring the windows back · Win+D · hover to peek", ja: "ウィンドウを元に戻す · Win+D · ポイントでプレビュー", pt: "Trazer as janelas de volta · Win+D · aponte para espiar", zh: "还原窗口 · Win+D · 悬停以预览").into(),
         SHOWDESK => t!("Показать рабочий стол · Win+D · наведите, чтобы заглянуть", "Show desktop · Win+D · hover to peek", ja: "デスクトップを表示 · Win+D · ポイントでプレビュー", pt: "Mostrar a área de trabalho · Win+D · aponte para espiar", zh: "显示桌面 · Win+D · 悬停以预览").into(),
         CLOCK => {
-            let mut t: SYSTEMTIME = zeroed();
-            GetLocalTime(&mut t);
+            let t = frame::display_now();
             let mut b = [0u16; 80];
             let n = GetDateFormatW(0x0400, 2, &t, null(), b.as_mut_ptr(), 80).max(1) as usize - 1; // DATE_LONGDATE
             String::from_utf16_lossy(&b[..n])
