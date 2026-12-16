@@ -1,6 +1,7 @@
 //! What plays now, for the Dynamic Island: one thread that listens to Windows' media sessions (the same source as the player in
 //! Quick settings, whose copy it keeps fresh too) and reads the track, its place and its cover when a player says that one of
-//! them changed. It polls nothing, and it runs only between [`start`] and [`stop`].
+//! them changed. It runs only between [`start`] and [`stop`]. Every [`LOOK`] it asks only which player plays: Windows' current
+//! session may be a paused one while another plays, and a player that starts says nothing to those who do not listen to it (#532).
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -20,6 +21,30 @@ use crate::ui::island::{Cover, Place, Track};
 const COVER: u32 = 208;
 /// A player that changes the track says so in several events: they are read once, this long after the first.
 const SETTLE: Duration = Duration::from_millis(60);
+/// How often the players are asked which of them plays.
+const LOOK: Duration = Duration::from_secs(2);
+
+/// The app id of the session to follow: the current one while it plays, else the first that plays, else the one followed so far
+/// (`previous`) while it is still there, so its pause button stays with it, else the current one (#532).
+fn choose(current: Option<&str>, previous: Option<&str>, sessions: &[(String, bool)]) -> Option<String> {
+    if let Some(c) = current.filter(|c| sessions.iter().any(|s| s.0 == *c && s.1)) {
+        return Some(c.to_string());
+    }
+    if let Some(s) = sessions.iter().find(|s| s.1) {
+        return Some(s.0.clone());
+    }
+    previous.filter(|p| sessions.iter().any(|s| s.0 == *p)).or(current).map(str::to_string)
+}
+
+/// The session [`choose`] picks among the manager's.
+pub(crate) fn preferred(m: &Manager, previous: Option<&Session>) -> Option<Session> {
+    let id = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+    let all: Vec<Session> = m.GetSessions().ok().map(|l| l.into_iter().collect()).unwrap_or_default();
+    let rows: Vec<(String, bool)> = all.iter().map(|s| (id(s), s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == Status::Playing))).collect();
+    let current = m.GetCurrentSession().ok();
+    let pick = choose(current.as_ref().map(id).as_deref(), previous.map(id).as_deref(), &rows)?;
+    all.into_iter().find(|s| id(s) == pick).or(current)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
@@ -122,7 +147,7 @@ fn listen(tx: &Sender<Ask>, rx: &Receiver<Ask>, run: u64, hwnd: isize, msg: u32)
     let mut asks = vec![Ask::Session];
     while !asks.contains(&Ask::Stop) {
         if asks.contains(&Ask::Session) {
-            heard = manager.GetCurrentSession().ok().map(|s| Heard::new(s, tx));
+            heard = preferred(&manager, heard.as_ref().map(|h| &h.s)).map(|s| Heard::new(s, tx));
         }
         let media = asks.iter().any(|a| *a != Ask::Place);
         track = heard.as_ref().and_then(|h| read(&h.s, track.filter(|_| !media)));
@@ -137,7 +162,20 @@ fn listen(tx: &Sender<Ask>, rx: &Receiver<Ask>, run: u64, hwnd: isize, msg: u32)
         }
         // SAFETY: a message to a window of ours; one that is gone gets nothing.
         unsafe { PostMessageW(hwnd as _, msg, 0, 0) };
-        let Ok(first) = rx.recv() else { break };
+        let id = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).ok();
+        let first = loop {
+            match rx.recv_timeout(LOOK) {
+                Ok(a) => break a,
+                // another player may play now: followed only when it is not the one already heard
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let heard_id = heard.as_ref().and_then(|h| id(&h.s));
+                    if preferred(&manager, heard.as_ref().map(|h| &h.s)).and_then(|s| id(&s)) != heard_id {
+                        break Ask::Session;
+                    }
+                }
+                Err(_) => break Ask::Stop,
+            }
+        };
         if first != Ask::Stop {
             std::thread::sleep(SETTLE);
         }
@@ -227,6 +265,17 @@ fn cover(t: &windows::Storage::Streams::IRandomAccessStreamReference) -> Option<
 #[cfg(test)]
 mod tests {
     use super::placed_at;
+
+    #[test]
+    fn the_player_that_plays_is_followed_and_a_paused_one_keeps_its_button() {
+        use super::choose;
+        let rows = |v: &[(&str, bool)]| v.iter().map(|(a, p)| (a.to_string(), *p)).collect::<Vec<_>>();
+        assert_eq!(choose(Some("a"), None, &rows(&[("a", false), ("b", true)])).as_deref(), Some("b"), "Windows' current is paused, another plays (#532)");
+        assert_eq!(choose(Some("a"), Some("b"), &rows(&[("b", true), ("a", true)])).as_deref(), Some("a"), "the current one, when it plays");
+        assert_eq!(choose(Some("a"), Some("b"), &rows(&[("a", false), ("b", false)])).as_deref(), Some("b"), "paused: the one followed so far");
+        assert_eq!(choose(Some("a"), Some("b"), &rows(&[("a", false)])).as_deref(), Some("a"), "it is gone: the current one");
+        assert_eq!(choose(None, None, &rows(&[])), None);
+    }
 
     #[test]
     fn the_place_is_counted_from_the_players_last_report() {

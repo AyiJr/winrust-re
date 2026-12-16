@@ -373,7 +373,7 @@ fn session() -> Option<windows::Media::Control::GlobalSystemMediaTransportContro
     if kept.as_ref().is_none_or(|m| m.GetSessions().is_err()) {
         *kept = M::RequestAsync().and_then(|a| a.join()).ok();
     }
-    kept.as_ref()?.GetCurrentSession().ok()
+    crate::now_playing::preferred(kept.as_ref()?, None) // the one that plays first (#532)
 }
 
 fn read_media() {
