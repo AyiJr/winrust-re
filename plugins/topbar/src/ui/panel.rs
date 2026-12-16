@@ -90,6 +90,8 @@ pub enum Id {
     Alarms,
     /// The card of an alarm or a timer that rings.
     Ring,
+    /// The emoji and symbol picker (Win+. and Win+;).
+    Emoji,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

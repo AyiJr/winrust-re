@@ -936,7 +936,7 @@ impl SettingsPanel {
         // what the installer set up is shown as the machine has it (`id` 0); Alt+Space and PrtSc are the bar's own
         let prt = PRTSC_REGION.get();
         let capture = style::CAPTURE_KEYS.get();
-        let on = [s.search_key, s.taskmgr_key, s.clipboard, capture, prt].into_iter().filter(|&on| on).count();
+        let on = [s.search_key, s.taskmgr_key, s.clipboard, true, capture, prt].into_iter().filter(|&on| on).count();
         let keys = Cat {
             page: Page::Keys,
             go: GO_KEYS,
@@ -944,7 +944,7 @@ impl SettingsPanel {
             short: t!("Клавиши", "Shortcuts", ja: "ショートカット", pt: "Atalhos", zh: "快捷键"),
             title: t!("Горячие клавиши", "Keyboard shortcuts", ja: "ショートカット キー", pt: "Atalhos de teclado", zh: "键盘快捷键"),
             sub: t!("Какие сочетания WinRust:RE берёт на себя", "Which shortcuts WinRust:RE takes over", ja: "WinRust:RE が受け持つショートカット", pt: "Quais atalhos o WinRust:RE assume", zh: "WinRust:RE 接管哪些快捷键"),
-            sum: tf!("{} из 5 вкл.", "{} of 5 on", ja: "{} / 5 オン", pt: "{} de 5 ativos", zh: "{} / 5 已开启", on),
+            sum: tf!("{} из 6 вкл.", "{} of 6 on", ja: "{} / 6 オン", pt: "{} de 6 ativos", zh: "{} / 6 已开启", on),
             groups: vec![Grp {
                 title: "",
                 rows: vec![
@@ -957,6 +957,8 @@ impl SettingsPanel {
                         kbd: &["Win", "V"],
                         on: s.clipboard,
                     },
+                    // the bar's own emoji picker (#581): always there while Explorer is not the shell, as upstream's cannot be turned off
+                    R::Sw { id: 0, label: t!("Эмодзи и символы", "Emoji and symbols", ja: "絵文字と記号", pt: "Emoji e símbolos", zh: "表情符号和符号"), sub: t!("И история буфера во вкладке. Когда Проводник не оболочка", "With the clipboard history in a tab. When Explorer is not the shell", ja: "クリップボードの履歴もタブで。エクスプローラーがシェルでないとき", pt: "Com o histórico da área de transferência em uma aba. Quando o Explorer não é o shell", zh: "剪贴板历史记录也在标签中。资源管理器不是外壳时"), kbd: &["Win", "."], on: true },
                     R::Sw { id: CAPTURE_KEYS, label: t!("Снимки экрана WinRust:RE", "WinRust:RE screenshots", ja: "WinRust:RE のスクリーンショット", pt: "Capturas de tela do WinRust:RE", zh: "WinRust:RE 截图"), sub: t!("Выключено: клавиши достаются Windows и другим программам", "Off: the keys go to Windows and other capture tools", ja: "オフ: キーは Windows やほかのツールへ", pt: "Desligado: as teclas vão para o Windows e outras ferramentas", zh: "关闭时：按键交给 Windows 和其他截图工具"), kbd: &["Win", "Shift", "S"], on: capture },
                     R::Sw { id: BEHAVIOR + 7, label: t!("Снимок выделенной области", "Capture a region", ja: "範囲を選択してキャプチャ", pt: "Capturar uma região", zh: "截取所选区域"), sub: t!("Вместо снимка всего экрана", "Instead of the whole screen", ja: "全画面の代わりに", pt: "Em vez da tela inteira", zh: "代替全屏截图"), kbd: &["PrtSc"], on: prt },
                 ],

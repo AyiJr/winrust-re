@@ -21,6 +21,7 @@ use winrust_common as i18n;
 use winrust_common::style::{Side, Style, pal, style, ui_face};
 mod snip;
 mod hist;
+mod emoji;
 mod fly;
 mod apps;
 mod uninstall;
@@ -178,6 +179,7 @@ const IME_MODE_CHANGED: u32 = WM_APP + 27; // posted by lang's worker: the input
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
+const WIN_EMOJI: u32 = WM_APP + 29; // posted by the keyboard hook: Win+. or Win+; with no explorer (our emoji picker, #581)
 const ALT_SPACE: u32 = WM_APP + 19; // posted by the keyboard hook: Alt+Space = our search panel (not rs-launcher's card)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar

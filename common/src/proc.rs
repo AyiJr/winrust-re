@@ -195,7 +195,7 @@ pub fn elevated() -> bool {
 }
 
 /// Whether process `pid` runs elevated; None when its token cannot be read.
-fn process_elevated(pid: u32) -> Option<bool> {
+pub fn process_elevated(pid: u32) -> Option<bool> {
     use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION}};
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);

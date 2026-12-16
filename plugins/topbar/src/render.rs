@@ -788,6 +788,24 @@ pub(crate) unsafe fn render_panel(args: &[String]) {
                 Some(i) => panel.desk_menu(i),
                 None => panel,
             })
+        } else if what == "emoji" {
+            // the emoji picker: `tab=sym|clip`, `cat=<0..9>`, `q` typed, `sel=<n>`, `tone` (its menu on the selected cell), `toned`
+            // (thumbs and waving hand in a medium tone), `edge` (pressed to the right edge of the screen)
+            use ui::emoji_panel::{EmojiPanel, Tab};
+            let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+            let tab = match get("tab=") {
+                Some("sym") => Tab::Symbols,
+                Some("clip") => Tab::Clip,
+                _ => Tab::Emoji,
+            };
+            let px = |v: f32| (v * scale).round() as i32;
+            let at = if args.iter().any(|a| a == "edge") { (sw - px(8.0 + 360.0), px(160.0)) } else { (sw / 2 - px(180.0), px(160.0)) };
+            let recent = ["🔥", "👍", "😂", "🎉", "❤\u{FE0F}", "🦀", "🚀", "✨"].map(String::from).to_vec();
+            let tones = if args.iter().any(|a| a == "toned") { vec![("👍".into(), "🏽".into()), ("👋".into(), "🏽".into())] } else { Vec::new() };
+            let clip = ["git push origin redesign/obsidian", "Скриншот 1440 × 900", "https://github.com/Lemxy/WinRust", "Kepez, Antalya"].map(String::from).to_vec();
+            let cat = get("cat=").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let sel = get("sel=").and_then(|v| v.parse().ok()).unwrap_or(0);
+            Box::new(EmojiPanel::new(at, 0, crate::emoji::Kept { recent, tones }, clip).in_state(tab, cat, &query, sel, args.iter().any(|a| a == "tone")))
         } else if what == "start" || what == "search" {
             apps::load(); // the machine's apps, synchronously, with the icons of what is pinned
             if args.iter().any(|a| a == "builtins") {

@@ -20,6 +20,11 @@ pub unsafe fn init(bar: HWND) {
     AddClipboardFormatListener(bar);
 }
 
+/// The texts kept, newest first (the clipboard tab of the emoji picker).
+pub(crate) fn items() -> Vec<String> {
+    HIST.with_borrow(|v| v.clone())
+}
+
 /// The newest copy goes on top; a repeat moves up instead of appearing twice.
 pub fn push(v: &mut Vec<String>, s: String) {
     if s.trim().is_empty() {
