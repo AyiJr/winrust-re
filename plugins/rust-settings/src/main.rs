@@ -3,7 +3,7 @@
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan, drives, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget; VPN; proxy), Bluetooth (radio,
-// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Right-click menu (the extensions programs add to it: a
+// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Search (what the search leaves out: folders, drives, names; excl.rs), Right-click menu (the extensions programs add to it: a
 // switch hides one for this user), Notifications (the master switch, Do not disturb, how long a
 // pop-up stays, a sound, how each app notifies), Windows Update (check, install), Personalization, Privacy & security (who uses the camera,
 // microphone and location, what Windows Security says, a quick scan, what each app may use), Keyboard & mouse (layouts, the key that switches
@@ -16,6 +16,7 @@
 // Safety: only documented Win32/WinRT calls (the one undocumented piece is the default-device switch of the sound panel, see audio.rs);
 // written are the HKCU values in `pages()`, the proxy values, the display mode and layout, the audio volume/mute/default device,
 // Wi-Fi profiles through the WLAN API (a password typed here goes only into the profile Windows stores), the night-light setting; for the
+// Search page: the lines of %APPDATA%\WinRust\search-exclude.txt (the other lines stay); for the
 // Right-click menu page: values of `HKCU\...\Shell Extensions\Blocked` with the data "WinRust" (menu.rs); for the
 // new pages (sysx.rs): the notification and consent-store values of `HKCU`, the keyboard, mouse and international values, the bar's own
 // dnd.txt, and with administrator rights the time service's type and the PC-wide permission; `tzutil /s`, `w32tm /resync` and Defender's
@@ -39,6 +40,7 @@ mod bt;
 mod demo;
 mod display;
 mod draw;
+mod excl;
 mod ext;
 mod identify;
 mod look;
@@ -147,6 +149,10 @@ pub enum Op {
     AppSort,
     /// The Keyboard page's "Try it" field: nothing to do, the field is only there to hold keys down in.
     Try,
+    /// The Search page: the drive picked from the list is left out of search.
+    ExDrive,
+    /// The Search page: the name typed in the line's field is left out of search.
+    ExName,
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -181,6 +187,10 @@ pub enum Cmd {
     /// Windows Update: the list of installed updates (Windows' own uninstaller), and the advanced options of Windows' settings.
     WuUninstall,
     WuAdvanced,
+    /// The Search page: the folder chooser, and the folder it returns is left out of search.
+    ExFolder,
+    /// The Search page: the rule (as listed) is back in search.
+    ExRemove(String),
 }
 
 pub const CONFIRM_SECS: u32 = 15;
@@ -209,6 +219,8 @@ pub enum Tile {
     Lit(&'static str),
     /// A coloured plate and a white glyph.
     Solid(&'static str, u32),
+    /// A plate and a glyph in one colour, the plate at 20 % (the Search page's kinds of rule).
+    Tint(&'static str, u32),
     /// A plate and a glyph in the colour of a tone.
     Soft(&'static str, Tone),
 }
@@ -492,13 +504,14 @@ pub fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 15] = [
+const PAGE_KEYS: [&[&str]; 16] = [
     &["display"],
     &["sound"],
     &["power", "battery", "storage"],
     &["network", "wifi", "ethernet"],
     &["bluetooth", "airplane"],
     &["apps"],
+    &["search", "exclusion"],
     &["contextmenu", "rightclick", "right-click"],
     &["defaultapps"],
     &["notification"],
@@ -588,7 +601,7 @@ fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 pub fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Opt(_) | Op::PvTab | Op::Def(_) | Op::DefExt | Op::AppSort | Op::WuTime)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Opt(_) | Op::PvTab | Op::Def(_) | Op::DefExt | Op::AppSort | Op::WuTime | Op::ExDrive)
         || (matches!(op, Op::Topology) && os().display_connected() > 1)
 }
 
@@ -643,6 +656,7 @@ pub fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             (apps.into_iter().map(|a| a.name).collect(), cur)
         }
         Op::WuTime => (WU_TIMES.iter().map(|s| (*s).to_string()).collect(), None),
+        Op::ExDrive => (excl::free().into_iter().map(|d| excl::drive_item(d, &o.excl_drive_label(d))).collect(), None),
         Op::AppSort => (APP_SORTS.iter().map(|s| s().to_string()).collect(), Some(APP_SORT.get())),
         Op::Accent => (winrust_common::style::Accent::ALL.iter().map(|a| a.name().to_string()).collect(), Some(o.accent())),
         Op::PvTab => (more::Cap::ALL.iter().map(|c| c.name().to_string()).collect(), more::Cap::ALL.iter().position(|&c| c == more::pv_tab())),
@@ -818,15 +832,16 @@ fn pac_text() -> String {
 pub const NET_PAGE: usize = 3;
 pub const BT_PAGE: usize = 4;
 pub const APPS_PAGE: usize = 5;
-pub const MENU_PAGE: usize = 6;
-pub const DEFAULTS_PAGE: usize = 7;
-pub const NOTIFY_PAGE: usize = 8;
-pub const PERSONAL_PAGE: usize = 9;
-pub const PRIVACY_PAGE: usize = 10;
-pub const KEYBOARD_PAGE: usize = 11;
-pub const TIME_PAGE: usize = 12;
-pub const WU_PAGE: usize = 13;
-pub const ABOUT_PAGE: usize = 14;
+pub const SEARCH_PAGE: usize = 6;
+pub const MENU_PAGE: usize = 7;
+pub const DEFAULTS_PAGE: usize = 8;
+pub const NOTIFY_PAGE: usize = 9;
+pub const PERSONAL_PAGE: usize = 10;
+pub const PRIVACY_PAGE: usize = 11;
+pub const KEYBOARD_PAGE: usize = 12;
+pub const TIME_PAGE: usize = 13;
+pub const WU_PAGE: usize = 14;
+pub const ABOUT_PAGE: usize = 15;
 pub const POWER_PAGE: usize = 2;
 
 /// The titles of the pages, in the order of the sidebar.
@@ -839,6 +854,7 @@ pub fn page_title(i: usize) -> String {
         3 => t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络"),
         4 => "Bluetooth",
         5 => t!("Приложения", "Apps", ja: "アプリ", pt: "Apps", zh: "应用"),
+        SEARCH_PAGE => t!("Поиск", "Search", ja: "検索", pt: "Pesquisa", zh: "搜索"),
         MENU_PAGE => t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单"),
         DEFAULTS_PAGE => t!("Приложения по умолчанию", "Default apps", ja: "既定のアプリ", pt: "Apps padrão", zh: "默认应用"),
         NOTIFY_PAGE => t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知"),
@@ -869,6 +885,7 @@ fn page_with(i: usize, apps: &str) -> Page {
         NET_PAGE => network_rows(),
         BT_PAGE => bt_rows(),
         APPS_PAGE => apps_rows(apps),
+        SEARCH_PAGE => excl::search_rows(),
         MENU_PAGE => menupage::menu_rows(apps),
         DEFAULTS_PAGE => more::defaults_rows(),
         NOTIFY_PAGE => more::notify_rows(),

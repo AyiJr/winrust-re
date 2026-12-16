@@ -292,14 +292,91 @@ fn rules_come_from_the_menu_and_go_with_delete() {
     let (mut tm, _) = window("processes");
     pick(&mut tm, "winhelper.exe");
     let mut cx = Cx::default();
+    let before = tm.d.rules.len(); // the design's three
     tm.do_act(Act::RuleLower, &mut cx);
-    assert_eq!(tm.d.rules.len(), 2);
+    assert_eq!(tm.d.rules.len(), before + 1);
     tm.do_act(Act::RuleLower, &mut cx);
-    assert_eq!(tm.d.rules.len(), 2, "the same rule twice is said, not added");
+    assert_eq!(tm.d.rules.len(), before + 1, "the same rule twice is said, not added");
     tm.go_page(Page::Rules);
     tm.select_at(0);
     key(&mut tm, 0x2E);
-    assert_eq!(tm.d.rules.len(), 1);
+    assert_eq!(tm.d.rules.len(), before);
+    assert!(tm.sel.is_none(), "the rows moved up: nothing stays picked to be deleted by the next Delete");
+}
+
+#[test]
+fn always_use_priority_is_a_rule_per_program_with_the_class_ticked_and_greyed_with_a_reason_where_it_cannot_be() {
+    let below = crate::sys::PRIORITIES[1].1;
+    // one program with a rule: the five classes (the highest first, as "Priority" has them), the one it keeps ticked, "Don't set"
+    let (mut tm, fake) = window("priority-menu");
+    let items = tm.row_menu();
+    let always = items.iter().find(|m| m.icon == Some(crate::look::I_CLOCK)).expect("the row");
+    assert!(!always.disabled && always.sub.len() == 6);
+    let ticked: Vec<usize> = always.sub.iter().enumerate().filter(|(_, m)| m.radio == Some(true)).map(|(i, _)| i).collect();
+    assert_eq!(ticked, vec![3], "Below normal, the fourth from the top");
+    assert!(always.sub[5].radio.is_none(), "Don't set is a row of its own");
+    let n = tm.menu_acts.iter().filter(|a| matches!(a, Act::RulePrio(_))).count();
+    let leaves: usize = items.iter().map(|m| if m.sub.is_empty() { usize::from(!m.sep) } else { m.sub.len() }).sum();
+    assert_eq!((n, tm.menu_acts.iter().filter(|a| **a == Act::RuleNone).count(), tm.menu_acts.len()), (5, 1, leaves), "an act for every leaf, the sub-menus' too");
+    // a program without one gets no "Don't set"
+    pick(&mut tm, "claude.exe");
+    let items = tm.row_menu();
+    assert_eq!(items.iter().find(|m| m.icon == Some(crate::look::I_CLOCK)).map(|m| m.sub.len()), Some(5));
+    // choosing one makes the rule, says it and keeps it; the real priority of nothing is touched here
+    let mut cx = Cx::default();
+    tm.do_act(Act::RulePrio(below), &mut cx);
+    let r = tm.d.rules.iter().find(|r| r.proc == "claude.exe").expect("the rule");
+    assert!(r.enabled && r.act == crate::store::RuleAct::Priority(below));
+    assert!(tm.toast.as_ref().is_some_and(|t| t.text.contains("claude.exe") && t.text.contains('\u{2192}') && t.text.contains(crate::sys::PRIORITIES[1].0)));
+    assert!(fake.changes().iter().all(|l| !l.starts_with("priority ")), "the rule is kept at the next refresh, not by the menu");
+    // another class edits it; "Don't set" ends it
+    tm.do_act(Act::RulePrio(crate::sys::PRIORITIES[0].1), &mut cx);
+    assert_eq!(tm.d.rules.iter().filter(|r| r.proc == "claude.exe").count(), 1);
+    tm.do_act(Act::RuleNone, &mut cx);
+    assert!(tm.d.rules.iter().all(|r| r.proc != "claude.exe"));
+    // Windows' own, and a pick of several programs: greyed, with the reason, and no rule
+    for (state, key) in [("priority-system", "svchost.exe"), ("priority-several", "notes.exe")] {
+        let (mut tm, _) = window(state);
+        pick(&mut tm, key);
+        let items = tm.row_menu();
+        let always = items.iter().find(|m| m.icon == Some(crate::look::I_CLOCK)).expect("the row stays");
+        assert!(always.disabled && always.sub.is_empty() && !always.kbd.is_empty(), "{state}: greyed, with its reason beside it");
+        let n = tm.d.rules.len();
+        tm.do_act(Act::RulePrio(below), &mut Cx::default());
+        assert_eq!(tm.d.rules.len(), n, "{state}: and no rule is made even when asked");
+    }
+}
+
+#[test]
+fn a_rule_that_is_off_is_dimmed_in_its_row_and_comes_back_with_the_menu_and_the_button() {
+    let (mut tm, _) = window("rule-off");
+    let rule = tm.selected_rule().cloned().expect("the picked rule");
+    assert!(!rule.enabled && rule.proc == "discord.exe");
+    // the row says the condition as it is, and the action as "Off ·" the class it keeps; the pill's text is the model's
+    let cells = &tm.selected_row().expect("row").cells;
+    assert!(cells[2].contains(crate::sys::PRIORITIES[0].0) && cells[2] != crate::model::rule_action(&crate::store::Rule { enabled: true, ..rule.clone() }));
+    // the rule's menu: Priority (one of five ticked), turn on, a line, Delete
+    let items = tm.row_menu();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0].sub.iter().filter(|m| m.radio == Some(true)).count(), 1);
+    assert!(items[2].sep && items[3].danger);
+    assert_eq!(tm.head_actions().iter().filter(|a| a.0 == HeadAct::Do(Act::RuleToggle)).count(), 1);
+    // another class keeps it off; turning it on and off again goes by the menu act and the head's button alike
+    let mut cx = Cx::default();
+    tm.do_act(Act::RulePrio(crate::sys::PRIORITIES[3].1), &mut cx);
+    assert!(!tm.selected_rule().expect("rule").enabled);
+    tm.do_act(Act::RuleToggle, &mut cx);
+    assert!(tm.selected_rule().expect("rule").enabled);
+    click(&mut tm, ID_ACT);
+    assert!(!tm.selected_rule().expect("rule").enabled, "the first button of the Rules head is the on/off one");
+    // a CPU rule can go off too, and has no Priority in its menu
+    tm.select_at(0);
+    let items = tm.row_menu();
+    assert!(items.iter().all(|m| m.sub.is_empty()) && items.len() == 3);
+    tm.do_act(Act::RuleToggle, &mut cx);
+    assert!(!tm.d.rules[0].enabled);
+    let (cpu_rule, now) = (tm.d.rules[0].clone(), tm.selected_row().expect("row").cells[2].clone());
+    assert_ne!(now, crate::model::rule_action(&crate::store::Rule { enabled: true, ..cpu_rule }), "its action says it is off");
 }
 
 #[test]

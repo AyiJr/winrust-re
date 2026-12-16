@@ -230,6 +230,9 @@ impl ui::Backend for RealBackend {
     fn version(&self) -> String {
         update::current().to_string()
     }
+    fn installed_version(&self) -> Option<String> {
+        update::installed()
+    }
     fn newer(&self) -> Option<String> {
         update::look_for_update()
     }

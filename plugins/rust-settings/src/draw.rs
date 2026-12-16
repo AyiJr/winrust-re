@@ -221,6 +221,12 @@ impl Settings {
                 v.push(ExpItem::Note(t!("До 15 букв, цифр или дефисов. Применится после перезагрузки.", "Up to 15 letters, digits or hyphens. Takes effect after a restart.").into()));
                 v.push(ExpItem::Acts(vec![Act { label: t!("Сохранить", "Save").into(), kind: BKind::Primary, busy: false }, Act { label: t!("Отмена", "Cancel").into(), kind: BKind::Quiet, busy: false }]));
             }
+            Row::Cycle(_, _, Op::ExName) => {
+                v.push(ExpItem::Field(Fid::Excl, "node_modules, .git, target\u{2026}"));
+                err(&mut v);
+                let typed = !self.fields.excl.text.trim().is_empty();
+                v.push(ExpItem::Acts(vec![Act { label: t!("Добавить", "Add", ja: "追加", pt: "Adicionar", zh: "添加").into(), kind: if typed { BKind::Primary } else { BKind::Quiet }, busy: false }]));
+            }
             Row::Cycle(_, _, Op::Try) => v.push(ExpItem::Field(Fid::Try, t!("Удерживайте клавишу здесь, чтобы почувствовать скорость повтора", "Hold down a key here to feel the repeat speed"))),
             Row::Item(_, _, Cmd::NotifyApp(_)) if open => {
                 let cur = l.cur.unwrap_or(0);
@@ -368,7 +374,7 @@ impl Settings {
         let searching = !self.q.text.trim().is_empty();
         let wu_count = self.wu_badge;
         for i in 0..PAGES {
-            let y = 122.0 + 36.0 * i as f32 + 10.0 * [5, 11, 13].iter().filter(|&&g| i >= g).count() as f32;
+            let y = 122.0 + 36.0 * i as f32 + 10.0 * [5, 12, 14].iter().filter(|&&g| i >= g).count() as f32;
             let r = Rect::new(10.0, y, 215.0, 34.0);
             let cur = !searching && i == self.page;
             let hot = f.focusable(ID_NAV + i as Id, r);
@@ -561,7 +567,7 @@ impl Settings {
         if !first {
             c.fill(Rect::new(card.x, y - 1.0, card.w, 1.0), 0.0, ink(0.06));
         }
-        let clickable = matches!(l.row, Row::Wifi(..) | Row::Adapter(..) | Row::Ext(..)) || matches!(l.row, Row::Cycle(_, _, Op::Hidden)) || matches!(l.row, Row::Item(_, _, Cmd::BtUnpair(_) | Cmd::NotifyApp(_) | Cmd::PrivGo(_) | Cmd::OpenSecurity | Cmd::WuUninstall | Cmd::WuAdvanced));
+        let clickable = matches!(l.row, Row::Wifi(..) | Row::Adapter(..) | Row::Ext(..)) || matches!(l.row, Row::Cycle(_, _, Op::Hidden)) || matches!(l.row, Row::Item(_, _, Cmd::BtUnpair(_) | Cmd::NotifyApp(_) | Cmd::PrivGo(_) | Cmd::OpenSecurity | Cmd::WuUninstall | Cmd::WuAdvanced | Cmd::ExFolder));
         let mut hover = 0.0;
         if clickable {
             let hot = f.item(row_id(flat, P_BODY), r);
@@ -689,7 +695,7 @@ impl Settings {
                 v.push(RItem::Switch(l.on, l.dis));
             }
             Row::Gauge(..) => v.push(RItem::Slider { w: 260.0, v: l.vol, mute: None }),
-            Row::Cycle(_, _, Op::Try) => {}
+            Row::Cycle(_, _, Op::Try | Op::ExName) => {}
             Row::Cycle(_, _, Op::Accent) => v.push(RItem::Swatches(l.opts.len(), l.cur.unwrap_or(usize::MAX))),
             Row::Cycle(_, _, op) if is_seg(*op) && !l.opts.is_empty() && !matches!(op, Op::Topology | Op::Plan) => v.push(RItem::Seg(l.opts.clone(), l.cur.unwrap_or(usize::MAX))),
             Row::Info(..) => {
@@ -750,7 +756,8 @@ impl Settings {
                         v.push(RItem::Btns(btns));
                     }
                 }
-                Cmd::WuUninstall | Cmd::WuAdvanced => v.push(RItem::Chev(false)),
+                Cmd::WuUninstall | Cmd::WuAdvanced | Cmd::ExFolder => v.push(RItem::Chev(false)),
+                Cmd::ExRemove(_) => v.push(RItem::Btns(vec![RBtn { label: t!("Убрать", "Remove", ja: "削除", pt: "Remover", zh: "删除").into(), kind: BKind::Quiet, busy: false, dis: false }])),
                 _ => {}
             },
             Row::Adapter(_, open) => v.push(RItem::Chev(*open)),
@@ -977,7 +984,7 @@ impl Settings {
                         let fr = Rect::new(x, y, w, 32.0);
                         let st = winrust_ui::widgets::field::FieldStyle { radius: 8.0, ..winrust_ui::widgets::field::FieldStyle::INPUT };
                         field_with(c, f, id, fr, self.fields.get(*fid), ph, &st);
-                        if !self.field_err.is_empty() && self.field_err_key == key && matches!(fid, Fid::Pass | Fid::Pass2 | Fid::Pc) {
+                        if !self.field_err.is_empty() && self.field_err_key == key && matches!(fid, Fid::Pass | Fid::Pass2 | Fid::Pc | Fid::Excl) {
                             c.ring(fr, 8.0, 1.0, RED);
                         }
                     }

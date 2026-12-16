@@ -412,6 +412,35 @@ impl Os for Demo {
         self.with(|s| s.menu.iter_mut().flatten().find(|e| e.clsid == clsid && e.lock == menu::Lock::Free && e.on != on).map(|e| e.on = on).is_some())
     }
 
+    fn excl_text(&self) -> String {
+        self.with(|s| s.excl.clone())
+    }
+    fn excl_save(&self, text: &str) -> bool {
+        self.note(format!("excl_save {}", text.replace("\r\n", " | ").replace('\n', " | ")));
+        self.with(|s| s.excl = text.to_string());
+        true
+    }
+    fn excl_drives(&self) -> Vec<char> {
+        vec!['C', 'D', 'E', 'W']
+    }
+    fn excl_drive_label(&self, d: char) -> String {
+        match d {
+            'C' => "Local disk",
+            'D' => "Data",
+            'E' => "Backup \u{b7} USB",
+            _ => "Network drive",
+        }
+        .into()
+    }
+    fn excl_pick_folder(&self, _owner: isize) -> Option<String> {
+        self.note("excl_pick_folder");
+        Some(r"D:\Work\Termoland\renders".into()) // what the mockup's click adds
+    }
+    fn search_old(&self) -> bool {
+        self.with(|s| s.excl_old)
+    }
+    fn search_probe(&self, _done: Ping) {}
+
     fn night_kelvin(&self) -> u32 {
         self.with(|s| s.night)
     }

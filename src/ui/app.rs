@@ -7,13 +7,13 @@ use winrust_common::Lang;
 use winrust_ui::anim;
 use winrust_ui::core::App;
 use winrust_ui::frame::{Button, Cx, Frame, Id, Mods};
-use winrust_ui::gfx::{Canvas, Picture};
-use winrust_ui::widgets::overlay::Dialog;
+use winrust_ui::gfx::{Canvas, Picture, Rect};
+use winrust_ui::widgets::overlay::{Dialog, MenuItem};
 use winrust_ui::widgets::scroll::{self, bar_id};
 use winrust_ui::widgets::scroll_model::Scroll;
 
 use super::catalog::{ROWS, Shot, index_of};
-use super::model::{Backend, Job, Model, Shared, Step, run_job};
+use super::model::{Backend, Job, Model, Pick, Shared, Step, run_job};
 use super::preview;
 use super::text::{T, t};
 use crate::selection::RUST_EXPLORER;
@@ -27,7 +27,16 @@ pub const ID_CANCEL: Id = 55;
 pub const ID_BACK: Id = 56;
 pub const ID_SIGN_OUT: Id = 57;
 pub const ID_NEWER: Id = 58;
+pub const ID_UPDATE_MENU: Id = 59; // the arrow beside "Update": its menu
 pub const ID_OD: Id = 60;
+// "Update > Choose modules…": the dialog's items (the list's bar is the next id after the list's)
+pub const ID_PICK_LIST: Id = 70;
+pub const ID_PICK_SCRIM: Id = 72;
+pub const ID_PICK_PANEL: Id = 73;
+pub const ID_PICK_ALL: Id = 74;
+pub const ID_PICK_CANCEL: Id = 75;
+pub const ID_PICK_OK: Id = 76;
+pub const ID_PICK_ROW: Id = 600; // + the row's place in the dialog
 pub const ID_GROUP: Id = 200; // + group
 pub const ID_SAFE: Id = 210; // "Safe set", in the first group's heading
 pub const ID_LANG: Id = 300; // + language
@@ -35,6 +44,8 @@ pub const ID_ROW: Id = 400; // + row of the table
 
 /// `Cx::dialog`: what comes back as `App::command`.
 const TAG_DIALOG: u32 = 1;
+/// `Cx::menu` of the update arrow: 0 is "Everything installed", 1 "Choose modules…".
+const TAG_UPDATE: u32 = 2;
 
 /// What a worker posts (`WM_APP + n`).
 pub const MSG_JOB: u32 = 0x8000 + 1;
@@ -98,6 +109,14 @@ pub struct Installer {
     pub shot_fresh: bool,
     pub(super) ok_fresh: bool,
     pending: Option<Pending>,
+    /// "Choose modules…" is open: the installed modules with a box each.
+    pub pick: Option<Pick>,
+    pub(super) pick_scroll: Scroll,
+    /// The release the installed modules came from, read when the dialog opened.
+    pub(super) pick_from: Option<String>,
+    pub(super) pick_fresh: bool,
+    /// Where the update arrow was drawn: the menu hangs from it.
+    pub(super) update_at: Rect,
     pub od: bool,
     pub(super) elevated: bool,
     pub(super) version: String,
@@ -114,6 +133,12 @@ pub struct Installer {
 #[must_use]
 pub fn row_of_id(id: Id) -> Option<usize> {
     (ID_ROW..ID_ROW + ROWS.len() as Id).contains(&id).then(|| (id - ID_ROW) as usize)
+}
+
+/// Place of a row in the choice dialog the id of an item stands for.
+#[must_use]
+pub fn pick_row_of_id(id: Id) -> Option<usize> {
+    (ID_PICK_ROW..ID_PICK_ROW + ROWS.len() as Id).contains(&id).then(|| (id - ID_PICK_ROW) as usize)
 }
 
 impl Installer {
@@ -140,6 +165,11 @@ impl Installer {
             shot_fresh: true,
             ok_fresh: true,
             pending: None,
+            pick: None,
+            pick_scroll: Scroll::default(),
+            pick_from: None,
+            pick_fresh: false,
+            update_at: Rect::default(),
             cancelling: false,
             last_pos: 0,
             last_focus: None,
@@ -355,6 +385,102 @@ impl Installer {
         self.ask(Pending::Apply(steps), dialog(title, &text, ok, danger, t), cx);
     }
 
+    /// "Update": everything installed is put in again, after one question.
+    fn update_all(&mut self, cx: &mut Cx) {
+        let steps = self.model.update_steps();
+        if !steps.is_empty() {
+            let t = self.t();
+            self.ask(Pending::Update(steps), dialog(t.up_title, t.up_text, t.up_ok, false, t), cx);
+        }
+    }
+
+    /// The arrow beside "Update": a menu with the two ways of updating.
+    fn update_menu(&mut self, cx: &mut Cx) {
+        let n = self.model.update_steps().len();
+        if n == 0 {
+            return;
+        }
+        let t = self.t();
+        let items = vec![
+            MenuItem::new(t.upd_all).icon(UPDATE_ALL).kbd(t.modules_n(n)).value(0),
+            MenuItem::new(t.upd_pick).icon(UPDATE_PICK).value(1),
+        ];
+        cx.menu(TAG_UPDATE, items, self.update_at);
+    }
+
+    /// "Choose modules…": the dialog of the installed modules, all ticked.
+    pub fn open_pick(&mut self, cx: &mut Cx) {
+        let steps = self.model.update_steps();
+        if steps.is_empty() {
+            return;
+        }
+        self.pick = Some(Pick::new(steps));
+        self.pick_from = self.be.installed_version();
+        self.pick_scroll = Scroll::default();
+        self.pick_fresh = true;
+        cx.focus(ID_PICK_OK);
+    }
+
+    /// A click while the choice dialog is open: only its own items count.
+    fn click_pick(&mut self, id: Id, cx: &mut Cx) {
+        match id {
+            ID_PICK_SCRIM | ID_PICK_CANCEL => self.pick = None,
+            ID_PICK_ALL => {
+                if let Some(p) = &mut self.pick {
+                    p.toggle_all();
+                }
+            }
+            ID_PICK_OK => {
+                let steps = self.pick.as_ref().map(Pick::chosen).unwrap_or_default();
+                if !steps.is_empty() && self.phase == Phase::Idle && self.elevated {
+                    self.pick = None;
+                    self.start_job(steps, false, cx);
+                }
+            }
+            i => {
+                if let (Some(k), Some(p)) = (pick_row_of_id(i), &mut self.pick) {
+                    p.toggle(k);
+                }
+            }
+        }
+        cx.invalidate();
+    }
+
+    /// A key while the choice dialog is open: Esc closes it, Tab and the arrows stay inside it, Enter with nothing in hand is its button.
+    fn key_pick(&mut self, vk: u32, m: Mods, cx: &mut Cx) -> bool {
+        const TAB: u32 = 0x09;
+        const ENTER: u32 = 0x0D;
+        const ESC: u32 = 0x1B;
+        const UP: u32 = 0x26;
+        const DOWN: u32 = 0x28;
+        let Some(p) = &self.pick else { return false };
+        let rows = (0..p.steps.len()).map(|k| ID_PICK_ROW + k as Id);
+        let ok = (p.count() > 0).then_some(ID_PICK_OK);
+        let order: Vec<Id> = std::iter::once(ID_PICK_ALL).chain(rows.clone()).chain([ID_PICK_CANCEL]).chain(ok).collect();
+        let at = cx.focus.and_then(|f| order.iter().position(|&o| o == f));
+        let step = |d: isize, from: Option<usize>| order[from.map_or(if d > 0 { 0 } else { order.len() - 1 }, |i| (i as isize + d).rem_euclid(order.len() as isize) as usize)];
+        match vk {
+            ESC => self.pick = None,
+            TAB => cx.focus(step(if m.shift { -1 } else { 1 }, at)),
+            UP | DOWN => {
+                let list: Vec<Id> = rows.collect();
+                let i = cx.focus.and_then(|f| list.iter().position(|&o| o == f));
+                let to = match i {
+                    Some(i) => (i as isize + if vk == DOWN { 1 } else { -1 }).clamp(0, list.len() as isize - 1) as usize,
+                    None => 0,
+                };
+                if let Some(&id) = list.get(to) {
+                    cx.focus(id);
+                }
+            }
+            // on a focused item Enter is that item's click (the host does it); on none, the button
+            ENTER if at.is_none() => self.click_pick(ID_PICK_OK, cx),
+            _ => return false,
+        }
+        cx.invalidate();
+        true
+    }
+
     fn ask(&mut self, p: Pending, d: Dialog, cx: &mut Cx) {
         self.pending = Some(p);
         cx.dialog(TAG_DIALOG, d);
@@ -391,6 +517,9 @@ fn dialog(title: &str, text: &str, ok: &str, danger: bool, t: &T) -> Dialog {
 
 const WARN: &str = "M12 3l9.5 17h-19zM12 10v4.5M12 17.5h.01";
 const INFO: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01";
+/// The two rows of the update menu (the mockup's icons).
+const UPDATE_ALL: &str = "M20 12a8 8 0 1 1-2.6-5.9M20 4.5V9h-4.5";
+const UPDATE_PICK: &str = "M5 12.5l4.5 4.5L19 7.5M4 5h7M4 19h5";
 
 impl App for Installer {
     fn title(&self) -> String {
@@ -422,6 +551,9 @@ impl App for Installer {
     }
 
     fn click(&mut self, id: Id, _b: Button, _x: f32, _y: f32, cx: &mut Cx) {
+        if self.pick.is_some() {
+            return self.click_pick(id, cx);
+        }
         match id {
             i if row_of_id(i).is_some() => {
                 let r = row_of_id(i).unwrap_or_default();
@@ -437,13 +569,8 @@ impl App for Installer {
                 let t = self.t();
                 self.ask(Pending::RemoveAll, dialog(t.rm_title, t.rm_text, t.rm_ok, true, t), cx);
             }
-            ID_UPDATE if self.phase == Phase::Idle && self.elevated => {
-                let steps = self.model.update_steps();
-                if !steps.is_empty() {
-                    let t = self.t();
-                    self.ask(Pending::Update(steps), dialog(t.up_title, t.up_text, t.up_ok, false, t), cx);
-                }
-            }
+            ID_UPDATE if self.phase == Phase::Idle && self.elevated => self.update_all(cx),
+            ID_UPDATE_MENU if self.phase == Phase::Idle && self.elevated => self.update_menu(cx),
             ID_INSTALL => self.apply(cx),
             ID_CANCEL if self.phase == Phase::Busy && !self.cancelling => {
                 self.cancelling = true;
@@ -467,6 +594,8 @@ impl App for Installer {
     fn down(&mut self, id: Id, _b: Button, _x: f32, y: f32, _cx: &mut Cx) {
         if id == bar_id(ID_LIST) {
             scroll::bar_down(&mut self.scroll, y, anim::now_ms());
+        } else if id == bar_id(ID_PICK_LIST) {
+            scroll::bar_down(&mut self.pick_scroll, y, anim::now_ms());
         }
     }
 
@@ -474,24 +603,34 @@ impl App for Installer {
         if id == bar_id(ID_LIST) {
             scroll::bar_drag(&mut self.scroll, y, anim::now_ms());
             cx.invalidate();
+        } else if id == bar_id(ID_PICK_LIST) {
+            scroll::bar_drag(&mut self.pick_scroll, y, anim::now_ms());
+            cx.invalidate();
         }
     }
 
     fn release(&mut self, id: Id, _cx: &mut Cx) {
         if id == bar_id(ID_LIST) {
             scroll::bar_up(&mut self.scroll);
+        } else if id == bar_id(ID_PICK_LIST) {
+            scroll::bar_up(&mut self.pick_scroll);
         }
     }
 
     fn wheel_at(&mut self, _id: Option<Id>, x: f32, y: f32, _dx: f32, dy: f32, _m: Mods, cx: &mut Cx) {
-        if scroll::wheel(&mut self.scroll, Some((x, y)), dy, 54.0, anim::now_ms()) {
+        // the dialog over the window takes the wheel: the list under it stays where it is
+        let list = if self.pick.is_some() { &mut self.pick_scroll } else { &mut self.scroll };
+        if scroll::wheel(list, Some((x, y)), dy, if self.pick.is_some() { 48.0 } else { 54.0 }, anim::now_ms()) {
             cx.invalidate();
         }
     }
 
-    fn key(&mut self, vk: u32, _m: Mods, cx: &mut Cx) -> bool {
+    fn key(&mut self, vk: u32, m: Mods, cx: &mut Cx) -> bool {
         const UP: u32 = 0x26;
         const DOWN: u32 = 0x28;
+        if self.pick.is_some() {
+            return self.key_pick(vk, m, cx);
+        }
         if self.phase != Phase::Idle {
             return false;
         }
@@ -505,6 +644,17 @@ impl App for Installer {
     }
 
     fn command(&mut self, tag: u32, choice: usize, cx: &mut Cx) {
+        if tag == TAG_UPDATE {
+            if self.phase == Phase::Idle && self.elevated {
+                match choice {
+                    0 => self.update_all(cx),
+                    1 => self.open_pick(cx),
+                    _ => {}
+                }
+            }
+            cx.invalidate();
+            return;
+        }
         if tag != TAG_DIALOG {
             return;
         }
@@ -545,6 +695,10 @@ impl Installer {
             return;
         }
         self.last_focus = focus;
+        if let Some(k) = focus.and_then(pick_row_of_id).filter(|_| self.pick.is_some()) {
+            // the dialog's list follows the key: a row (and the 4 of padding above it) comes into view
+            self.pick_scroll.ensure_visible(Self::pick_row_y(k) - 4.0, 48.0 + 8.0, now);
+        }
         if let Some(r) = focus.and_then(row_of_id) {
             if self.phase == Phase::Idle {
                 self.set_peek(r);

@@ -9,7 +9,7 @@ impl App for Settings {
     }
 
     fn min_size(&self) -> (f32, f32) {
-        (720.0, 696.0) // the sidebar of fifteen pages ends at 690: every page stays in reach
+        (720.0, 732.0) // the sidebar of sixteen pages ends at 726: every page stays in reach
     }
 
     fn caption_height(&self) -> f32 {
@@ -106,7 +106,7 @@ impl App for Settings {
             _ => {}
         }
         self.hold = None;
-        for f in [Fid::User, Fid::Pass, Fid::Ssid, Fid::Pass2, Fid::Proxy, Fid::Pac, Fid::Try, Fid::Pin] {
+        for f in [Fid::User, Fid::Pass, Fid::Ssid, Fid::Pass2, Fid::Proxy, Fid::Pac, Fid::Try, Fid::Pin, Fid::Excl] {
             self.fields.get(f).mouse_up();
         }
         if let Some(d) = self.arr.take() {

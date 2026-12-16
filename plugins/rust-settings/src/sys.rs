@@ -108,3 +108,49 @@ pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
     winrust_common::deskwall::main_to_bar(); // a desktop of the bar's with a picture of its own would hide it
     Ok(())
 }
+
+/// What to call drive `d` in a list: its volume label, else what kind of drive it is. A network drive is never asked for its label
+/// (a share that is gone would make the window wait).
+pub fn drive_label(d: char) -> String {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    let root = wide(&format!("{d}:\\"));
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) }; // 2 removable, 3 fixed, 4 network, 5 disc
+    let network = t!("Сетевой диск", "Network drive", ja: "ネットワーク ドライブ", pt: "Unidade de rede", zh: "网络驱动器");
+    if kind == 4 {
+        return network.into();
+    }
+    let mut name = [0u16; 261];
+    let ok = unsafe { GetVolumeInformationW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32, null_mut(), null_mut(), null_mut(), null_mut(), 0) };
+    let n = name.iter().position(|&c| c == 0).unwrap_or(0);
+    if ok != 0 && n > 0 {
+        return String::from_utf16_lossy(&name[..n]);
+    }
+    match kind {
+        2 => t!("Съёмный диск", "Removable drive", ja: "リムーバブル ドライブ", pt: "Unidade removível", zh: "可移动驱动器"),
+        5 => t!("Дисковод", "Disc drive", ja: "ディスク ドライブ", pt: "Unidade de disco", zh: "光盘驱动器"),
+        _ => t!("Локальный диск", "Local disk", ja: "ローカル ディスク", pt: "Disco local", zh: "本地磁盘"),
+    }
+    .into()
+}
+
+/// The shell's folder chooser: the folder picked, None when it was cancelled. The window thread has COM (apartment) from `audio::init`.
+pub fn pick_folder(owner: HWND) -> Option<String> {
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW},
+    };
+    let title = wide(t!("Какую папку исключить из поиска?", "Which folder should search leave out?", ja: "検索から除外するフォルダーを選んでください", pt: "Qual pasta a pesquisa deve ignorar?", zh: "要从搜索中排除哪个文件夹？"));
+    let mut shown = [0u16; 260];
+    // SAFETY: BROWSEINFOW is plain data; the title and the name buffer outlive the call.
+    let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    (bi.hwndOwner, bi.pszDisplayName, bi.lpszTitle, bi.ulFlags) = (owner, shown.as_mut_ptr(), title.as_ptr(), BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE);
+    let pidl = unsafe { SHBrowseForFolderW(&bi) };
+    if pidl.is_null() {
+        return None;
+    }
+    let mut path = [0u16; 260];
+    let ok = unsafe { SHGetPathFromIDListW(pidl, path.as_mut_ptr()) };
+    unsafe { CoTaskMemFree(pidl as _) };
+    let n = path.iter().position(|&c| c == 0).unwrap_or(0);
+    (ok != 0 && n > 0).then(|| String::from_utf16_lossy(&path[..n]))
+}

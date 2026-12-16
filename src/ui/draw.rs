@@ -9,9 +9,13 @@ use winrust_ui::widgets::look as ui_look;
 use winrust_ui::widgets::look::{T1, T2, T3};
 use winrust_ui::widgets::scroll;
 
-use super::app::{ID_BACK, ID_CANCEL, ID_GROUP, ID_INSTALL, ID_LANG, ID_LIST, ID_NEWER, ID_OD, ID_REMOVE_ALL, ID_ROW, ID_SAFE, ID_SIGN_OUT, ID_UPDATE, Installer, LANGS, Phase, Run};
+use super::app::{
+    ID_BACK, ID_CANCEL, ID_GROUP, ID_INSTALL, ID_LANG, ID_LIST, ID_NEWER, ID_OD, ID_PICK_ALL, ID_PICK_CANCEL, ID_PICK_LIST, ID_PICK_OK, ID_PICK_PANEL, ID_PICK_ROW, ID_PICK_SCRIM, ID_REMOVE_ALL, ID_ROW, ID_SAFE,
+    ID_SIGN_OUT, ID_UPDATE, ID_UPDATE_MENU, Installer, LANGS, Phase, Run,
+};
 use super::catalog::{FOLDER_BACK, FOLDER_FRONT, ListCard, PIC_H, PIC_W, PULSE_BOX, PULSE_LINE, ROWS, Tile};
 use super::look;
+use super::model::version_change;
 use super::text::pick;
 
 pub const TITLE_H: f32 = 56.0;
@@ -26,8 +30,10 @@ const K_CARD: i32 = 9001; // and the next
 const K_TEXT: i32 = 9003; // and the next
 const K_OK: i32 = 9005;
 const K_BAR: i32 = 9006;
+const K_PICK: i32 = 9007;
 
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
+const DASH: &str = "M6 12h12";
 const SPIN: &str = "M12 3a9 9 0 1 0 9 9";
 const CLOSE: &str = "M7 7l10 10M17 7L7 17";
 const INFO: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01";
@@ -121,6 +127,9 @@ impl Installer {
         self.draw_pane(c, f, Rect::new(LIST_W, TITLE_H, (w - LIST_W).max(0.0), body_h));
         self.draw_title(c, f, w);
         self.draw_footer(c, f, w, h);
+        if self.pick.is_some() {
+            self.draw_pick(c, f, w, h);
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -694,7 +703,7 @@ impl Installer {
                 let (bg, fg) = if enabled { (T1, look::INSTALL_FG) } else { (Rgba::white(0.08), look::T4) };
                 put.add(c, f, ID_INSTALL, &label, 600, 18.0, 170.0, bg, fg, Rgba::pure_white(0.1), enabled);
                 let can = self.elevated && self.model.any_installed();
-                put.add(c, f, ID_UPDATE, t.update, 500, 14.0, 0.0, ghost, if can { T1 } else { look::T4 }, ghost_lift, can);
+                self.update_at = put.split(c, f, t.update, t.upd_opts, ghost, if can { T1 } else { look::T4 }, ghost_lift, can);
                 put.add(c, f, ID_REMOVE_ALL, t.remove_all, 500, 14.0, 0.0, none, look::REMOVE, Rgba::new(229.0 / 255.0, 72.0 / 255.0, 77.0 / 255.0, 0.14), self.elevated);
                 let (n, mb) = self.model.selected();
                 let x = 18.0;
@@ -722,6 +731,133 @@ impl Installer {
     }
 }
 
+/// A box of the choice dialog (18, radius 5): empty, ticked, or with a dash (some of the list is ticked). `state` 0, 1, 2.
+fn checkbox(c: &mut Canvas<'_>, f: &mut Frame<'_>, id: Id, b: Rect, state: u8) {
+    let k = f.tween(id, 2, f32::from(state > 0), 140, SPRING);
+    c.fill(b, 5.0, ui_look::accent().fade(k));
+    c.ring(b, 5.0, 1.5, Rgba::white(0.3).fade(1.0 - k));
+    if k > 0.01 {
+        c.icon(if state == 2 { CHECK } else { DASH }, (b.cx(), b.cy()), 11.0, 3.6, Rgba::pure_white(1.0).fade(k), 0.0);
+    }
+}
+
+/// A module's tile at 28 (the choice dialog's rows): the same tile as in the list, smaller.
+fn mini_tile(c: &mut Canvas<'_>, tile: Rect, row: usize) {
+    match ROWS[row].tile {
+        Tile::Gradient(a, b) => {
+            c.gradient_angle(tile, 8.0, 140.0, &[(0.0, look::rgb(a)), (1.0, look::rgb(b))]);
+            c.icon(ROWS[row].icon, (tile.cx(), tile.cy()), 15.0, 2.2, Rgba::pure_white(1.0), 0.0);
+        }
+        Tile::Folder => {
+            c.fill(tile, 8.0, Rgba::white(0.06));
+            c.glyph(FOLDER_BACK, (tile.cx(), tile.cy()), 20.0, look::rgb(0xd99a16));
+            c.glyph(FOLDER_FRONT, (tile.cx(), tile.cy()), 20.0, look::rgb(0xf6c453));
+        }
+        Tile::Pulse => {
+            c.fill(tile, 8.0, Rgba::white(0.06));
+            c.glyph(PULSE_BOX, (tile.cx(), tile.cy()), 20.0, look::rgb(0x1f6f48));
+            c.icon(PULSE_LINE, (tile.cx(), tile.cy()), 20.0, 2.0, look::rgb(0x7ff0b4), 0.0);
+        }
+    }
+    c.ring(tile, 8.0, 1.0, Rgba::white(0.1));
+}
+
+// the choice dialog's measures, from the mockup (460 wide, up to 500 high; rows of 48)
+const PICK_W: f32 = 460.0;
+const PICK_MAX_H: f32 = 500.0;
+const PICK_ROW_H: f32 = 48.0;
+const PICK_FOOT_H: f32 = 66.0;
+
+impl Installer {
+    /// Where the row `k` of the choice dialog is in its list's content (DIPs from the top).
+    pub(super) fn pick_row_y(k: usize) -> f32 {
+        4.0 + PICK_ROW_H * k as f32
+    }
+
+    /// "Update > Choose modules…": a dialog over the window, the installed modules with a box and "0.8.3 → 0.8.4" each.
+    fn draw_pick(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, w: f32, h: f32) {
+        let Some(pick) = self.pick.clone() else { return };
+        let t = self.t();
+        let (n, on) = (pick.steps.len(), pick.count());
+        let win = Rect::new(0.0, 0.0, w, h);
+        let e = play(f, K_PICK, std::mem::take(&mut self.pick_fresh), 220, 0, SPRING);
+        // the scrim takes every click and every hover that is not the dialog's
+        f.item(ID_PICK_SCRIM, win);
+        c.fill(win, 0.0, Rgba::css(5, 6, 10, 0.55).fade(e));
+        // the height: the head, the all-box, a hairline, the list (scrolls past what the 500 leaves it) and the buttons
+        let dw = PICK_W.min(w - 32.0);
+        let inner = dw - 44.0;
+        let body = Font::new(13.0, 400);
+        let sub_lines = c.lines(t.ud_sub, body, inner) as f32;
+        let head_h = 22.0 + 20.0 + 6.0 + sub_lines * 20.0 + 6.0;
+        let fixed = head_h + (8.0 + 34.0 + 2.0) + (4.0 + 1.0 + 4.0) + PICK_FOOT_H;
+        let content_h = 4.0 + PICK_ROW_H * n as f32 + 8.0;
+        let dh = (fixed + content_h).min(PICK_MAX_H).min(h - 32.0).max(fixed + PICK_ROW_H);
+        let r = Rect::new(((w - dw) / 2.0).round(), ((h - dh) / 2.0).round(), dw, dh);
+        let all = Rect::new(r.x + 12.0, r.y + head_h + 8.0, dw - 24.0, 34.0);
+        let sep_y = all.y + all.h + 2.0 + 4.0;
+        let view = Rect::new(r.x, sep_y + 1.0 + 4.0, dw, dh - fixed);
+        let foot = Rect::new(r.x, r.y + dh - PICK_FOOT_H, dw, PICK_FOOT_H);
+        let to = version_change(self.pick_from.as_deref(), &self.version);
+        let can = self.elevated && self.phase == Phase::Idle;
+        let mut sc = std::mem::take(&mut self.pick_scroll);
+        let row_w = dw - 24.0 - if sc.scrollable() { 10.0 } else { 0.0 };
+        let mono = Font::new(12.0, 400).tabular();
+        c.faded(e, |c| {
+            c.transformed(r.cx(), r.cy(), 0.97 + 0.03 * e, 0.0, 8.0 * (1.0 - e), |c| {
+                f.item(ID_PICK_PANEL, r); // a click on the dialog itself is not a click on the scrim
+                c.outside(r, 16.0, |c| c.shadow(r, 16.0, 30.0, 80.0, Rgba::css(0, 0, 0, 0.55)));
+                c.fill(r, 16.0, look::WIN);
+                c.ring(r.inset(-1.0), 17.0, 1.0, Rgba::css(0, 0, 0, 0.6));
+                c.ring(r, 16.0, 1.0, Rgba::white(0.08));
+                c.text(t.ud_title, Rect::new(r.x + 22.0, r.y + 22.0, inner, 20.0), Font::new(16.0, 600).tracking(-0.01), T1, Align::Start);
+                c.text_wrapped(t.ud_sub, Rect::new(r.x + 22.0, r.y + 22.0 + 20.0 + 6.0, inner, sub_lines * 20.0), body, T2, 20.0, 0);
+                // the box over the list: all, some (a dash), none
+                let hot = f.focusable(ID_PICK_ALL, all);
+                f.hand();
+                c.fill(all, 10.0, Rgba::white(0.06 * hot.hover));
+                let state = if on == n { 2 } else { u8::from(on > 0) };
+                checkbox(c, f, ID_PICK_ALL, Rect::new(all.x + 10.0, all.cy() - 9.0, 18.0, 18.0), state);
+                c.text_fit(&t.ud_count(on, n), Rect::new(all.x + 10.0 + 18.0 + 12.0, all.y, all.w - 50.0, all.h), Font::new(12.5, 400), T2, Align::Start);
+                focus_ring(c, all, 10.0, hot);
+                c.fill(Rect::new(r.x + 22.0, sep_y, dw - 44.0, 1.0), 0.0, Rgba::white(0.07));
+                scroll::scroll(c, f, ID_PICK_LIST, view, &mut sc, content_h, |c, f, v| {
+                    for (k, s) in pick.steps.iter().enumerate() {
+                        let y = v.at(Self::pick_row_y(k));
+                        if y > view.y + view.h || y + PICK_ROW_H < view.y {
+                            continue;
+                        }
+                        let row = Rect::new(view.x + 12.0, y, row_w, PICK_ROW_H);
+                        let id = ID_PICK_ROW + k as Id;
+                        let hot = f.focusable(id, row);
+                        f.hand();
+                        c.fill(row, 10.0, Rgba::white(0.06 * hot.hover));
+                        checkbox(c, f, id, Rect::new(row.x + 10.0, row.cy() - 9.0, 18.0, 18.0), if pick.on[k] { 2 } else { 0 });
+                        let tile = Rect::new(row.x + 10.0 + 18.0 + 12.0, row.cy() - 14.0, 28.0, 28.0);
+                        mini_tile(c, tile, s.row);
+                        let vw = c.measure(&to, mono).ceil();
+                        let nx = tile.x + tile.w + 12.0;
+                        c.text_fit(ROWS[s.row].name, Rect::new(nx, row.y, (row.x + row.w - 10.0 - vw - 12.0 - nx).max(20.0), row.h), Font::new(13.0, 500), T1, Align::Start);
+                        c.text(&to, Rect::new(row.x + row.w - 10.0 - vw - 2.0, row.y, vw + 2.0, row.h), mono, T3, Align::End);
+                        focus_ring(c, row, 10.0, hot);
+                    }
+                });
+                // the buttons: the cancel, and the one that says what it will do
+                c.fill(Rect::new(foot.x, foot.y, foot.w, 1.0), 0.0, Rgba::white(0.07));
+                let ok_label = t.ud_ok(on);
+                let ok_w = (c.measure(&ok_label, Font::new(13.0, 600)).ceil() + 36.0).max(150.0);
+                let ok = Rect::new(foot.x + foot.w - 18.0 - ok_w, foot.y + 14.0, ok_w, 38.0);
+                let on_ok = on > 0 && can;
+                let (bg, fg) = if on_ok { (T1, look::INSTALL_FG) } else { (Rgba::white(0.08), look::T4) };
+                button(c, f, ID_PICK_OK, ok, &ok_label, 600, bg, fg, Rgba::pure_white(0.1), on_ok);
+                let cw = c.measure(t.cancel, Font::new(13.0, 500)).ceil() + 32.0;
+                button(c, f, ID_PICK_CANCEL, Rect::new(ok.x - 8.0 - cw, ok.y, cw, 38.0), t.cancel, 500, Rgba::white(0.06), T1, Rgba::white(0.09), true);
+            });
+        });
+        self.pick_scroll = sc;
+    }
+}
+
 /// The footer's buttons, laid out from the right edge inwards, 10 apart.
 struct Puts {
     right: f32,
@@ -735,6 +871,39 @@ impl Puts {
         let b = Rect::new(self.right - bw, self.y, bw, 38.0);
         self.right -= bw + 10.0;
         button(c, f, id, b, label, weight, bg, fg, lift, enabled);
+    }
+
+    /// "Update" with its arrow (the mockup's `role=group`): one ghost plate of 38, the label's part and the arrow's 34 apart by a hairline.
+    /// The arrow turns over while its menu is open. Returns the whole group, which the menu hangs from.
+    #[allow(clippy::too_many_arguments)]
+    fn split(&mut self, c: &mut Canvas<'_>, f: &mut Frame<'_>, label: &str, arrow_tip: &'static str, bg: Rgba, fg: Rgba, lift: Rgba, enabled: bool) -> Rect {
+        let font = Font::new(13.0, 500);
+        let lw = c.measure(label, font).ceil() + 14.0 + 12.0;
+        let g = Rect::new(self.right - (lw + 1.0 + 34.0), self.y, lw + 1.0 + 34.0, 38.0);
+        self.right -= g.w + 10.0;
+        let (lr, ar) = (Rect::new(g.x, g.y, lw, g.h), Rect::new(g.x + lw + 1.0, g.y, 34.0, g.h));
+        c.fill(g, 10.0, bg);
+        c.fill(Rect::new(g.x + lw, g.y + 9.0, 1.0, g.h - 18.0), 0.0, Rgba::white(0.12));
+        let open = f.menu_open();
+        for (id, r) in [(ID_UPDATE, lr), (ID_UPDATE_MENU, ar)] {
+            let hot = if enabled { f.focusable(id, r) } else { f.item(id, r) };
+            if enabled {
+                f.hand();
+            }
+            if id == ID_UPDATE_MENU {
+                f.tip(arrow_tip);
+            }
+            let lit = (if enabled { hot.hover } else { 0.0 }).max(if id == ID_UPDATE_MENU && open { 0.9 } else { 0.0 });
+            if lit > 0.0 {
+                // the plate's own corners, cut to the part under the pointer
+                c.clipped(r, |c| c.fill(g, 10.0, lift.fade(lit)));
+            }
+            focus_ring(c, r, 10.0, hot);
+        }
+        c.text(label, lr, font, fg, Align::Center);
+        let turn = f.tween(ID_UPDATE_MENU, 2, f32::from(open), 180, SPRING);
+        c.icon("M6 15l6-6 6 6", (ar.cx(), ar.cy()), 12.0, 2.6, fg, 180.0 * turn);
+        g
     }
 }
 

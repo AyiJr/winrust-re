@@ -430,8 +430,8 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 key: i.to_string(),
                 cells: vec![
                     if r.proc == "*" { t!("любой", "any", ja: "任意", pt: "qualquer", zh: "任意").into() } else { r.proc.clone() },
-                    tf!("ЦП > {:.0}% дольше {} с", "CPU > {:.0}% for over {} s", ja: "CPU {:.0}% 超が {} 秒を超えて継続", pt: "CPU > {:.0}% por mais de {} s", zh: "CPU 超过 {:.0}% 持续 {} 秒以上", r.cpu, r.secs),
-                    (if r.act == crate::store::RuleAct::Lower { t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级") } else { t!("Уведомить", "Notify", ja: "通知", pt: "Avisar", zh: "通知") }).into(),
+                    if matches!(r.act, crate::store::RuleAct::Priority(_)) { t!("При каждом запуске", "Every time it starts", ja: "起動のたび", pt: "A cada início", zh: "每次启动时").into() } else { tf!("ЦП > {:.0}% дольше {} с", "CPU > {:.0}% for over {} s", ja: "CPU {:.0}% 超が {} 秒を超えて継続", pt: "CPU > {:.0}% por mais de {} s", zh: "CPU 超过 {:.0}% 持续 {} 秒以上", r.cpu, r.secs) },
+                    rule_action(r),
                     r.hits.to_string(),
                 ],
                 sortv: vec![f64::NAN, f64::NAN, f64::NAN, r.hits as f64],
@@ -449,6 +449,21 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
         });
     }
     rows
+}
+
+/// What the Action column says of a rule: the action, or for a rule that is off "Off · " and the action. An "always use priority" rule
+/// says the priority (`Always below normal`).
+pub fn rule_action(r: &crate::store::Rule) -> String {
+    use crate::store::RuleAct;
+    let what = match r.act {
+        RuleAct::Lower => t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级").to_string(),
+        RuleAct::Notify => t!("Уведомить", "Notify", ja: "通知", pt: "Avisar", zh: "通知").to_string(),
+        RuleAct::Priority(class) => {
+            let level = crate::sys::PRIORITIES.iter().find(|p| p.1 == class).map_or("\u{2014}", |p| p.0);
+            if r.enabled { tf!("Всегда: {}", "Always {}", ja: "常に {}", pt: "Sempre {}", zh: "始终 {}", level.to_lowercase()) } else { level.to_string() }
+        }
+    };
+    if r.enabled { what } else { tf!("Выкл. · {}", "Off · {}", ja: "オフ · {}", pt: "Desl. · {}", zh: "关 · {}", what) }
 }
 
 fn cmp_cells(a: &Row, b: &Row, ci: usize) -> std::cmp::Ordering {

@@ -125,6 +125,25 @@ pub fn priority_name(pid: u32) -> String {
     PRIORITIES.iter().find(|p| p.1 == c).map_or("—".into(), |p| p.0.into())
 }
 
+/// True only when a running process called `expected_name` had another priority and now has `class`. The image name is checked
+/// through the same handle that sets the priority: a process can end and its PID be taken by another between the list and this call.
+pub fn ensure_priority(pid: u32, expected_name: &str, class: u32) -> bool {
+    with_proc(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, |h| unsafe {
+        let mut path = [0u16; 4096]; // ponytail: a path longer than that is not matched (the rule waits), not cut
+        let mut len = path.len() as u32;
+        if winapi::um::winbase::QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len) == 0 {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&path[..len as usize]);
+        if path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase() != expected_name.to_lowercase() {
+            return false;
+        }
+        let current = GetPriorityClass(h);
+        current != 0 && current != class && SetPriorityClass(h, class) != 0
+    })
+    .unwrap_or(false)
+}
+
 /// `half = true` — только первая половина логических ядер, иначе все.
 pub fn set_affinity(pid: u32, half: bool) -> bool {
     with_proc(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {

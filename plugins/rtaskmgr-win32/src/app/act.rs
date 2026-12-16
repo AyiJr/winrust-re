@@ -1,6 +1,12 @@
 //! The menus of a row and of "More", and the actions behind them (end, suspend, services, startup entries, boost,
 //! export) with their toasts and their questions.
 use super::*;
+use crate::store::RuleAct;
+
+/// What the toast of a priority rule says: the program and the priority it keeps (`chrome.exe → Below normal`).
+fn priority_toast(name: &str, class: u32) -> String {
+    format!("{name} \u{2192} {}", sys::PRIORITIES.iter().find(|p| p.1 == class).map_or("\u{2014}", |p| p.0))
+}
 
 impl Tm {
     // ---------------------------------------------------------------------------------------------------------------
@@ -38,6 +44,7 @@ impl Tm {
                     sub.push(MenuItem::new(p.0).radio(p.0 == prio));
                 }
                 v.push(MenuItem::new(t!("Приоритет", "Priority", ja: "優先度", pt: "Prioridade", zh: "优先级")).icon(crate::look::I_PRIO).submenu(sub));
+                v.push(self.always_priority_item(&pids, &acts));
                 acts.borrow_mut().push(Act::Affinity(false));
                 acts.borrow_mut().push(Act::Affinity(true));
                 let sub = vec![MenuItem::new(t!("Все ядра", "All cores", ja: "すべてのコア", pt: "Todos os núcleos", zh: "所有核心")).radio(true), MenuItem::new(t!("Только половина ядер", "Half of the cores only", ja: "コアの半分のみ", pt: "Apenas metade dos núcleos", zh: "仅一半核心")).radio(false)];
@@ -62,11 +69,56 @@ impl Tm {
                 MenuItem::sep(),
                 it(t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置"), crate::look::I_FOLDER, Act::OpenDir, "", false),
             ],
-            Page::Rules => vec![it(t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则"), crate::look::I_TRASH, Act::RuleDelete, "", true)],
+            Page::Rules => {
+                let rule = self.selected_rule();
+                let mut v = Vec::new();
+                if let Some(RuleAct::Priority(cur)) = rule.map(|r| r.act) {
+                    v.push(Self::priority_submenu(&acts, Some(cur), t!("Приоритет", "Priority", ja: "優先度", pt: "Prioridade", zh: "优先级")).icon(crate::look::I_PRIO));
+                }
+                let on = rule.is_none_or(|r| r.enabled);
+                v.push(it(if on { t!("Выключить правило", "Turn rule off", ja: "ルールをオフにする", pt: "Desligar regra", zh: "关闭规则") } else { t!("Включить правило", "Turn rule on", ja: "ルールをオンにする", pt: "Ligar regra", zh: "开启规则") }, crate::look::I_POWER, Act::RuleToggle, "", false));
+                v.push(MenuItem::sep());
+                v.push(it(t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则"), crate::look::I_TRASH, Act::RuleDelete, "", true));
+                v
+            }
             _ => vec![],
         };
         self.menu_acts = acts.into_inner();
         items
+    }
+
+    /// "Priority" of the rule's menu and "Always use priority" of the process menu: the five classes, the highest first (as the
+    /// "Priority" of the process menu has them), the one in `cur` ticked.
+    fn priority_submenu(acts: &std::cell::RefCell<Vec<Act>>, cur: Option<u32>, label: &str) -> MenuItem {
+        let mut sub = Vec::new();
+        for p in sys::PRIORITIES.iter().rev() {
+            acts.borrow_mut().push(Act::RulePrio(p.1));
+            sub.push(MenuItem::new(p.0).radio(cur == Some(p.1)));
+        }
+        MenuItem::new(label).submenu(sub)
+    }
+
+    /// "Always use priority" for the picked process: the classes (the one the program's rule keeps is ticked, and "Don't set" ends the
+    /// rule), or the row greyed with the reason when no rule can be made for the pick (Windows keeps the program's priority, or the
+    /// pick is several programs).
+    fn always_priority_item(&self, pids: &[u32], acts: &std::cell::RefCell<Vec<Act>>) -> MenuItem {
+        let label = t!("Всегда использовать приоритет", "Always use priority", ja: "常に使用する優先度", pt: "Sempre usar prioridade", zh: "始终使用优先级");
+        let why = match rule_target(&self.d.procs, pids) {
+            RuleTarget::Program(name) => {
+                let rule = self.d.rules.iter().find(|r| r.proc == name && matches!(r.act, RuleAct::Priority(_)));
+                let cur = rule.filter(|r| r.enabled).and_then(|r| if let RuleAct::Priority(c) = r.act { Some(c) } else { None });
+                let mut item = Self::priority_submenu(acts, cur, label);
+                if rule.is_some() {
+                    acts.borrow_mut().push(Act::RuleNone);
+                    item.sub.push(MenuItem::new(t!("Не задавать", "Don\u{2019}t set", ja: "設定しない", pt: "Não definir", zh: "不设置")));
+                }
+                return item.icon(crate::look::I_CLOCK);
+            }
+            RuleTarget::System(_) => t!("Системный процесс", "System process", ja: "システム プロセス", pt: "Processo do sistema", zh: "系统进程"),
+            RuleTarget::Several => t!("Несколько программ", "Several programs", ja: "複数のプログラム", pt: "Vários programas", zh: "多个程序"),
+        };
+        acts.borrow_mut().push(Act::Nothing);
+        MenuItem::new(label).icon(crate::look::I_CLOCK).kbd(why).disabled(true)
     }
 
     pub fn more_menu(&mut self) -> Vec<MenuItem> {
@@ -196,19 +248,7 @@ impl Tm {
         match self.page {
             Page::Services => return self.act_service(&row, act),
             Page::Startup => return self.act_startup(&row, act),
-            Page::Rules => {
-                if act == Act::RuleDelete {
-                    if let Ok(i) = row.key.parse::<usize>()
-                        && i < self.d.rules.len()
-                    {
-                        self.d.rules.remove(i);
-                    }
-                    self.save_settings();
-                    self.say(t!("Правило удалено", "Rule deleted", ja: "ルールを削除しました", pt: "Regra excluída", zh: "已删除规则"), crate::look::DOT_BAD);
-                    self.rebuild();
-                }
-                return;
-            }
+            Page::Rules => return self.act_rule(&row, act),
             _ => {}
         }
         self.act_process(&row, act, cx);
@@ -306,6 +346,23 @@ impl Tm {
                     self.say(t!("Командная строка скопирована", "Command line copied", ja: "コマンド ラインをコピーしました", pt: "Linha de comando copiada", zh: "已复制命令行"), crate::look::DOT_OK);
                 }
             }
+            Act::RulePrio(class) => match rule_target(&self.d.procs, pids) {
+                RuleTarget::Program(name) => {
+                    store::set_priority_rule(&mut self.d.rules, &name, class);
+                    self.d.reset_rule_timers();
+                    self.save_settings();
+                    self.say(&priority_toast(&name, class), crate::look::DOT_OK);
+                }
+                _ => self.say(t!("Для этого выбора правило не создать", "No rule can be made for this pick", ja: "この選択ではルールを作成できません", pt: "Não é possível criar uma regra para esta seleção", zh: "无法为此选择创建规则"), crate::look::DOT_WARN),
+            },
+            Act::RuleNone => {
+                if let RuleTarget::Program(name) = rule_target(&self.d.procs, pids) {
+                    self.d.rules.retain(|r| !(r.proc == name && matches!(r.act, RuleAct::Priority(_))));
+                    self.d.reset_rule_timers();
+                    self.save_settings();
+                    self.say(&tf!("Правило удалено · {name} снова запускается как решит Windows", "Rule removed · {name} starts as Windows decides again", ja: "ルールを削除しました · {name} は再び Windows の判断で起動します", pt: "Regra removida · {name} volta a iniciar como o Windows decidir", zh: "已移除规则 · {name} 将再次按 Windows 的决定启动"), crate::look::DOT_OK);
+                }
+            }
             Act::RuleLower | Act::RuleNotify => {
                 let name = self.d.procs.iter().find(|p| p.pid == pids[0]).map(|p| p.name.to_lowercase());
                 let Some(name) = name else { return };
@@ -313,7 +370,7 @@ impl Tm {
                 let (msg, dot) = if self.d.rules.iter().any(|r| r.proc == name && r.act == act) {
                     (t!("Такое правило уже есть (страница «Правила»)", "This rule already exists ('Rules' page)", ja: "このルールはすでに存在します (「ルール」ページ)", pt: "Esta regra já existe (página 'Regras')", zh: "该规则已存在（「规则」页面）").to_string(), crate::look::DOT_WARN)
                 } else {
-                    self.d.rules.push(store::Rule { proc: name.clone(), cpu: 25.0, secs: 60, act, hits: 0 });
+                    self.d.rules.push(store::Rule { proc: name.clone(), cpu: 25.0, secs: 60, act, hits: 0, enabled: true });
                     (tf!("Правило добавлено: «{name}» — ЦП > 25% дольше 60 с", "Rule added: '{name}' - CPU > 25% for over 60 s", ja: "ルールを追加しました: '{name}' - CPU が 60 秒を超えて 25% 超", pt: "Regra adicionada: '{name}' - CPU > 25% por mais de 60 s", zh: "已添加规则：「{name}」——CPU 超过 25% 持续 60 秒以上"), crate::look::DOT_OK)
                 };
                 self.save_settings();
@@ -321,6 +378,38 @@ impl Tm {
             }
             _ => {}
         }
+    }
+
+    /// What the Rules page's menu and buttons do to the picked rule.
+    fn act_rule(&mut self, row: &Row, act: Act) {
+        let Some(i) = row.key.parse::<usize>().ok().filter(|&i| i < self.d.rules.len()) else { return };
+        let name = self.d.rules[i].proc.clone();
+        let (text, dot) = match act {
+            Act::RuleDelete => {
+                self.d.rules.remove(i);
+                self.sel = None; // the rows move up: the same key would be another rule
+                (t!("Правило удалено", "Rule deleted", ja: "ルールを削除しました", pt: "Regra excluída", zh: "已删除规则").to_string(), crate::look::DOT_BAD)
+            }
+            Act::RuleToggle => {
+                let on = !self.d.rules[i].enabled;
+                self.d.rules[i].enabled = on;
+                if on {
+                    (tf!("Правило для {name} включено", "Rule for {name} turned on", ja: "{name} のルールをオンにしました", pt: "Regra de {name} ligada", zh: "已开启 {name} 的规则"), crate::look::DOT_OK)
+                } else {
+                    (tf!("Правило для {name} выключено", "Rule for {name} turned off", ja: "{name} のルールをオフにしました", pt: "Regra de {name} desligada", zh: "已关闭 {name} 的规则"), crate::look::DOT_WARN)
+                }
+            }
+            Act::RulePrio(class) if matches!(self.d.rules[i].act, RuleAct::Priority(_)) => {
+                // another priority for the rule: it stays on or off as it was
+                (self.d.rules[i].act, self.d.rules[i].hits) = (RuleAct::Priority(class), 0);
+                (priority_toast(&name, class), crate::look::DOT_OK)
+            }
+            _ => return,
+        };
+        self.d.reset_rule_timers();
+        self.save_settings();
+        self.say(&text, dot);
+        self.rebuild();
     }
 
     fn act_service(&mut self, row: &Row, act: Act) {

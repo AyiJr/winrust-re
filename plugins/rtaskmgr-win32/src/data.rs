@@ -12,6 +12,45 @@ pub const CAP: usize = 60; // точек на графиках (≈ минута
 const EMA: f32 = 2.0 / 31.0; // сглаживание ≈ среднее за 30 замеров
 pub const CRITICAL: [&str; 8] = ["system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe"];
 
+/// Programs whose priority Windows keeps for itself: no "Always use priority" for them (the critical ones, and the hosts of services).
+pub fn system_owned(name: &str) -> bool {
+    let n = name.to_lowercase();
+    CRITICAL.contains(&n.as_str()) || ["svchost.exe", "dwm.exe", "msmpeng.exe"].contains(&n.as_str())
+}
+
+/// What "Always use priority" can be said of for a picked row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuleTarget {
+    /// One program (its name in lower case): a rule can be made.
+    Program(String),
+    /// Windows keeps its priority.
+    System(String),
+    /// A group or a tree of different programs: a rule would be for just one of them.
+    Several,
+}
+
+/// The program the processes `pids` all are, if they are one.
+pub fn rule_target(procs: &[Proc], pids: &[u32]) -> RuleTarget {
+    let mut names: Vec<String> = pids.iter().filter_map(|pid| procs.iter().find(|p| p.pid == *pid)).map(|p| p.name.to_lowercase()).collect();
+    names.sort();
+    names.dedup();
+    match names.as_slice() {
+        [one] if pids.iter().all(|pid| procs.iter().any(|p| p.pid == *pid)) => if system_owned(one) { RuleTarget::System(one.clone()) } else { RuleTarget::Program(one.clone()) },
+        _ => RuleTarget::Several,
+    }
+}
+
+/// The rule that says what priority a process called `name` has to keep, and that priority class: the first rule that is on.
+pub fn priority_wanted(rules: &[Rule], name: &str) -> Option<(usize, u32)> {
+    if system_owned(name) {
+        return None;
+    }
+    rules.iter().enumerate().find_map(|(i, r)| match r.act {
+        RuleAct::Priority(class) if r.matches(name) => Some((i, class)),
+        _ => None,
+    })
+}
+
 #[derive(Clone)]
 pub struct Proc {
     pub pid: u32,
@@ -182,6 +221,11 @@ pub fn group_key(name: &str) -> String {
 }
 
 impl Data {
+    /// The seconds a rule has counted are kept by the rule's place in the list: an edit of the list starts them again.
+    pub fn reset_rule_timers(&mut self) {
+        self.rule_cnt.clear();
+    }
+
     pub fn new(cfg: store::Settings) -> Data {
         let is_admin = sys::is_admin();
         let mut d = Data::new_inner(cfg, is_admin, true);
@@ -500,13 +544,26 @@ impl Data {
         let mut notes: Vec<String> = vec![];
         for ri in 0..self.rules.len() {
             let rule = self.rules[ri].clone();
-            for p in self.procs.iter().filter(|p| rule.proc == "*" || p.name.to_lowercase() == rule.proc) {
+            for p in self.procs.iter().filter(|p| rule.matches(&p.name)) {
+                // "Always use priority": every instance of the program, a new one included, is put back at once and kept there
+                if let RuleAct::Priority(class) = rule.act {
+                    if priority_wanted(&self.rules, &p.name).is_some_and(|(i, _)| i == ri) && sys::ensure_priority(p.pid, &p.name, class) {
+                        self.rules[ri].hits += 1;
+                    }
+                    continue;
+                }
+                // an explicit priority wins over the CPU-threshold lowering of the same program
+                if rule.act == RuleAct::Lower && priority_wanted(&self.rules, &p.name).is_some() {
+                    self.rule_cnt.remove(&(ri, p.pid));
+                    continue;
+                }
                 if p.cpu > rule.cpu && !CRITICAL.contains(&p.name.to_lowercase().as_str()) {
                     let c = self.rule_cnt.entry((ri, p.pid)).or_insert(0);
                     *c += step;
                     if *c >= rule.secs {
                         *c = 0;
                         match rule.act {
+                            RuleAct::Priority(_) => {} // handled above
                             RuleAct::Lower => {
                                 if sys::priority_name(p.pid) != sys::PRIORITIES[1].0 && sys::set_priority(p.pid, sys::PRIORITIES[1].1) {
                                     notes.push(tf!("Правило: «{}» (PID {}) грузил ЦП > {:.0}% — приоритет понижен", "Rule: '{}' (PID {}) used CPU > {:.0}% - priority lowered", ja: "ルール: '{}' (PID {}) が CPU {:.0}% 超を使用 - 優先度を下げました", pt: "Regra: '{}' (PID {}) usou CPU > {:.0}% - prioridade reduzida", zh: "规则：「{}」（PID {}）CPU 占用超过 {:.0}%——已降低优先级", p.name, p.pid, rule.cpu));
@@ -599,6 +656,37 @@ fn quoted_cmd(sys: &System, pid: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_priority_rule_is_wanted_for_every_instance_by_name_while_it_is_on() {
+        let mut rules = vec![];
+        store::set_priority_rule(&mut rules, "Chrome.exe", sys::PRIORITIES[1].1);
+        rules.insert(0, Rule { proc: "chrome.exe".into(), cpu: 25.0, secs: 60, act: RuleAct::Lower, hits: 0, enabled: true });
+        let below = sys::PRIORITIES[1].1;
+        // any instance, any case of the name: the one that started a moment ago is met the same way as the old ones
+        assert_eq!(priority_wanted(&rules, "chrome.exe"), Some((1, below)));
+        assert_eq!(priority_wanted(&rules, "CHROME.EXE"), Some((1, below)));
+        assert_eq!(priority_wanted(&rules, "firefox.exe"), None);
+        rules[1].enabled = false;
+        assert_eq!(priority_wanted(&rules, "chrome.exe"), None, "a rule that is off keeps nothing");
+        // what Windows keeps is never kept by a rule, even one that was written by hand into the file
+        let sys_rules = store::parse("rule=svchost.exe|0|0|priority:64|0|1\nrule=lsass.exe|0|0|priority:64|0|1").rules;
+        assert_eq!(sys_rules.len(), 2);
+        assert!(priority_wanted(&sys_rules, "svchost.exe").is_none() && priority_wanted(&sys_rules, "LSASS.exe").is_none());
+        assert!(system_owned("Registry") && system_owned("svchost.exe") && !system_owned("chrome.exe"));
+    }
+
+    #[test]
+    fn a_rule_is_offered_for_one_program_and_not_for_windows_or_a_mix() {
+        let proc = |pid, name: &str| Proc { pid, ppid: 0, name: name.into(), exe: None, cpu: 0.0, avg: 0.0, mem: 0, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0, reasons: vec![], title: None, user: String::new(), started: 0 };
+        let procs = vec![proc(1, "Chrome.EXE"), proc(2, "chrome.exe"), proc(3, "other.exe"), proc(4, "svchost.exe"), proc(5, "Registry")];
+        assert_eq!(rule_target(&procs, &[1, 2]), RuleTarget::Program("chrome.exe".into()), "a group of one program is that program");
+        assert_eq!(rule_target(&procs, &[1, 3]), RuleTarget::Several);
+        assert_eq!(rule_target(&procs, &[1, 99]), RuleTarget::Several, "a process that is gone is not guessed at");
+        assert_eq!(rule_target(&procs, &[]), RuleTarget::Several);
+        assert_eq!(rule_target(&procs, &[4]), RuleTarget::System("svchost.exe".into()));
+        assert_eq!(rule_target(&procs, &[5]), RuleTarget::System("registry".into()));
+    }
 
     #[test]
     fn series_keeps_only_cap_points() {

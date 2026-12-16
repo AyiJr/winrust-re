@@ -32,6 +32,14 @@ impl Settings {
         more::set_ext_query(q);
     }
 
+    /// The Search page's name field holds `v`, as when Add was pressed: a refusal stands under the field.
+    pub fn demo_excl_name(&mut self, v: &str) {
+        self.fields.excl.set_text(v);
+        if let Err(e) = crate::excl::add(&os().excl_text(), v) {
+            self.fail("ex-add-name", crate::excl::error_text(&e));
+        }
+    }
+
     /// The search box holds `q`.
     pub fn demo_search(&mut self, q: &str) {
         self.q.set_text(q);

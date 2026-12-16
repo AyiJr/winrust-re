@@ -82,7 +82,7 @@ pub(super) struct Rig {
     core: Core,
     gfx: Gfx,
     surf: Surface,
-    demo: Rc<Demo>,
+    pub(super) demo: Rc<Demo>,
     t: u64,
 }
 
@@ -92,7 +92,7 @@ impl Rig {
         // SAFETY: COM for WIC on the test thread.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok() };
         let (s, demo) = demo::settings(state);
-        let mut r = Self { core: Core::new(Box::new(s), (1000.0, 720.0), 1.0, 0), gfx: Gfx::new(1.0).expect("direct2d"), surf: Surface::new(), demo, t: 1_000_000 };
+        let mut r = Self { core: Core::new(Box::new(s), (1000.0, 744.0), 1.0, 0), gfx: Gfx::new(1.0).expect("direct2d"), surf: Surface::new(), demo, t: 1_000_000 };
         r.frame();
         r
     }
@@ -100,15 +100,15 @@ impl Rig {
     pub(super) fn frame(&mut self) {
         self.t += 400;
         let (core, t) = (&mut self.core, self.t);
-        self.gfx.paint(&mut self.surf, 1000, 720, |c| core.draw(c, t)).expect("a frame");
+        self.gfx.paint(&mut self.surf, 1000, 744, |c| core.draw(c, t)).expect("a frame");
     }
 
-    fn centre(&self, id: Id) -> (f32, f32) {
+    pub(super) fn centre(&self, id: Id) -> (f32, f32) {
         let r = self.core.hits().get(id).unwrap_or_else(|| panic!("item {id} was named")).r;
         (r.cx(), r.cy())
     }
 
-    fn click(&mut self, id: Id) {
+    pub(super) fn click(&mut self, id: Id) {
         let (x, y) = self.centre(id);
         self.core.pointer_move(x, y, self.t);
         self.core.down(Button::Left, x, y, self.t);

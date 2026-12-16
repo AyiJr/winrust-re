@@ -201,6 +201,18 @@ strings! {
         "已安装的组件将用此版本的安装程序重新安装。设置会被保留。"
     ],
     up_ok: ["Update", "Обновить", "更新", "Atualizar", "更新"],
+    upd_opts: ["Update options", "Варианты обновления", "更新のオプション", "Opções de atualização", "更新选项"],
+    upd_all: ["Everything installed", "Всё установленное", "インストール済みすべて", "Tudo o que está instalado", "所有已安装的模块"],
+    upd_pick: ["Choose modules…", "Выбрать модули…", "モジュールを選択…", "Escolher módulos…", "选择模块…"],
+    ud_title: ["Which modules to update?", "Какие модули обновить?", "更新するモジュールは?", "Quais módulos atualizar?", "更新哪些模块？"],
+    ud_sub: [
+        "Everything installed is ticked. Untick what should stay as it is for now.",
+        "Отмечены все установленные. Снимите галочку с тех, что пока трогать не нужно.",
+        "インストール済みのものすべてにチェックが入っています。今は変えないものはチェックを外してください。",
+        "Tudo o que está instalado está marcado. Desmarque o que deve ficar como está por enquanto.",
+        "已勾选所有已安装的模块。暂时不想改动的，请取消勾选。"
+    ],
+    ud_none: ["Nothing selected", "Ничего не выбрано", "未選択", "Nada selecionado", "未选择"],
     ap_install: ["Install the selected?", "Установить выбранное?", "選択したものをインストールしますか?", "Instalar os selecionados?", "安装所选项目？"],
     ap_install_ok: ["Install", "Установить", "インストール", "Instalar", "安装"],
     ap_remove: ["Remove the selected?", "Удалить выбранное?", "選択したものを削除しますか?", "Remover os selecionados?", "移除所选项目？"],
@@ -271,6 +283,50 @@ impl T {
             Lang::Ja => format!("{n} 個のモジュールを削除"),
             Lang::Pt => format!("Remover {n} módulo{}", if n == 1 { "" } else { "s" }),
             Lang::Zh => format!("移除 {n} 个模块"),
+        }
+    }
+
+    /// `12 modules`: the count beside "Everything installed".
+    #[must_use]
+    pub fn modules_n(&self, n: usize) -> String {
+        match self.lang {
+            Lang::En => format!("{n} module{}", if n == 1 { "" } else { "s" }),
+            Lang::Ru => format!("{n} {}", ru_modules(n)),
+            Lang::Ja => format!("{n} 個のモジュール"),
+            Lang::Pt => format!("{n} módulo{}", if n == 1 { "" } else { "s" }),
+            Lang::Zh => format!("{n} 个模块"),
+        }
+    }
+
+    /// The line of the choice dialog under its all-box: everything ticked, or `n` of `m`.
+    #[must_use]
+    pub fn ud_count(&self, n: usize, m: usize) -> String {
+        match (self.lang, n == m) {
+            (Lang::En, true) => format!("All selected · {n}"),
+            (Lang::En, false) => format!("{n} of {m} selected"),
+            (Lang::Ru, true) => format!("Выбраны все · {n}"),
+            (Lang::Ru, false) => format!("Выбрано {n} из {m}"),
+            (Lang::Ja, true) => format!("すべて選択 · {n}"),
+            (Lang::Ja, false) => format!("{m} 個中 {n} 個を選択"),
+            (Lang::Pt, true) => format!("Todos selecionados · {n}"),
+            (Lang::Pt, false) => format!("{n} de {m} selecionados"),
+            (Lang::Zh, true) => format!("已全选 · {n}"),
+            (Lang::Zh, false) => format!("已选 {n} / {m} 项"),
+        }
+    }
+
+    /// The choice dialog's button: `Update 3`; `Nothing selected` when no box is ticked.
+    #[must_use]
+    pub fn ud_ok(&self, n: usize) -> String {
+        if n == 0 {
+            return self.ud_none.to_string();
+        }
+        match self.lang {
+            Lang::En => format!("Update {n}"),
+            Lang::Ru => format!("Обновить {n}"),
+            Lang::Ja => format!("{n} 個を更新"),
+            Lang::Pt => format!("Atualizar {n}"),
+            Lang::Zh => format!("更新 {n} 个"),
         }
     }
 

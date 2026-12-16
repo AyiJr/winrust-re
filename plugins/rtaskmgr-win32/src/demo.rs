@@ -32,11 +32,12 @@ use crate::{
 };
 
 /// What `--render-all` goes through: the states of the design's "Preview states" list, and every page.
-pub const STATES: [&str; 40] = [
+pub const STATES: [&str; 47] = [
     "processes", "performance", "users", "speed", "settings", "alert", "no-alert", "process-menu", "more-menu", "end-tree", "no-results", "history-cleared", "no-rules",
     "history", "startup", "details", "services", "rules", "slow", "slow-app", "slow-drv", "slow-ok", "slow-checking", "perf-memory", "perf-disk", "perf-network", "perf-gpu", "processes-expanded", "users-collapsed", "speed-open",
     "toast", "tray-question", "processes-webview", "processes-cols",
     "run-empty", "run-typed", "run-admin", "run-history", "run-no-match", "run-error",
+    "priority-menu", "priority-system", "priority-several", "priority-toast", "rules-picked", "rule-menu", "rule-off",
 ];
 
 /// What a state of the design needs by hand after the window is up.
@@ -45,6 +46,9 @@ pub enum Hook {
     None,
     /// The context menu of the picked row, where the design puts it.
     ProcessMenu,
+    /// The menu of the picked row, where the design puts it (the Rules page's menu stands by the head's right edge). Its sub-menu is
+    /// opened by `hover=` of the row's item, `-1100 - row` (Microsoft Edge's "Always use priority" is -1108, a rule's "Priority" -1100).
+    Menu,
     /// "End process tree" of the picked row, asked.
     EndTree,
     /// The "More" button of the head, pressed.
@@ -221,7 +225,12 @@ pub fn data() -> Data {
         tray_asked: true,
         theme: 2,
         sort: 3, // the design lists the processes by memory
-        rules: vec![store::Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: store::RuleAct::Lower, hits: 2 }],
+        // the design's three: a CPU rule, "always use priority" on, and one that is off
+        rules: vec![
+            store::Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: store::RuleAct::Lower, hits: 2, enabled: true },
+            store::Rule { proc: "msedge.exe".into(), cpu: 0.0, secs: 0, act: store::RuleAct::Priority(crate::sys::PRIORITIES[1].1), hits: 14, enabled: true },
+            store::Rule { proc: "discord.exe".into(), cpu: 0.0, secs: 0, act: store::RuleAct::Priority(crate::sys::PRIORITIES[0].1), hits: 3, enabled: false },
+        ],
         ..store::Settings::default()
     };
     let mut d = Data::blank(cfg);
@@ -523,7 +532,7 @@ pub fn build(state: &str) -> (Tm, Arc<Fake>) {
         "startup" => Page::Startup,
         "details" => Page::Details,
         "services" => Page::Services,
-        "rules" | "no-rules" => Page::Rules,
+        "rules" | "no-rules" | "rules-picked" | "rule-menu" | "rule-off" => Page::Rules,
         "insights" | "slow" | "slow-app" | "slow-drv" | "slow-ok" | "slow-checking" => Page::Insights,
         _ => Page::Processes,
     };
@@ -554,6 +563,22 @@ pub fn build(state: &str) -> (Tm, Arc<Fake>) {
             if let Some(d) = tm.demo.as_mut() {
                 d.hook = if state == "end-tree" { Hook::EndTree } else { Hook::ProcessMenu };
             }
+        }
+        "priority-menu" | "priority-system" | "priority-several" => {
+            if state == "priority-several" {
+                // a group of different programs: the WebView2 processes an app hosts
+                add_webview(&mut tm.d);
+                tm.rebuild();
+            }
+            tm.select_key(match state {
+                "priority-menu" => "msedge.exe",
+                "priority-system" => "svchost.exe",
+                _ => "notes.exe",
+            });
+        }
+        "priority-toast" => {
+            tm.select_key("claude.exe");
+            tm.do_act(Act::RulePrio(crate::sys::PRIORITIES[1].1), &mut Cx::default());
         }
         "processes-expanded" => {
             tm.expanded.insert("rustc.exe".into());
@@ -592,6 +617,15 @@ pub fn build(state: &str) -> (Tm, Arc<Fake>) {
     tm.rebuild();
     if page == Page::Processes && tm.sel.is_none() && matches!(state, "processes" | "alert" | "no-alert" | "more-menu" | "toast" | "processes-expanded") {
         tm.select_key("rustc.exe"); // the design opens with rustc picked
+    }
+    // the priority rules: the row of the Rules page that is picked, and the menu that stands open
+    match state {
+        "rules-picked" | "rule-menu" => tm.select_at(1),
+        "rule-off" => tm.select_at(2),
+        _ => {}
+    }
+    if matches!(state, "priority-menu" | "priority-system" | "priority-several" | "rule-menu") && let Some(d) = tm.demo.as_mut() {
+        d.hook = Hook::Menu;
     }
     if matches!(page, Page::Users) && state != "users-collapsed" {
         tm.u_open.insert("dan".into());
@@ -686,7 +720,7 @@ impl Tm {
     /// The items that `--render` clicks to open what the state of the design shows (see [`Hook`] and `App::demo_clicks`).
     pub fn demo_click_ids(&self) -> Vec<i32> {
         match self.demo.as_ref().map(|d| d.hook) {
-            Some(Hook::ProcessMenu | Hook::EndTree | Hook::CloseAsk) => vec![crate::app::ID_DEMO],
+            Some(Hook::ProcessMenu | Hook::Menu | Hook::EndTree | Hook::CloseAsk) => vec![crate::app::ID_DEMO],
             Some(Hook::MoreMenu) => vec![ID_ACT + 3],
             Some(Hook::Run) => vec![ID_RUN_FIELD],
             _ => Vec::new(),

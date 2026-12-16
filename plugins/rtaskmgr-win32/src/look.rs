@@ -111,6 +111,7 @@ pub const I_TRASH: &str = "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13";
 pub const I_TREE: &str = "M6 3v12M6 9h8a4 4 0 0 1 4 4v2M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z";
 pub const I_PAUSE: &str = "M7 5v14M17 5v14";
 pub const I_PRIO: &str = "M12 20V4M6 10l6-6 6 6";
+pub const I_CLOCK: &str = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2";
 pub const I_CORE: &str = "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4";
 pub const I_FOLDER: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
 pub const I_COPY: &str = "M9 9h11v11H9zM5 15V4h11";

@@ -17,6 +17,12 @@ impl Tm {
                         let items = self.row_menu();
                         cx.menu(TAG_ROW_MENU, items, Rect::new(480.0, 260.0, 1.0, 0.0));
                     }
+                    Some(crate::demo::Hook::Menu) => {
+                        // where the design puts them: a process's at (520, 200) of its stage, a rule's under the head's right end
+                        let items = self.row_menu();
+                        let at = if self.page == Page::Rules { Rect::new(488.0, 66.0, 1.0, 0.0) } else { Rect::new(480.0, 160.0, 1.0, 0.0) };
+                        cx.menu(TAG_ROW_MENU, items, at);
+                    }
                     Some(crate::demo::Hook::EndTree) => self.do_act(Act::EndTree, cx),
                     Some(crate::demo::Hook::CloseAsk) => {
                         self.close(cx);
