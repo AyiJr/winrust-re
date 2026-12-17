@@ -16,6 +16,8 @@ jobs:
           workspaces: |
             .
             plugins/rust-search
+            tools/calendar/calendar-backend
+            tools/calendar/calendar-sync
       - name: Build all (plugins, payload, installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
       - name: Test workspace
@@ -23,6 +25,12 @@ jobs:
       - name: Test rust-search
         run: cargo test
         working-directory: plugins/rust-search
+      - name: Test calendar backend
+        run: cargo test --locked
+        working-directory: tools/calendar/calendar-backend
+      - name: Test calendar sync
+        run: cargo test --locked
+        working-directory: tools/calendar/calendar-sync
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:

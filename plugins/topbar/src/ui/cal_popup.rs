@@ -26,9 +26,11 @@ const CLOCK_H: f32 = 34.0;
 const HEAD_H: f32 = 8.0 + CLOCK_H + 2.0 + 17.0 + 6.0;
 const CARD_Y: f32 = PAD + HEAD_H + GAP;
 const CARD_H: f32 = 10.0 + 32.0 + 6.0 + 26.0 + 2.0 + 6.0 * CELL + 5.0 * 2.0 + 12.0;
-/// The reminders' card: its padding and title, a row of the list (four show, the rest scroll), the line with the field, and what
-/// may stand under that: an error, or the keys while a reminder is edited.
-const REM_Y: f32 = CARD_Y + CARD_H + GAP;
+/// The selected day's subscribed iCal agenda, above the original reminders card.
+const EV_Y: f32 = CARD_Y + CARD_H + GAP;
+const EV_H: f32 = 58.0;
+/// The original reminders card follows the iCal agenda.
+const REM_Y: f32 = EV_Y + EV_H + GAP;
 const REM_HEAD: f32 = 12.0 + 16.0 + 8.0;
 const ROW_H: f32 = 36.0;
 const LIST_MAX: f32 = 4.0 * ROW_H;
@@ -45,6 +47,8 @@ const COLUMN_GAP: f32 = 10.0;
 const TODAY: i32 = 50;
 const PREV: i32 = 51;
 const NEXT: i32 = 52;
+const MANAGE: i32 = 53;
+fn manage_rect() -> Rect { Rect::new(W - PAD - 74.0, EV_Y + 3.0, 64.0, 19.0) }
 const CHIP: i32 = 60;
 const FIELD: i32 = 61;
 const ADD: i32 = 63; // 62 is the field's own
@@ -70,6 +74,44 @@ const WARN: &str = "M12 8v5M12 16.5h.01M10.3 3.9L2.5 17.5a2 2 0 0 0 1.7 3h15.6a2
 
 /// A calendar day.
 pub type Date = (i32, i32, i32);
+
+/// One occurrence, already normalized to the user's local date and time.
+struct AgendaEvent {
+    date: Date,
+    time: String,
+    title: String,
+}
+
+fn parse_agenda(text: &str) -> Vec<AgendaEvent> {
+    let mut events = Vec::new();
+    for line in text.trim_start_matches('\u{feff}').lines().take(10000) {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(date), Some(time), Some(title)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let mut parts = date.split('-').map(str::parse::<i32>);
+        let (Some(Ok(y)), Some(Ok(m)), Some(Ok(d)), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=days_in(y, m)).contains(&d) { continue; }
+        let title: String = title.chars().filter(|c| !c.is_control()).take(180).collect();
+        if title.trim().is_empty() { continue; }
+        let time: String = time.chars().filter(|c| !c.is_control()).take(20).collect();
+        events.push(AgendaEvent { date: (y, m, d), time, title });
+    }
+    events.sort_by(|a, b| a.date.cmp(&b.date).then(a.time.cmp(&b.time)));
+    events
+}
+
+fn read_agenda() -> Result<Vec<AgendaEvent>, ()> {
+    use std::io::Read;
+    let path = std::path::PathBuf::from(std::env::var_os("APPDATA").ok_or(())?).join("WinRust").join("calendar-events.tsv");
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(()),
+    };
+    let mut text = String::new();
+    file.take(1_048_577).read_to_string(&mut text).map_err(|_| ())?;
+    if text.len() > 1_048_576 { return Err(()); }
+    Ok(parse_agenda(&text))
+}
 
 /// What the clock says now: today's date and the time as Windows writes it.
 pub struct Now {
@@ -277,6 +319,10 @@ pub struct CalPanel {
     chip_w: f32,
     /// The time of the last frame, for what a click needs to know.
     t: u64,
+    agenda: Vec<AgendaEvent>,
+    agenda_checked: Option<u64>,
+    agenda_error: bool,
+    agenda_offset: usize,
 }
 
 impl CalPanel {
@@ -309,6 +355,10 @@ impl CalPanel {
             err: None,
             chip_w: 52.0,
             t: 0,
+            agenda: Vec::new(),
+            agenda_checked: None,
+            agenda_error: false,
+            agenda_offset: 0,
         };
         me.t = (me.now)().tick;
         me
@@ -471,7 +521,10 @@ impl Content for CalPanel {
             return;
         }
         let y = y - self.centre_h - COLUMN_GAP;
-        if self.chip().contains(x, y) {
+        if Rect::new(PAD, EV_Y, W - 2.0 * PAD, EV_H).contains(x, y) {
+            let max = self.agenda.iter().filter(|e| e.date == self.sel).count().saturating_sub(2);
+            self.agenda_offset = if up { self.agenda_offset.saturating_sub(1) } else { self.agenda_offset.saturating_add(1).min(max) };
+        } else if self.chip().contains(x, y) {
             self.bump(if up { 15 } else { -15 });
         } else if self.list().contains(x, y) {
             self.scroll_to(self.scroll.get() + if up { -ROW_H } else { ROW_H });
@@ -783,6 +836,13 @@ impl CalPanel {
         let accent = Rgba::colorref(pal().accent);
         let now = (self.now)();
         let today = now.date;
+        if self.agenda_checked.is_none_or(|last| now.tick.saturating_sub(last) >= 5000) {
+            self.agenda_checked = Some(now.tick);
+            match read_agenda() {
+                Ok(events) => { self.agenda = events; self.agenda_error = false; }
+                Err(()) => self.agenda_error = true,
+            }
+        }
 
         // the clock and the date
         let head = Rect::new(PAD + 8.0, PAD + 8.0, W - 2.0 * PAD - 16.0, CLOCK_H);
@@ -849,14 +909,42 @@ impl CalPanel {
                 c.ring(r, CELL / 2.0, 2.0, accent);
             }
             c.text(&d.2.to_string(), r, Font::new(13.0, if is_today { 600 } else { 500 }).tabular(), ink, Align::Center);
-            if self.marked.contains(&day_no(d)) {
+            if self.marked.contains(&day_no(d)) || self.agenda.iter().any(|event| event.date == d) {
                 c.circle(r.cx(), r.y + r.h - 5.0, 2.0, if is_today { ON_ACCENT } else { accent });
+            }
+        }
+        let ev = Rect::new(PAD, EV_Y, W - 2.0 * PAD, EV_H);
+        c.fill(ev, 16.0, Rgba::white(0.07));
+        let name = if self.sel == today { t!("Сегодня", "Today", ja: "今日", pt: "Hoje", zh: "今天").to_string() } else { locale::day_title(self.sel) };
+        let count = self.agenda.iter().filter(|event| event.date == self.sel).count();
+        self.agenda_offset = self.agenda_offset.min(count.saturating_sub(2));
+        let heading = if count > 2 {
+            format!("{name} · {}–{}/{}", self.agenda_offset + 1, (self.agenda_offset + 2).min(count), count)
+        } else if count > 0 { format!("{name} · {count}") } else { name };
+        let x = ev.x + 16.0;
+        let w = ev.w - 32.0;
+        c.text_fit(&heading, Rect::new(x, ev.y + 5.0, w - 68.0, 15.0), Font::new(13.0, 600), INK, Align::Start);
+        let manage = manage_rect();
+        c.fill(manage, 6.0, Rgba::white(0.12 * f.hover(MANAGE, 200, EASE)));
+        c.text(t!("Управление", "Manage", ja: "管理", pt: "Gerir", zh: "管理"), manage, Font::new(11.0, 500), accent, Align::Center);
+        if self.agenda_error || count == 0 {
+            let label = if self.agenda_error { t!("Кэш календаря недоступен", "Calendar cache unavailable", ja: "カレンダーのキャッシュを利用できません", pt: "Cache do calendário indisponível", zh: "日历缓存不可用") } else {
+                t!("Нет событий", "No events", ja: "予定はありません", pt: "Sem eventos", zh: "没有日程")
+            };
+            c.text_fit(label, Rect::new(x, ev.y + 23.0, w, 15.0), Font::new(12.0, 400), DIM, Align::Start);
+        } else {
+            for (i, event) in self.agenda.iter().filter(|event| event.date == self.sel).skip(self.agenda_offset).take(2).enumerate() {
+                let y = ev.y + 22.0 + i as f32 * 15.0;
+                c.circle(x + 2.0, y + 7.5, 2.0, accent);
+                let label = format!("{}  {}", event.time, event.title);
+                c.text_fit(&label, Rect::new(x + 9.0, y, w - 9.0, 15.0), Font::new(12.0, 400), DIM, Align::Start);
             }
         }
         self.draw_reminders(c, f, self.sel == today);
     }
 
     fn hit_calendar(&self, x: f32, y: f32) -> Option<i32> {
+        if manage_rect().contains(x, y) { return Some(MANAGE); }
         if let Some(id) = [TODAY, PREV, NEXT].into_iter().find(|&id| self.button(id).contains(x, y)) {
             return Some(id);
         }
@@ -878,6 +966,7 @@ impl CalPanel {
             return;
         }
         match id {
+            MANAGE => cx.run(|| unsafe { crate::settings::calendar_settings_open() }),
             TODAY => {
                 let t = (self.now)().date;
                 self.view = (t.0, t.1);
@@ -912,6 +1001,7 @@ impl CalPanel {
     fn pick_day(&mut self, d: Date) {
         if d != self.sel {
             self.sel = d;
+            self.agenda_offset = 0;
             self.scroll.set(0.0);
             self.clear_line();
         }
@@ -927,6 +1017,11 @@ impl CalPanel {
         let n = self.rows.len();
         match (from, dir) {
             (_, Dir::First | Dir::Last) => {}
+            (Some(41), Dir::Right) => return Some(MANAGE),
+            (Some(MANAGE), Dir::Left) => return Some(41),
+            (Some(MANAGE), Dir::Up) => return Some(start),
+            (Some(MANAGE), Dir::Down) => return Some(if n > 0 { row(0) } else { FIELD }),
+            (Some(MANAGE), _) => return Some(MANAGE),
             (Some(f @ (CHIP | FIELD | ADD)), _) => {
                 return Some(match (f, dir) {
                     (_, Dir::Up) if n > 0 => row(n - 1),
@@ -1053,6 +1148,31 @@ mod tests {
     }
 
     #[test]
+    fn agenda_and_reminder_controls_are_separate() {
+        let mut p = panel((2026, 11, 26));
+        // Reserve the same row height as layout, without needing a live window.
+        p.list_h = p.rows.len() as f32 * ROW_H;
+        let manage = manage_rect();
+        let chip = p.chip();
+        let add = p.add_button();
+        assert!(manage.y + manage.h <= REM_Y);
+        assert_eq!(p.hit_calendar(manage.cx(), manage.cy()), Some(MANAGE));
+        assert_eq!(p.hit_calendar(chip.cx(), chip.cy()), Some(CHIP));
+        assert_eq!(p.hit_calendar(add.cx(), add.cy()), Some(ADD));
+        assert_eq!(p.nav(Some(41), Dir::Right), Some(MANAGE));
+        assert_eq!(p.nav(Some(MANAGE), Dir::Left), Some(41));
+        assert_eq!(p.nav(None, Dir::Last), Some(41));
+    }
+
+    #[test]
+    fn agenda_cache_parsing() {
+        let events = parse_agenda("\u{feff}2026-12-15\t10:00\tMeeting\n2026-02-30\t09:00\tInvalid\n2026-12-15\t08:00\tEarlier\n");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].title, "Earlier");
+        assert_eq!(events[1].date, (2026, 12, 15));
+    }
+
+    #[test]
     fn the_mockups_november() {
         assert_eq!(weekday((2026, 11, 26)), 3); // a Thursday
         assert_eq!(weekday((2026, 11, 1)), 6); // the month starts on a Sunday: six days of October first
@@ -1079,17 +1199,18 @@ mod tests {
         crate::reminders::with(|b| b.items.clear());
         let mut p = Popup::new(&mut g, Box::new(CalPanel::new(now, Side::Bottom, 822.0)), anchor, 0, &mut grab);
         let (x, y, w, h) = p.rect();
-        // an empty centre is 52 + 128 high, 10 above the calendar's 497; the column's right edge is 12 from the screen's, its
+        // The centre can shrink to accommodate the agenda; the column's right edge is 12 from the screen's, its
         // bottom 12 above the bar
-        assert_eq!((w, h), (380, 52 + 128 + 10 + 497));
+        assert_eq!(w, 380);
+        assert!(h <= 822.0 as i32 && h >= H as i32 + 52 + 10);
         assert_eq!((x + w, y + h), (1440 - 12, 846 - 12));
         let shown = p.frame(&mut g, 2000);
         assert!(shown.alpha > 0 && !p.surfaces().1.pixels().is_empty());
         // the gap between the two cards lets the screen through: no pixel of the glass window is lit there
         let (wx, wy, ww, _) = shown.win;
         let at = |gx: i32, gy: i32| p.surfaces().0.pixels()[((gy - wy) * ww + (gx - wx)) as usize];
-        assert_eq!(at(x + 190, y + 52 + 128 + 5) >> 24, 0, "the gap is clear");
-        assert!(at(x + 190, y + 52 + 128 + 10 + 30) >> 24 > 200, "the calendar's card is there");
+        assert_eq!(at(x + 190, y + h - H as i32 - 5) >> 24, 0, "the gap is clear");
+        assert!(at(x + 190, y + h - H as i32 + 30) >> 24 > 200, "the calendar's card is there");
         assert!(at(x + 190, y + 20) >> 24 > 200, "the centre's card is there");
     }
 

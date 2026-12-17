@@ -31,6 +31,38 @@ pub(crate) unsafe fn island_settings() {
     ui::panel::open(Box::new(SettingsPanel::new(info(), i18n::style::themes(), Page::Widgets)), a);
 }
 
+/// Open the native Calendar settings page from the clock popup.
+pub(crate) fn calendar_open_trace(step: &str) {
+    use std::io::Write;
+    if let Some(home) = std::env::var_os("LOCALAPPDATA") {
+        let dir = std::path::PathBuf::from(home).join("WinRust");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
+            .open(dir.join("calendar-open-v081.log")) {
+            let _ = writeln!(f, "{}", step);
+        }
+    }
+}
+
+pub(crate) unsafe fn calendar_settings_open() {
+    calendar_open_trace("callback entered");
+    let key = if i18n::style::SHOW_GEAR.get() { GEAR } else { 0 };
+    let Some(a) = anchor(key).or_else(|| anchor_main(key))
+        .or_else(|| anchor(CLOCK)).or_else(|| anchor_main(CLOCK)) else {
+        calendar_open_trace("anchor unavailable");
+        return;
+    };
+    calendar_open_trace("anchor acquired");
+    let mut panel = SettingsPanel::new(info(), i18n::style::themes(), Page::Calendar);
+    calendar_open_trace("settings constructed");
+    panel.refresh_calendar_status();
+    calendar_open_trace("status requested");
+    ui::panel::close_now();
+    calendar_open_trace("old popup close returned");
+    ui::panel::open(Box::new(panel), a);
+    calendar_open_trace("native open returned");
+}
+
 /// What the panel needs to know about the program around it.
 fn info() -> Info {
     Info { version: version(), auto: auto_update, act, system, wallpaper }

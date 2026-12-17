@@ -16,7 +16,7 @@ fn gfx() -> Gfx {
 fn pages_are_as_tall_as_the_mockups() {
     let mut g = gfx();
     // measured from the mockup's DOM: the pages whose height does not depend on a setting or on how a text wraps
-    for (page, themes, h) in [(Page::Main, 0, 643.0), (Page::Colors, 0, 532.0), (Page::Templates, 0, 240.0), (Page::Lang, 0, 326.0), (Page::Help, 0, 260.0), (Page::Reset, 0, 230.0), (Page::Rollback, 0, 230.0)] {
+    for (page, themes, h) in [(Page::Main, 0, 707.0), (Page::Colors, 0, 532.0), (Page::Templates, 0, 240.0), (Page::Lang, 0, 326.0), (Page::Help, 0, 260.0), (Page::Reset, 0, 230.0), (Page::Rollback, 0, 230.0)] {
         assert_eq!(panel(page, themes).size(&mut g), (392.0, h), "{page:?}");
     }
     // two templates: rows of 48 with a gap replace the empty note (56 + 8), and "delete a template" joins the save row (41);
@@ -60,8 +60,9 @@ fn the_main_page_answers_hits_and_keys() {
     for (row, ids) in grid.into_iter().enumerate() {
         assert_eq!([100.0, 290.0].map(|x| p.hit(x, 360.0 + row as f32 * 64.0)), ids.map(Some), "row {row}");
     }
+    assert_eq!(p.hit(100.0, 616.0), Some(GO_CALENDAR));
     // under them Updates and Troubleshooting share the row
-    assert_eq!([20.0, 370.0].map(|x| p.hit(x, 612.0)), [Some(GO_UPD), Some(GO_HELP)]);
+    assert_eq!([20.0, 370.0].map(|x| p.hit(x, 676.0)), [Some(GO_UPD), Some(GO_HELP)]);
     assert_eq!(p.hit(100.0, 150.0), Some(THEME)); // the first theme card
     assert_eq!(p.hit(100.0, 324.5), None); // the rule
     assert_eq!(p.hit(100.0, 86.0), None); // the search field: typing goes to it, a click does nothing
@@ -84,7 +85,7 @@ fn ids(groups: &[Grp]) -> Vec<i32> {
 fn every_setting_of_the_old_pages_is_on_a_page() {
     let p = panel(Page::Main, 0);
     let cats = p.cats();
-    assert_eq!(cats.iter().map(|c| c.page).collect::<Vec<_>>(), [Page::Layout, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Buttons]);
+    assert_eq!(cats.iter().map(|c| c.page).collect::<Vec<_>>(), [Page::Layout, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Buttons, Page::Calendar]);
     let on = |page: Page| ids(&cats.iter().find(|c| c.page == page).unwrap().groups);
     // (a switch that the dock or a vertical bar greys out answers 0, so the count is what is asserted for those)
     assert_eq!(on(Page::Layout).len(), 9); // position, size; hide, buttons left, Start left; all displays, apps on, other bars
@@ -146,7 +147,7 @@ fn a_page_change_resizes_the_panel_and_keeps_its_bottom_against_the_bar() {
     let mut p = Popup::new(&mut g, Box::new(panel(Page::Main, 0)), anchor, 0, &mut grab);
     let shown = p.frame(&mut g, 0);
     let (x, y, w, h) = p.rect();
-    assert_eq!((w, h, y + h), (392, 643, 846 - 12)); // 12 above the bar, as the mockup's `bottom: var(--pb)`
+    assert_eq!((w, h, y + h), (392, 707, 846 - 12)); // 12 above the bar, as the mockup's `bottom: var(--pb)`
     assert_eq!(x, 12);
     // a click on the Colors tile (client coordinates: the room m around the box is in the window)
     p.button(x - shown.win.0 + 100, y - shown.win.1 + 360, Button::Left);
@@ -160,7 +161,7 @@ fn a_page_change_resizes_the_panel_and_keeps_its_bottom_against_the_bar() {
 #[test]
 fn every_page_has_its_own_ids() {
     let mut g = gfx();
-    let pages = [Page::Main, Page::Colors, Page::Templates, Page::Lang, Page::Layout, Page::Buttons, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Reset, Page::Upd, Page::Rollback];
+    let pages = [Page::Main, Page::Colors, Page::Templates, Page::Lang, Page::Layout, Page::Buttons, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help, Page::Reset, Page::Upd, Page::Rollback, Page::Calendar];
     // and the main page with a search that finds rows of every page at once
     for (page, q) in pages.into_iter().map(|p| (p, "")).chain([(Page::Main, "a"), (Page::Main, "o")]) {
         let mut p = panel(page, 2).typed(q);
@@ -194,6 +195,7 @@ fn words_wrap_at_the_width() {
 #[test]
 fn pages_parse_by_name() {
     assert_eq!(Page::parse("rollback"), Some(Page::Rollback));
+    assert_eq!(Page::parse("calendar"), Some(Page::Calendar));
     assert_eq!(["layout", "buttons", "widgets", "windows", "keys", "system", "help"].map(Page::parse), [Page::Layout, Page::Buttons, Page::Widgets, Page::Windows, Page::Keys, Page::System, Page::Help].map(Some));
     assert_eq!(Page::parse("nope"), None);
     assert_eq!(colorref(0x62a0ea), 0xea_a0_62);

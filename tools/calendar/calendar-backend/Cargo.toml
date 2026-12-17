@@ -1,0 +1,9 @@
+[package]
+name = "calendar-backend"
+version = "0.9.0"
+edition = "2021"
+[workspace]
+[dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_TaskScheduler"] }
+chrono = "0.4"
+url = "2.5"

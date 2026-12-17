@@ -31,7 +31,18 @@ const PAD: f32 = 8.0;
 /// The width of what sits inside the panel's padding.
 const CW: f32 = W - 2.0 * PAD;
 /// Height of the main page: the panel opens on it (the reveal's clip is measured from it).
-const MAIN_H: f32 = 643.0;
+const MAIN_H: f32 = 707.0;
+const CAL_ICON: &str = "M4 6h16v15H4zM4 10h16M8 3v6M16 3v6";
+const GO_CALENDAR: i32 = 44;
+const CAL_SYNC: i32 = 45;
+const CAL_ACCOUNTS: i32 = 46;
+const CAL_REMOVE: i32 = 47;
+const CAL_AUTO: i32 = 48;
+const CAL_NAME: i32 = 49;
+const CAL_URL: i32 = 50;
+const CAL_SAVE: i32 = 51;
+const CAL_STATUS: i32 = 52;
+mod calendar_native;
 
 const INK: Rgba = Rgba::css(236, 238, 244, 1.0);
 const DIM: Rgba = Rgba::css(138, 144, 162, 1.0);
@@ -162,6 +173,7 @@ pub enum Page {
     Layout,
     Buttons,
     Widgets,
+    Calendar,
     Windows,
     Keys,
     System,
@@ -182,6 +194,7 @@ impl Page {
             "layout" => Self::Layout,
             "buttons" => Self::Buttons,
             "widgets" => Self::Widgets,
+            "calendar" => Self::Calendar,
             "windows" => Self::Windows,
             "keys" => Self::Keys,
             "system" => Self::System,
@@ -332,6 +345,7 @@ enum K {
     Switch { label: Vec<String>, sub: Vec<String>, kbd: &'static [&'static str], on: bool, off: bool },
     /// The search field of the main page and what is typed in it.
     Search(String),
+    Field { value: String, focus: bool },
     /// A tile of the main page: a page's name and what it holds now (`dots`: the three colours of the bar instead).
     Tile { icon: &'static str, label: &'static str, sum: String, dots: bool },
     /// Updates and Troubleshooting under the tiles.
@@ -462,6 +476,7 @@ const THUMB: (f32, f32) = (44.0, 28.0);
 const PREVIEW_BOX: (f32, f32) = (CW, 112.0);
 
 pub struct SettingsPanel {
+    calendar: calendar_native::Editor,
     info: Info,
     walls: Option<Walls>,
     page: Page,
@@ -491,6 +506,7 @@ impl SettingsPanel {
     pub fn new(info: Info, themes: Vec<Theme>, page: Page) -> Self {
         let sys = (info.system)();
         Self {
+            calendar: calendar_native::Editor::new(page == Page::Calendar),
             info,
             walls: None,
             page,
@@ -510,6 +526,8 @@ impl SettingsPanel {
             built: None,
         }
     }
+
+    pub(crate) fn refresh_calendar_status(&mut self) { self.calendar.status(); }
 
     /// For the renderer: the state a page shows in the mockup's screenshots.
     pub fn show(&mut self, open: Option<usize>, upd: Upd, tiled: bool, del: bool, dir: Option<bool>) {
@@ -535,6 +553,7 @@ impl SettingsPanel {
     }
 
     fn go(&mut self, page: Page, forward: bool) {
+        self.calendar.reset();
         self.page = page;
         self.query.clear();
         self.dir = Some(forward);
@@ -576,6 +595,7 @@ impl SettingsPanel {
             Page::Colors => self.colors_page(&mut b, m),
             Page::Templates => self.templates_page(&mut b, m),
             Page::Lang => self.lang_page(&mut b, m),
+            Page::Calendar => self.calendar_page(&mut b, m),
             Page::Layout | Page::Buttons | Page::Widgets | Page::Windows | Page::Keys | Page::System | Page::Help => self.cat_page(&mut b, m),
             Page::Reset => self.confirm_page(&mut b, m, RESET, true),
             Page::Rollback => self.confirm_page(&mut b, m, TRASH, false),
@@ -660,15 +680,16 @@ impl SettingsPanel {
             (GO_COLORS, PALETTE, t!("Цвета", "Colors", ja: "色", pt: "Cores", zh: "颜色"), String::new()),
             (GO_TEMPLATES, GRID, t!("Шаблоны", "Templates", ja: "テンプレート", pt: "Modelos", zh: "模板"), saved),
         ];
-        tiles.extend(self.cats().into_iter().filter(|c| c.page != Page::Help && c.page != Page::Buttons).map(|c| (c.go, c.icon, c.short, c.sum)));
+        tiles.extend(self.cats().into_iter().filter(|c| c.page != Page::Help && c.page != Page::Buttons && c.page != Page::Calendar).map(|c| (c.go, c.icon, c.short, c.sum)));
         tiles.push((GO_LANG, GLOBE, t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), lang().name().to_string()));
+        tiles.push((GO_CALENDAR, CAL_ICON, "Calendar", "Accounts and sync".into()));
         for (i, (id, icon, label, sum)) in tiles.into_iter().enumerate() {
             let r = Rect::new(10.0 + (i % 2) as f32 * 189.0, 335.0 + (i / 2) as f32 * 64.0, 183.0, 58.0);
             b.put(id, r, K::Tile { icon, label, sum, dots: id == GO_COLORS });
         }
         // Updates and Troubleshooting: each as wide as what it holds, and half of the room that is left (`flex: 1 1 auto`)
         b.stage = 8;
-        let y = 335.0 + 4.0 * 64.0 - 6.0 + 8.0;
+        let y = 335.0 + 5.0 * 64.0 - 6.0 + 8.0;
         let version = format!("v{}", self.info.version);
         let (upd, help) = (updates_name(), t!("Диагностика", "Troubleshooting", ja: "トラブル対応", pt: "Diagnóstico", zh: "疑难解答"));
         let w1 = 39.0 + m(upd, BODY) + 10.0 + 13.0 + m(&version, SMALL) + 12.0;
@@ -1055,7 +1076,52 @@ impl SettingsPanel {
             ),
             ] }],
         };
-        vec![layout, widgets, windows, keys, system, help, buttons]
+        // Read only account names, never DPAPI contents in the elevated bar.
+        let mut accounts = Vec::new();
+        let mut available = false;
+        if let Some(home) = std::env::var_os("APPDATA") {
+            let dir = std::path::PathBuf::from(home).join(r"WinRust\calendar-accounts");
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                available = true;
+                for e in entries.flatten().take(256) {
+                    let p = e.path();
+                    if p.extension().and_then(|s| s.to_str()) == Some("dpapi")
+                        && e.file_type().is_ok_and(|t| t.is_file()) {
+                        if let Some(name) = p.file_stem().and_then(|s| s.to_str()) {
+                            accounts.push(name.chars().take(64).collect::<String>());
+                        }
+                    }
+                }
+            }
+        }
+        accounts.sort();
+        let count = accounts.len();
+        let mut rows: Vec<R> = accounts.into_iter().take(5).map(|name|
+            R::Link(0, Row { sub: "iCal subscription", ..Row::new(CAL_ICON, &name) })
+        ).collect();
+        if count == 0 {
+            rows.push(R::Link(0, Row::new(CAL_ICON, if available { "No saved accounts" } else { "Account store unavailable" })));
+        } else if count > 5 {
+            rows.push(R::Link(0, Row::new(CAL_ICON, &format!("{} more accounts", count - 5))));
+        }
+        rows.push(R::Link(CAL_ACCOUNTS, Row::new(CAL_ICON, "Add calendar").chevron()));
+        rows.push(R::Link(CAL_REMOVE, Row::new(CAL_ICON, "Remove calendar").chevron()));
+        let calendar = Cat {
+            page: Page::Calendar, go: GO_CALENDAR, icon: CAL_ICON,
+            short: "Calendar", title: "Calendar", sub: "iCal subscriptions and synchronization",
+            sum: format!("{count} saved accounts"),
+            groups: vec![
+                Grp { title: "Saved calendars", rows },
+                Grp { title: "Synchronization", rows: vec![
+                    R::Link(CAL_SYNC, Row { sub: "Request a background refresh", ..Row::new(REFRESH, "Sync now") }),
+                    match self.calendar.auto() {
+                        Some(on) => sw(CAL_AUTO, "Automatic sync", "Every 15 minutes", on),
+                        None => R::Link(CAL_STATUS, Row { sub: "Refresh to read the actual task state", ..Row::new(CAL_ICON, "Automatic sync") }),
+                    },
+                ] },
+            ],
+        };
+        vec![layout, widgets, windows, keys, system, help, buttons, calendar]
     }
 
     /// What the search finds for `q` (lower case): the rows of every page whose label, second line, shortcut, options, group
@@ -1303,10 +1369,19 @@ impl Content for SettingsPanel {
 
     /// The main page has the search field: what is typed goes to it.
     fn typing(&self) -> bool {
-        self.page == Page::Main
+        self.page == Page::Main || (self.page == Page::Calendar && self.calendar.editing())
+    }
+
+    fn key(&mut self, vk: u32, cx: &mut Cx) -> bool {
+        if self.page == Page::Calendar && self.calendar.editing() {
+            if vk == 0x56 && cx.mods.ctrl { self.calendar.paste(); return true; }
+            if vk == 9 { self.calendar.tab(); return true; }
+        }
+        false
     }
 
     fn text(&mut self, ch: char, _cx: &mut Cx) {
+        if self.page == Page::Calendar { self.calendar.text(ch); return; }
         if self.page != Page::Main {
             return;
         }
@@ -1323,6 +1398,7 @@ impl Content for SettingsPanel {
 
     /// Esc empties the search field first.
     fn escape(&mut self) -> bool {
+        if self.page == Page::Calendar && self.calendar.editing() { self.calendar.reset(); return true; }
         let used = self.page == Page::Main && !self.query.is_empty();
         self.query.clear();
         used
@@ -1330,10 +1406,11 @@ impl Content for SettingsPanel {
 
     /// The caret of the search field blinks while something is typed in it.
     fn pulse(&self) -> u32 {
-        if self.page == Page::Main && !self.query.is_empty() { 106 } else { 0 }
+        if self.page == Page::Calendar { 500 } else if self.page == Page::Main && !self.query.is_empty() { 106 } else { 0 }
     }
 
     fn resized(&mut self, g: &mut Gfx, _now: u64) -> Option<(f32, f32)> {
+        self.calendar.poll();
         let (items, h) = self.build(&mut |s, f| g.measure(s, f));
         self.items = items;
         let new = (W, h);
@@ -1405,6 +1482,7 @@ impl Content for SettingsPanel {
         }
         let act = self.info.act;
         match id {
+            BACK if self.page == Page::Calendar && self.calendar.editing() => self.calendar.reset(),
             BACK => self.go(if self.page == Page::Reset { Page::Help } else if self.page == Page::Buttons { Page::Layout } else { Page::Main }, false),
             CLEAR => self.query.clear(),
             i if (THEME..THEME + 3).contains(&i) => {
@@ -1430,6 +1508,14 @@ impl Content for SettingsPanel {
             GO_LAYOUT => self.go(Page::Layout, true),
             GO_BUTTONS => self.go(Page::Buttons, true),
             GO_WIDGETS => self.go(Page::Widgets, true),
+            GO_CALENDAR => { self.go(Page::Calendar, true); self.calendar.status(); },
+            CAL_SYNC => { if self.page != Page::Calendar { self.go(Page::Calendar, true); } self.calendar.send("sync"); },
+            CAL_ACCOUNTS | CAL_REMOVE => { if self.page != Page::Calendar { self.go(Page::Calendar, true); } self.calendar.start(id == CAL_REMOVE); },
+            CAL_AUTO => { if self.page != Page::Calendar { self.go(Page::Calendar, true); } self.calendar.send("toggle"); },
+            CAL_STATUS => self.calendar.status(),
+            CAL_NAME => self.calendar.focus = 0,
+            CAL_URL => self.calendar.focus = 1,
+            CAL_SAVE => self.calendar.save(),
             GO_WINDOWS => self.go(Page::Windows, true),
             GO_KEYS => self.go(Page::Keys, true),
             GO_SYSTEM => self.go(Page::System, true),
